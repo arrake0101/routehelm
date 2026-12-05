@@ -42,6 +42,7 @@ import {
   Progress,
   Switch,
 } from '@/components/ui';
+import { LogsApi } from '@/lib/bridge';
 import { standaloneProxyApi } from '@/lib/proxy-standalone';
 import {
   formatBytesAscii,
@@ -377,6 +378,9 @@ export function ProxyWorkbench({
     [api, logLevel, status.running],
   );
 
+  const statusRunningRef = useRef(status.running);
+  statusRunningRef.current = status.running;
+
   // Initial load + live subscriptions (paused while document.hidden for zero tray-idle CPU)
   useEffect(() => {
     let active = true;
@@ -386,6 +390,43 @@ export function ProxyWorkbench({
     let pendingTraffic: ProxyTrafficSample | null = null;
     let pendingMemory: ProxyMemorySample | null = null;
     let pendingConnections: ConnectionsSnapshotDTO | null = null;
+    let pendingSubRefresh = false;
+    let subRefreshTimer: number | null = null;
+
+    const runSubscriptionRefresh = () => {
+      if (!active) return;
+      if (api.listSubscriptionProfiles) {
+        void api
+          .listSubscriptionProfiles()
+          .then((nextSubs) => {
+            if (active) setFetchedSubProfiles(nextSubs);
+          })
+          .catch(() => {});
+      }
+      if (statusRunningRef.current) {
+        void syncGroups();
+      }
+    };
+
+    const scheduleSubscriptionRefresh = () => {
+      if (!active) return;
+      if (typeof document !== 'undefined' && document.hidden) {
+        pendingSubRefresh = true;
+        return;
+      }
+      if (subRefreshTimer !== null) {
+        window.clearTimeout(subRefreshTimer);
+      }
+      subRefreshTimer = window.setTimeout(() => {
+        subRefreshTimer = null;
+        if (!active) return;
+        if (typeof document !== 'undefined' && document.hidden) {
+          pendingSubRefresh = true;
+          return;
+        }
+        runSubscriptionRefresh();
+      }, 250);
+    };
 
     const applyTrafficSample = (sample: ProxyTrafficSample) => {
       setStatus((prev) => ({
@@ -484,6 +525,17 @@ export function ProxyWorkbench({
         }),
       );
     }
+    unsubs.push(
+      LogsApi.subscribe(
+        (ev) => {
+          if (!active) return;
+          if (ev === 'subscription:updated' || ev === 'subscription:published') {
+            scheduleSubscriptionRefresh();
+          }
+        },
+        { events: ['subscription:updated', 'subscription:published'] },
+      ),
+    );
 
     const handleVisibilityChange = () => {
       if (!active || typeof document === 'undefined' || document.hidden) return;
@@ -507,6 +559,10 @@ export function ProxyWorkbench({
         pendingConnections = null;
         applyConnectionsSnapshot(flushed);
       }
+      if (pendingSubRefresh) {
+        pendingSubRefresh = false;
+        runSubscriptionRefresh();
+      }
     };
 
     if (typeof document !== 'undefined') {
@@ -515,12 +571,16 @@ export function ProxyWorkbench({
 
     return () => {
       active = false;
+      if (subRefreshTimer !== null) {
+        window.clearTimeout(subRefreshTimer);
+        subRefreshTimer = null;
+      }
       for (const u of unsubs) u();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [api, applyStatus, refreshCore]);
+  }, [api, applyStatus, refreshCore, syncGroups]);
 
   // Fetch data when switching sub-views or changing log level
   useEffect(() => {

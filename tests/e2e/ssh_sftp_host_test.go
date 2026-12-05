@@ -116,7 +116,12 @@ func TestHostAddParseAndOverview(t *testing.T) {
 	for time.Now().Before(probeDeadline) {
 		rig.rpc("HostService.GetHost", map[string]string{"id": "tokyo-mail-01"}, &probedHost)
 		if probedHost.Status == "online" && probedHost.ProbeJSON != "" && probedHost.ProbeJSON != "{}" {
-			break
+			// Progressive 2-stage probe persists Stage 1 (direct_and_facts) before Stage 2 (ip_quality);
+			// wait until Stage 2 fraud/unlock fields are also persisted.
+			if err := json.Unmarshal([]byte(probedHost.ProbeJSON), &addRes.Probe); err == nil &&
+				addRes.Probe.Fraud.Score > 0 && len(addRes.Probe.Unlock) > 0 {
+				break
+			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}

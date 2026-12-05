@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"routehelm/internal/vault"
 )
 
 func TestWave27_SQLitePragmas_V14Indexes_Retention_And_LightweightQueries(t *testing.T) {
@@ -199,5 +202,89 @@ func TestWave27_SQLitePragmas_V14Indexes_Retention_And_LightweightQueries(t *tes
 	_ = st.DB().QueryRow(`PRAGMA cache_size;`).Scan(&restoredCache)
 	if restoredSync != 1 || restoredTemp != 2 || restoredCache != -16000 {
 		t.Fatalf("RestoreFromFile did not re-apply performance PRAGMAs: sync=%d temp=%d cache=%d", restoredSync, restoredTemp, restoredCache)
+	}
+}
+
+func TestV16PanelServersCache_ScrubRedaction_And_AtomicTelemetryMigration(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v16.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// Verify schema version >= 16 and flow_trust v16 columns exist
+	var flowCols int
+	if err := st.DB().QueryRow(`SELECT COUNT(*) FROM pragma_table_info('flow_trust') WHERE name IN ('trust_mode','trusted_by','last_app_digest','last_app_actor','import_reviewed')`).Scan(&flowCols); err != nil || flowCols != 5 {
+		t.Fatalf("expected all 5 v16 flow_trust columns, got %d (err=%v)", flowCols, err)
+	}
+
+	v, err := vault.OpenWithKey(st.DB(), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("vault.OpenWithKey: %v", err)
+	}
+	secretVal := "super-secret-cfsm-token-xyz999"
+	if _, err := v.Store(ctx, vault.ScopeProbe, "cfsm-secret", vault.KindProbeSecret, vault.SecretPayload{Secret: secretVal}); err != nil {
+		t.Fatalf("vault.Store: %v", err)
+	}
+
+	rawEP := "https://admin:topsecret@panel.example.com:8443/sub?token=" + secretVal + "#frag"
+	if err := st.UpsertPanelServersCache(ctx, v, PanelServersCacheRecord{
+		Endpoint:    rawEP,
+		ServersJSON: `[{"serverId":"srv-1","name":"JP Node","note":"leak ` + secretVal + `"}]`,
+		UpdatedAt:   "2026-12-04T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("UpsertPanelServersCache: %v", err)
+	}
+
+	got, err := st.GetPanelServersCache(ctx, "https://panel.example.com:8443/sub")
+	if err != nil {
+		t.Fatalf("GetPanelServersCache: %v", err)
+	}
+	if strings.Contains(got.Endpoint, "topsecret") || strings.Contains(got.Endpoint, "token=") || strings.Contains(got.Endpoint, "#frag") {
+		t.Fatalf("endpoint not redacted: %q", got.Endpoint)
+	}
+	if strings.Contains(got.ServersJSON, secretVal) {
+		t.Fatalf("vault secret leaked into panel_servers_cache: %s", got.ServersJSON)
+	}
+	list, err := st.ListPanelServersCache(ctx)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("ListPanelServersCache len=%d err=%v", len(list), err)
+	}
+	if err := st.DeletePanelServersCache(ctx, rawEP); err != nil {
+		t.Fatalf("DeletePanelServersCache: %v", err)
+	}
+	if _, err := st.GetPanelServersCache(ctx, rawEP); err != ErrPanelServersCacheNotFound {
+		t.Fatalf("expected ErrPanelServersCacheNotFound after delete, got %v", err)
+	}
+
+	// Verify atomic host_telemetry_cache ID migration (unbound serverId -> bound hostId)
+	if err := st.UpsertHostTelemetryCacheBatch(ctx, v, []HostTelemetryCacheRecord{
+		{
+			HostID:        "srv-unbound-9",
+			FrameJSON:     `{"hostId":"srv-unbound-9","cpuPct":18.5}`,
+			SparklineJSON: `[{"ts":"2026-12-04T00:00:00Z","CT":32}]`,
+			Online:        true,
+			ReportedAt:    "2026-12-04T00:00:00Z",
+		},
+	}); err != nil {
+		t.Fatalf("seed unbound telemetry cache: %v", err)
+	}
+	if err := st.MigrateHostTelemetryCacheID(ctx, v, "srv-unbound-9", HostTelemetryCacheRecord{
+		HostID:        "host-bound-9",
+		FrameJSON:     `{"hostId":"host-bound-9","cpuPct":18.5}`,
+		SparklineJSON: `[{"ts":"2026-12-04T00:00:00Z","CT":32}]`,
+		Online:        true,
+		ReportedAt:    "2026-12-04T00:00:00Z",
+	}); err != nil {
+		t.Fatalf("MigrateHostTelemetryCacheID: %v", err)
+	}
+	if _, err := st.GetHostTelemetryCache(ctx, "srv-unbound-9"); err == nil {
+		t.Fatalf("expected old unbound serverId row to be deleted atomically")
+	}
+	migrated, err := st.GetHostTelemetryCache(ctx, "host-bound-9")
+	if err != nil || !strings.Contains(migrated.SparklineJSON, `"CT":32`) {
+		t.Fatalf("expected migrated bound hostId row with preserved sparkline, got %+v err=%v", migrated, err)
 	}
 }

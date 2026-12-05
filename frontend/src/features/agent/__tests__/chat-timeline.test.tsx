@@ -515,10 +515,12 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     assertStrictAsciiMono(container);
     unmount();
 
-    // AgentDrawer forwards agent:ui_nav for subscriptions+tab and settings+probeHub cleanly via onUiNav
+    // AgentDrawer does NOT duplicate the global agent:ui_nav subscription owned by App.tsx
+    const subscribedEventLists: Array<readonly string[] | undefined> = [];
     let streamHandler: ((ev: string, data: unknown) => void) | null = null;
-    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb, opts) => {
       streamHandler = cb;
+      subscribedEventLists.push(opts?.events);
       return () => {};
     });
     const receivedNavs: AgentUiNavDirective[] = [];
@@ -533,14 +535,12 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
       />,
     );
 
+    expect(subscribedEventLists.some((list) => list?.includes('agent:ui_nav'))).toBe(false);
     act(() => {
       streamHandler?.('agent:ui_nav', { route: 'subscriptions', tab: 'routing' });
       streamHandler?.('agent:ui_nav', { route: 'settings', tab: 'probeHub' });
     });
-    expect(receivedNavs).toEqual([
-      { route: 'subscriptions', tab: 'routing', hostId: undefined, workflowId: undefined, nodeId: undefined },
-      { route: 'settings', tab: 'probeHub', hostId: undefined, workflowId: undefined, nodeId: undefined },
-    ]);
+    expect(receivedNavs).toEqual([]);
     unmountDrawer();
 
     // HitlApprovalCard renders localized Wave 21 approval fallback titles cleanly

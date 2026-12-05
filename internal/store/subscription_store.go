@@ -550,7 +550,10 @@ func (s *Store) DeleteProxyNode(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrProxyNodeNotFound
 	}
-	_, _ = db.ExecContext(ctx, `UPDATE proxy_nodes SET detour_node_id = '' WHERE detour_node_id = ?`, cleanID)
+	_, _ = db.ExecContext(ctx, `
+UPDATE proxy_nodes
+SET detour_node_id = CASE WHEN protocol IN ('http', 'socks') THEN '__relay_group__' ELSE '' END
+WHERE detour_node_id = ?`, cleanID)
 	return nil
 }
 

@@ -89,6 +89,15 @@ interface StandaloneFlowRecord {
 
 const FLOW_TEMPLATES_V2: FlowTemplateMeta[] = [
   {
+    id: 'vps-onboarding',
+    defaultSlug: 'vps-onboarding',
+    name: '新主机四步上线',
+    description: '采集主机环境 -> 评估 IP 与解锁 -> 检查与部署 sing-box -> 本机网卡直连测速',
+    stepCount: 4,
+    readOnly: false,
+    effects: ['host.update_facts', 'host.update_ip_quality', 'node.upsert', 'artifact.emit'],
+  },
+  {
     id: 'vps-5step-onboarding',
     defaultSlug: 'vps-5step-onboarding',
     name: '新主机 5 步上线与测速交付',
@@ -106,6 +115,15 @@ const FLOW_TEMPLATES_V2: FlowTemplateMeta[] = [
     readOnly: true,
     effects: ['host.auto_tags'],
   },
+  {
+    id: 'blank',
+    defaultSlug: 'custom-flow',
+    name: '空白自定义流程',
+    description: '从空白开始，自由添加脚本与内置步骤',
+    stepCount: 0,
+    readOnly: false,
+    effects: [],
+  },
 ];
 
 function quickDigest(files: Record<string, string>): string {
@@ -120,28 +138,74 @@ function quickDigest(files: Record<string, string>): string {
 
 function makeSeedFlow(slug: string, templateId: string, name?: string, description?: string): StandaloneFlowRecord {
   const now = new Date().toISOString();
+  const isOnboarding4 = templateId === 'vps-onboarding';
   const isReadOnly = templateId === 'read-only-inspect';
-  const steps = isReadOnly
-    ? [
-        { id: '01-inspect', title: '采集主机画像', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/01-inspect', entry: 'run.sh', effects: ['host.auto_tags'] },
-        { id: '02-ip-quality', title: '隐私模式 IP 评估', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/02-ip-quality', entry: 'run.sh', effects: ['host.auto_tags'] },
-      ]
-    : [
-        { id: '01-inspect', title: '采集主机画像', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/01-inspect', entry: 'run.sh', effects: ['host.auto_tags'] },
-        { id: '02-ip-quality', title: '隐私模式 IP 评估', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/02-ip-quality', entry: 'run.sh', effects: ['host.auto_tags'] },
-        { id: '03-deploy-singbox', title: '部署 sing-box 双协议', kind: 'script', enabled: true, readOnly: false, scriptDir: 'scripts/03-deploy-singbox', entry: 'run.sh', onError: 'agent_rescue', effects: ['proxy_node.register'] },
-        { id: '04-speedtest', title: '本机隔离测速并入池', kind: 'app', enabled: true, readOnly: false, uses: 'app.speedtest_and_register', effects: ['proxy_node.register', 'host.auto_tags'] },
-        { id: '05-install-probe', title: '安装轻量探针并验收心跳', kind: 'script', enabled: true, readOnly: false, scriptDir: 'scripts/05-install-probe', entry: 'run.sh', onError: 'continue', effects: ['probe.verify', 'host.auto_tags'] },
-      ];
+  const isBlank = templateId === 'blank';
+
+  const defaultName = isOnboarding4
+    ? '新主机四步上线'
+    : isReadOnly
+      ? '主机只读体检与解锁评估'
+      : isBlank
+        ? '空白自定义流程'
+        : '新主机 5 步上线与测速交付';
+
+  const defaultDesc = isOnboarding4
+    ? '采集主机环境 -> 评估 IP 与解锁 -> 检查与部署 sing-box -> 本机网卡直连测速'
+    : isReadOnly
+      ? '零写入采集主机画像与 IP 质量'
+      : isBlank
+        ? '从空白开始，自由添加脚本与内置步骤'
+        : '5 步线性上线、双协议部署、测速入池与探针验收';
+
+  const steps = isBlank
+    ? []
+    : isOnboarding4
+      ? [
+          { id: '01-inspect', title: '采集主机环境', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/01-inspect', entry: 'run.sh', effects: ['host.update_facts'] },
+          { id: '02-ip-quality', title: '评估 IP 与解锁', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/02-ip-quality', entry: 'run.sh', effects: ['host.update_ip_quality'] },
+          { id: '03-reconcile-singbox', title: '检查与部署 sing-box', kind: 'app', enabled: true, readOnly: false, uses: 'app.singbox_reconcile', onError: 'agent_rescue', effects: ['node.upsert'] },
+          { id: '04-speedtest', title: '本机网卡直连测速', kind: 'app', enabled: true, readOnly: false, uses: 'app.speedtest_and_register', effects: ['node.upsert', 'artifact.emit'] },
+        ]
+      : isReadOnly
+        ? [
+            { id: '01-inspect', title: '采集主机画像', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/01-inspect', entry: 'run.sh', effects: ['host.auto_tags'] },
+            { id: '02-ip-quality', title: '隐私模式 IP 评估', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/02-ip-quality', entry: 'run.sh', effects: ['host.auto_tags'] },
+          ]
+        : [
+            { id: '01-inspect', title: '采集主机画像', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/01-inspect', entry: 'run.sh', effects: ['host.auto_tags'] },
+            { id: '02-ip-quality', title: '隐私模式 IP 评估', kind: 'script', enabled: true, readOnly: true, scriptDir: 'scripts/02-ip-quality', entry: 'run.sh', effects: ['host.auto_tags'] },
+            { id: '03-deploy-singbox', title: '部署 sing-box 双协议', kind: 'script', enabled: true, readOnly: false, scriptDir: 'scripts/03-deploy-singbox', entry: 'run.sh', onError: 'agent_rescue', effects: ['proxy_node.register'] },
+            { id: '04-speedtest', title: '本机隔离测速并入池', kind: 'app', enabled: true, readOnly: false, uses: 'app.speedtest_and_register', effects: ['proxy_node.register', 'host.auto_tags'] },
+            { id: '05-install-probe', title: '安装轻量探针并验收心跳', kind: 'script', enabled: true, readOnly: false, scriptDir: 'scripts/05-install-probe', entry: 'run.sh', onError: 'continue', effects: ['probe.verify', 'host.auto_tags'] },
+          ];
+
+  const finalName = name || defaultName;
+  const finalDesc = description || defaultDesc;
   const files: Record<string, string> = {
-    'flow.yaml': `version: 2\nname: ${name || (isReadOnly ? '主机只读体检与解锁评估' : '新主机 5 步上线与测速交付')}\nreadOnly: ${isReadOnly}\n`,
-    'scripts/01-inspect/run.sh': '#!/usr/bin/env sh\nset -eu\nuname -a\n',
-    'scripts/02-ip-quality/run.sh': '#!/usr/bin/env sh\nset -eu\necho "{\"risk\":\"low\"}"\n',
+    'flow.yaml': `version: 2\nname: ${finalName}\nreadOnly: ${isReadOnly}\n`,
   };
-  if (!isReadOnly) {
+  if (!isBlank) {
+    files['scripts/01-inspect/run.sh'] = '#!/usr/bin/env sh\nset -eu\nuname -a\n';
+    files['scripts/02-ip-quality/run.sh'] = '#!/usr/bin/env sh\nset -eu\necho "{\\"risk\\":\\"low\\"}"\n';
+  }
+  if (!isBlank && !isReadOnly && !isOnboarding4) {
     files['scripts/03-deploy-singbox/run.sh'] = '#!/usr/bin/env sh\nset -eu\necho "sing-box deployed"\n';
     files['scripts/05-install-probe/run.sh'] = '#!/usr/bin/env sh\nset -eu\necho "cfsm-agent installed"\n';
   }
+
+  const params = isOnboarding4
+    ? [
+        {
+          name: 'reconcile_action',
+          label: 'Existing sing-box policy',
+          type: 'select',
+          default: 'auto',
+          options: ['auto', 'unattended', 'reuse', 'reinstall'],
+        },
+      ]
+    : [];
+
   const digest = quickDigest(files);
   const effects = Array.from(new Set(steps.flatMap((s) => s.effects ?? [])));
   return {
@@ -151,8 +215,8 @@ function makeSeedFlow(slug: string, templateId: string, name?: string, descripti
       detail: {
         summary: {
           slug,
-          name: name || (isReadOnly ? '主机只读体检与解锁评估' : '新主机 5 步上线与测速交付'),
-          description: description || (isReadOnly ? '零写入采集主机画像与 IP 质量' : '5 步线性上线、双协议部署、测速入池与探针验收'),
+          name: finalName,
+          description: finalDesc,
           origin: templateId ? 'template' : 'user',
           readOnly: isReadOnly,
           stepCount: steps.length,
@@ -163,13 +227,44 @@ function makeSeedFlow(slug: string, templateId: string, name?: string, descripti
           modTime: now,
           dirPath: `~/RouteHelm/flows/${slug}`,
         },
-        spec: { version: 2, name: name || (isReadOnly ? '主机只读体检与解锁评估' : '新主机 5 步上线与测速交付'), description: description || '', origin: templateId ? 'template' : 'user', readOnly: isReadOnly, params: [], steps },
+        spec: {
+          version: 2,
+          name: finalName,
+          description: description || '',
+          origin: templateId ? 'template' : 'user',
+          readOnly: isReadOnly,
+          params,
+          steps,
+        },
         rawYaml: files['flow.yaml'],
-        files: Object.entries(files).map(([p, c]) => ({ path: p, size: c.length, sha256: quickDigest({ [p]: c }), modTime: now })),
+        files: Object.entries(files).map(([p, c]) => ({
+          path: p,
+          size: c.length,
+          sha256: quickDigest({ [p]: c }),
+          modTime: now,
+        })),
       },
       trust: { slug, codeDigest: digest, trustedAt: now, trustedSnapshotJson: '{}' },
-      trustDiff: { slug, firstTrust: false, trusted: true, readOnly: isReadOnly, oldDigest: digest, newDigest: digest, declaredEffects: effects, changedFiles: [], summary: 'Trusted code digest matches disk' },
-      binding: { slug, mode: 'static', hostIds: ['jp-tokyo-01'], selector: null, params: {}, canaryFirst: false, updatedAt: now },
+      trustDiff: {
+        slug,
+        firstTrust: false,
+        trusted: true,
+        readOnly: isReadOnly,
+        oldDigest: digest,
+        newDigest: digest,
+        declaredEffects: effects,
+        changedFiles: [],
+        summary: 'Trusted code digest matches disk',
+      },
+      binding: {
+        slug,
+        mode: 'static',
+        hostIds: ['jp-tokyo-01'],
+        selector: null,
+        params: isOnboarding4 ? { reconcile_action: 'auto' } : {},
+        canaryFirst: false,
+        updatedAt: now,
+      },
       schedules: [],
       runs: [],
     },
@@ -177,6 +272,7 @@ function makeSeedFlow(slug: string, templateId: string, name?: string, descripti
 }
 
 const standaloneFlows = new Map<string, StandaloneFlowRecord>([
+  ['vps-onboarding', makeSeedFlow('vps-onboarding', 'vps-onboarding')],
   ['vps-5step-onboarding', makeSeedFlow('vps-5step-onboarding', 'vps-5step-onboarding')],
 ]);
 const standaloneRunDetails = new Map<string, FlowRunDetailDTO>();
@@ -348,34 +444,249 @@ export function standaloneFlowTrust(slug: string, expectedDigest: string): FlowT
   if (!rec) throw new Error(`Flow not found: ${slug}`);
   const digest = rec.dto.detail.summary.codeDigest;
   if (expectedDigest && expectedDigest !== digest) throw new Error('Code digest changed since review');
-  const trust: FlowTrust = { slug, codeDigest: digest, trustedAt: new Date().toISOString(), trustedSnapshotJson: '{}' };
+  const trustMode = rec.dto.trust?.trustMode || 'digest';
+  const trust: FlowTrust = {
+    slug,
+    codeDigest: digest,
+    trustedAt: new Date().toISOString(),
+    trustedSnapshotJson: '{}',
+    trustMode,
+    trustedBy: 'user',
+    lastAppDigest: digest,
+    lastAppActor: 'user',
+    importReviewed: true,
+  };
   rec.dto.trust = trust;
-  rec.dto.trustDiff = { ...rec.dto.trustDiff, trusted: true, firstTrust: false, oldDigest: digest, newDigest: digest, changedFiles: [] };
+  rec.dto.trustDiff = {
+    ...rec.dto.trustDiff,
+    trusted: true,
+    firstTrust: false,
+    oldDigest: digest,
+    newDigest: digest,
+    changedFiles: [],
+    riskTier: 'L0',
+    escalationReasons: [],
+    trustMode,
+    trustedBy: 'user',
+    importUnreviewed: false,
+    externalDrift: false,
+  };
   return trust;
+}
+
+export function standaloneFlowSetTrustMode(slug: string, mode: string): FlowTrust {
+  const rec = standaloneFlows.get(slug);
+  if (!rec) throw new Error(`Flow not found: ${slug}`);
+  const cleanMode = mode === 'agent_managed' ? 'agent_managed' : 'digest';
+  const prev = rec.dto.trust;
+  const trust: FlowTrust = {
+    slug,
+    codeDigest: prev?.codeDigest ?? '',
+    trustedAt: prev?.trustedAt ?? '',
+    trustedSnapshotJson: prev?.trustedSnapshotJson ?? '{}',
+    trustMode: cleanMode,
+    trustedBy: prev?.trustedBy ?? 'user',
+    lastAppDigest: prev?.lastAppDigest ?? rec.dto.detail.summary.codeDigest,
+    lastAppActor: prev?.lastAppActor ?? 'user',
+    importReviewed: prev?.importReviewed ?? true,
+  };
+  rec.dto.trust = trust;
+  rec.dto.trustDiff = { ...rec.dto.trustDiff, trustMode: cleanMode };
+  return trust;
+}
+
+function makeDemoStepSummary(stepId: string, fallbackTitle: string): string {
+  switch (stepId) {
+    case '01-inspect':
+      return 'Debian 12 · x86_64 · 2 vCPU / 2 GiB · BBR';
+    case '02-ip-quality':
+      return '原生 ISP · 风险 8/100 · ChatGPT / Netflix 解锁';
+    case '03-reconcile-singbox':
+      return '已复用现有 sing-box 1.14.2 (:24443 / :24444)';
+    case '03-deploy-singbox':
+      return '已部署 sing-box 1.14.3 (:24443 / :24444)';
+    case '04-speedtest':
+      return 'VLESS :24443 最快 · 486 Mbps / 38 ms';
+    case '05-install-probe':
+      return '探针已就绪 · 实时心跳正常';
+    default:
+      return fallbackTitle;
+  }
+}
+
+function makeDemoStepDurationMs(stepId: string): number {
+  switch (stepId) {
+    case '01-inspect':
+      return 240;
+    case '02-ip-quality':
+      return 780;
+    case '03-reconcile-singbox':
+      return 320;
+    case '04-speedtest':
+      return 1840;
+    default:
+      return 210;
+  }
+}
+
+function makeDemoStepOutput(stepId: string, hostId: string): Record<string, unknown> {
+  if (stepId === '01-inspect') {
+    return {
+      os: 'Debian GNU/Linux 12',
+      arch: 'x86_64',
+      serviceManager: 'systemd',
+      bbrStatus: 'bbr',
+      publicIp: hostId === 'sg-bgp-02' ? '198.51.100.24' : '203.0.113.42',
+    };
+  }
+  if (stepId === '02-ip-quality') {
+    return {
+      asn: 'AS20473 Native ISP',
+      fraudScore: 8,
+      riskLevel: 'low',
+    };
+  }
+  if (stepId === '03-reconcile-singbox') {
+    return {
+      reconcileState: 'reused',
+      reusedExisting: true,
+      version: '1.14.2',
+      configPath: '/etc/sing-box/config.json',
+      protocolSummary: 'VLESS+Reality (:24443), AnyTLS (:24444)',
+    };
+  }
+  if (stepId === '03-deploy-singbox') {
+    return {
+      reconcileState: 'provisioned',
+      version: '1.14.3',
+      configPath: '/etc/sing-box/config.json',
+      protocolSummary: 'VLESS+Reality (:24443), AnyTLS (:24444)',
+    };
+  }
+  if (stepId === '04-speedtest') {
+    return {
+      recommendedProto: 'vless-reality',
+      protocols: [
+        {
+          protocol: 'vless-reality',
+          port: 24443,
+          reachable: true,
+          ttfbMs: 38,
+          singleMbps: 242,
+          multiMbps: 486,
+          recommended: true,
+        },
+        {
+          protocol: 'anytls-reality',
+          port: 24444,
+          reachable: true,
+          ttfbMs: 44,
+          singleMbps: 215,
+          multiMbps: 412,
+          recommended: false,
+        },
+      ],
+    };
+  }
+  return {};
 }
 
 export function standaloneFlowRun(req: RunFlowRequest): RunFlowResponse {
   const rec = standaloneFlows.get(req.slug);
   if (!rec) throw new Error(`Flow not found: ${req.slug}`);
   if (req.trustCodeDigest) standaloneFlowTrust(req.slug, req.trustCodeDigest);
-  if (!rec.dto.detail.summary.readOnly && !rec.dto.trustDiff.trusted) {
-    return { needsTrust: true, trustDiff: rec.dto.trustDiff };
-  }
   const now = new Date().toISOString();
   const runId = `flr_${Date.now().toString(36)}`;
-  const hostIds = req.hostIdsOverride?.length ? req.hostIdsOverride : (rec.dto.binding?.hostIds ?? ['jp-tokyo-01']);
-  const stepsToRun = req.onlyStepId ? rec.dto.detail.spec.steps.filter((s) => s.id === req.onlyStepId) : rec.dto.detail.spec.steps.filter((s) => s.enabled !== false);
-  const run: FlowRunRecord = { id: runId, slug: req.slug, flowName: rec.dto.detail.summary.name, triggerSource: req.triggerSource || 'manual', status: 'passed', codeDigest: rec.dto.detail.summary.codeDigest, hostIds, summary: `${hostIds.length}/${hostIds.length} PASS`, startedAt: now, finishedAt: now, createdAt: now };
+  const hostIds = req.hostIdsOverride?.length
+    ? req.hostIdsOverride
+    : (rec.dto.binding?.hostIds ?? ['jp-tokyo-01']);
+
+  const enabledSteps = rec.dto.detail.spec.steps.filter((s) => s.enabled !== false);
+  let priorDefs: typeof enabledSteps = [];
+  let stepsToRun: typeof enabledSteps = enabledSteps;
+  if (req.onlyStepId) {
+    const idx = enabledSteps.findIndex((s) => s.id === req.onlyStepId);
+    priorDefs = idx > 0 ? enabledSteps.slice(0, idx) : [];
+    stepsToRun = idx >= 0 ? [enabledSteps[idx]] : [];
+  } else if (req.startFromStepId) {
+    const idx = enabledSteps.findIndex((s) => s.id === req.startFromStepId);
+    priorDefs = idx > 0 ? enabledSteps.slice(0, idx) : [];
+    stepsToRun = idx >= 0 ? enabledSteps.slice(idx) : enabledSteps;
+  }
+
+  const run: FlowRunRecord = {
+    id: runId,
+    slug: req.slug,
+    flowName: rec.dto.detail.summary.name,
+    triggerSource: req.triggerSource || 'manual',
+    status: 'succeeded',
+    codeDigest: rec.dto.detail.summary.codeDigest,
+    hostIds,
+    summary: `${hostIds.length}/${hostIds.length} succeeded`,
+    startedAt: now,
+    finishedAt: now,
+    createdAt: now,
+  };
   const allSteps: FlowRunStepRecord[] = [];
-  const hosts: Record<string, { hostId: string; status: string; steps: FlowRunStepRecord[] }> = {};
+  const hosts: Record<
+    string,
+    {
+      hostId: string;
+      status: string;
+      priorSteps: FlowRunStepRecord[];
+      hostFacts: Record<string, unknown>;
+      steps: FlowRunStepRecord[];
+    }
+  > = {};
   for (const hid of hostIds) {
-    const hSteps: FlowRunStepRecord[] = stepsToRun.map((s, i) => ({ runId, slug: req.slug, hostId: hid, stepId: s.id, stepIndex: i, kind: s.kind, status: 'passed', summary: `${s.title || s.id} PASS`, durationMs: 120, startedAt: now, finishedAt: now }));
-    hosts[hid] = { hostId: hid, status: 'passed', steps: hSteps };
+    const priorSteps: FlowRunStepRecord[] = priorDefs.map((s, i) => ({
+      runId: `${runId}-prior`,
+      slug: req.slug,
+      hostId: hid,
+      stepId: s.id,
+      stepIndex: i,
+      kind: s.kind,
+      status: 'succeeded',
+      summary: makeDemoStepSummary(s.id, s.title || s.id),
+      output: makeDemoStepOutput(s.id, hid),
+      durationMs: makeDemoStepDurationMs(s.id),
+      startedAt: now,
+      finishedAt: now,
+    }));
+    const hSteps: FlowRunStepRecord[] = stepsToRun.map((s, i) => ({
+      runId,
+      slug: req.slug,
+      hostId: hid,
+      stepId: s.id,
+      stepIndex: priorDefs.length + i,
+      kind: s.kind,
+      status: 'succeeded',
+      summary: makeDemoStepSummary(s.id, s.title || s.id),
+      output: makeDemoStepOutput(s.id, hid),
+      durationMs: makeDemoStepDurationMs(s.id),
+      startedAt: now,
+      finishedAt: now,
+    }));
+    hosts[hid] = {
+      hostId: hid,
+      status: 'succeeded',
+      priorSteps,
+      hostFacts: makeDemoStepOutput('01-inspect', hid),
+      steps: hSteps,
+    };
     allSteps.push(...hSteps);
   }
   rec.dto.runs = [run, ...rec.dto.runs];
   standaloneRunDetails.set(runId, { run, steps: allSteps });
-  return { result: { run, hosts, aggregate: [], artifacts: [], reusedPrior: Boolean(req.onlyStepId) } };
+  return {
+    result: {
+      run,
+      hosts,
+      aggregate: [],
+      artifacts: [],
+      reusedPrior: Boolean(req.onlyStepId || req.startFromStepId || priorDefs.length > 0),
+    },
+  };
 }
 
 export function standaloneFlowListRuns(slug: string, limit = 30): FlowRunRecord[] {

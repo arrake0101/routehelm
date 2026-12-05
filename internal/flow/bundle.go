@@ -320,3 +320,49 @@ func CheckLocalBashPreflight() LocalPreflightResult {
 func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
+
+// packInMemoryTarGz packs a deterministic in-memory map of POSIX shell/template files into a tar.gz archive.
+func packInMemoryTarGz(files map[string][]byte) ([]byte, error) {
+	keys := make([]string, 0, len(files))
+	for k := range files {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	fixedTime := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	for _, rel := range keys {
+		raw := bytes.ReplaceAll(files[rel], []byte("\r\n"), []byte("\n"))
+		mode := int64(0o644)
+		if strings.HasSuffix(rel, ".sh") {
+			mode = 0o755
+		}
+		hdr := &tar.Header{
+			Name:    rel,
+			Mode:    mode,
+			Size:    int64(len(raw)),
+			ModTime: fixedTime,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return nil, err
+		}
+		if _, err := tw.Write(raw); err != nil {
+			_ = tw.Close()
+			_ = gz.Close()
+			return nil, err
+		}
+	}
+	if err := tw.Close(); err != nil {
+		_ = gz.Close()
+		return nil, err
+	}
+	if err := gz.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}

@@ -34,6 +34,8 @@ type SpeedtestProtocolTarget struct {
 	Protocol          string `json:"protocol"` // vless | anytls
 	Host              string `json:"host"`
 	Port              int    `json:"port"`
+	Flow              string `json:"flow,omitempty"`
+	FlowExplicit      bool   `json:"flowExplicit,omitempty"`
 	ServerName        string `json:"serverName,omitempty"`
 	RealityPublicKey  string `json:"realityPublicKey,omitempty"`
 	RealityShortID    string `json:"realityShortId,omitempty"`
@@ -460,13 +462,13 @@ func normalizeProtocolResultFields(res *SpeedtestProtocolResult, tgt SpeedtestPr
 }
 
 func scoreProtocolResult(res SpeedtestProtocolResult) float64 {
-	// Favor VLESS Vision slightly on tie to prevent evening single-stream jitter
+	const vlessTieBreakerBonus = 0.5
 	score := res.ConcurrentMbps + res.SingleStreamMbps*0.5
 	if score == 0 && res.TTFBMs > 0 {
 		score = 1000.0 / float64(res.TTFBMs)
 	}
 	if res.Protocol == "vless" {
-		score += 0.5
+		score += vlessTieBreakerBonus
 	}
 	return score
 }
@@ -541,7 +543,13 @@ func buildProtocolShareURIs(tgt SpeedtestProtocolTarget, nodeName string) (fullU
 	case "vless":
 		q := url.Values{}
 		q.Set("encryption", "none")
-		q.Set("flow", "xtls-rprx-vision")
+		flowVal := strings.TrimSpace(tgt.Flow)
+		if flowVal == "" && !tgt.FlowExplicit {
+			flowVal = "xtls-rprx-vision"
+		}
+		if flowVal != "" {
+			q.Set("flow", flowVal)
+		}
 		q.Set("security", "reality")
 		q.Set("sni", sni)
 		q.Set("fp", "chrome")
@@ -621,7 +629,13 @@ func buildSingBoxOutbound(tgt SpeedtestProtocolTarget, nicName string, localIP n
 			"short_id":   strings.TrimSpace(tgt.RealityShortID),
 		}
 		outbound["uuid"] = strings.TrimSpace(tgt.UUID)
-		outbound["flow"] = "xtls-rprx-vision"
+		flowVal := strings.TrimSpace(tgt.Flow)
+		if flowVal == "" && !tgt.FlowExplicit {
+			flowVal = "xtls-rprx-vision"
+		}
+		if flowVal != "" {
+			outbound["flow"] = flowVal
+		}
 	} else if proto == "anytls" {
 		pbk := strings.TrimSpace(tgt.RealityPublicKey)
 		sid := strings.TrimSpace(tgt.RealityShortID)
@@ -651,6 +665,134 @@ func buildSingBoxOutbound(tgt SpeedtestProtocolTarget, nicName string, localIP n
 	return outbound
 }
 
+func isFakeIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	v4 := ip.To4()
+	return v4 != nil && v4[0] == 198 && (v4[1] == 18 || v4[1] == 19)
+}
+
+func resolveDirectTargetHostIP(ctx context.Context, host string, localIP net.IP) string {
+	clean := CanonicalizeHost(host)
+	if clean == "" {
+		return ""
+	}
+	if ip := net.ParseIP(clean); ip != nil {
+		return clean
+	}
+	wantV6 := localIP != nil && localIP.To4() == nil
+	pickMatchingIP := func(ips []net.IPAddr) string {
+		var fallback string
+		for _, ipa := range ips {
+			if ipa.IP == nil || isFakeIP(ipa.IP) {
+				continue
+			}
+			isV4 := ipa.IP.To4() != nil
+			if (!wantV6 && isV4) || (wantV6 && !isV4) {
+				return ipa.IP.String()
+			}
+			if fallback == "" {
+				fallback = ipa.IP.String()
+			}
+		}
+		return fallback
+	}
+
+	if localIP != nil {
+		dnsServers := []string{"1.1.1.1:53", "223.5.5.5:53"}
+		if wantV6 {
+			dnsServers = []string{"[2606:4700:4700::1111]:53", "[2400:3200::1]:53"}
+		}
+		for _, srv := range dnsServers {
+			serverAddr := srv
+			res := &net.Resolver{
+				PreferGo: true,
+				Dial: func(dctx context.Context, network, _ string) (net.Conn, error) {
+					d := net.Dialer{
+						Timeout:   2 * time.Second,
+						LocalAddr: &net.UDPAddr{IP: localIP},
+					}
+					return d.DialContext(dctx, "udp", serverAddr)
+				},
+			}
+			qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			ips, err := res.LookupIPAddr(qctx, clean)
+			cancel()
+			if err == nil {
+				if chosen := pickMatchingIP(ips); chosen != "" {
+					return chosen
+				}
+			}
+		}
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ips, err := net.DefaultResolver.LookupIPAddr(qctx, clean)
+	cancel()
+	if err == nil {
+		if chosen := pickMatchingIP(ips); chosen != "" {
+			return chosen
+		}
+	}
+	return ""
+}
+
+func buildIsolatedSingBoxConfig(tgt SpeedtestProtocolTarget, socksPort int, nicName string, localIP net.IP, resolvedIP string) map[string]any {
+	dialTgt := tgt
+	origHost := CanonicalizeHost(tgt.Host)
+	if resolvedIP != "" && net.ParseIP(origHost) == nil {
+		if strings.TrimSpace(dialTgt.ServerName) == "" && strings.EqualFold(dialTgt.Protocol, "anytls") {
+			dialTgt.ServerName = origHost
+		}
+		dialTgt.Host = resolvedIP
+	}
+
+	outbound := buildSingBoxOutbound(dialTgt, nicName, localIP)
+	sbCfg := map[string]any{
+		"log": map[string]any{"level": "error"},
+		"inbounds": []map[string]any{
+			{
+				"type":        "socks",
+				"tag":         "socks-in",
+				"listen":      "127.0.0.1",
+				"listen_port": socksPort,
+			},
+		},
+		"outbounds": []map[string]any{outbound},
+	}
+
+	// If dialTgt.Host is still a domain name (pre-resolution fell back), attach a direct
+	// physical-NIC-bound DNS server so sing-box never resolves the endpoint through OS TUN.
+	if net.ParseIP(CanonicalizeHost(dialTgt.Host)) == nil {
+		dnsSrv := map[string]any{
+			"tag":    "dns-direct",
+			"type":   "udp",
+			"server": "1.1.1.1",
+		}
+		if localIP != nil {
+			if localIP.To4() != nil {
+				dnsSrv["inet4_bind_address"] = localIP.To4().String()
+			} else {
+				dnsSrv["server"] = "2606:4700:4700::1111"
+				dnsSrv["inet6_bind_address"] = localIP.String()
+			}
+		}
+		if nicName != "" {
+			dnsSrv["bind_interface"] = nicName
+		}
+		outbound["domain_resolver"] = "dns-direct"
+		sbCfg["dns"] = map[string]any{
+			"servers": []map[string]any{
+				dnsSrv,
+				{"tag": "dns-local", "type": "local"},
+			},
+			"final": "dns-direct",
+		}
+	}
+	return sbCfg
+}
+
 func runIsolatedSingBoxPass(
 	ctx context.Context,
 	binPath string,
@@ -677,19 +819,8 @@ func runIsolatedSingBoxPass(
 	socksPort := ln.Addr().(*net.TCPAddr).Port
 	_ = ln.Close()
 
-	outbound := buildSingBoxOutbound(tgt, nicName, localIP)
-	sbCfg := map[string]any{
-		"log": map[string]any{"level": "error"},
-		"inbounds": []map[string]any{
-			{
-				"type":        "socks",
-				"tag":         "socks-in",
-				"listen":      "127.0.0.1",
-				"listen_port": socksPort,
-			},
-		},
-		"outbounds": []map[string]any{outbound},
-	}
+	resolvedIP := resolveDirectTargetHostIP(ctx, tgt.Host, localIP)
+	sbCfg := buildIsolatedSingBoxConfig(tgt, socksPort, nicName, localIP, resolvedIP)
 
 	tmpFile, err := os.CreateTemp("", "rh-speedtest-sb-*.json")
 	if err != nil {
@@ -710,6 +841,7 @@ func runIsolatedSingBoxPass(
 	procCtx, procCancel := context.WithCancel(ctx)
 	defer procCancel()
 	cmd := exec.CommandContext(procCtx, binPath, "run", "-c", tmpPath)
+	cmd.WaitDelay = 3 * time.Second
 	applyHideWindow(cmd)
 	var stderrBuf lockedBuffer
 	cmd.Stderr = &stderrBuf

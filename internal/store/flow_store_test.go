@@ -334,3 +334,105 @@ func TestReconcileOrphanedFlowRunsAndPruneRetention(t *testing.T) {
 		t.Fatalf("expected cascade delete of pruned run steps, found %d", len(steps))
 	}
 }
+
+func TestMigrationV16FlowTrustProvenanceAndTrustMode(t *testing.T) {
+	st, _ := openFlowTestStoreAndVault(t)
+	ctx := context.Background()
+
+	var maxVer int
+	if err := st.DB().QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxVer); err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	if maxVer < 16 {
+		t.Fatalf("expected schema migration >= 16, got %d", maxVer)
+	}
+
+	// 1. Imported zip marks import_reviewed=false, code_digest='', trust_mode='digest'
+	falseVal := false
+	if err := st.RecordFlowAppWrite(ctx, "imported-flow", "sha256:imp1", "imported", &falseVal); err != nil {
+		t.Fatalf("RecordFlowAppWrite import: %v", err)
+	}
+	rec, err := st.GetFlowTrust(ctx, "imported-flow")
+	if err != nil {
+		t.Fatalf("GetFlowTrust imported-flow: %v", err)
+	}
+	if rec.ImportReviewed || rec.CodeDigest != "" || rec.TrustMode != "digest" || rec.LastAppDigest != "sha256:imp1" || rec.LastAppActor != "imported" {
+		t.Fatalf("unexpected imported trust row: %+v", rec)
+	}
+
+	// 2. Agent editing an imported flow MUST NOT clear sticky import_reviewed=false
+	if err := st.RecordFlowAppWrite(ctx, "imported-flow", "sha256:imp2", "agent", nil); err != nil {
+		t.Fatalf("RecordFlowAppWrite agent: %v", err)
+	}
+	rec, err = st.GetFlowTrust(ctx, "imported-flow")
+	if err != nil {
+		t.Fatalf("GetFlowTrust after agent edit: %v", err)
+	}
+	if rec.ImportReviewed || rec.LastAppDigest != "sha256:imp2" || rec.LastAppActor != "agent" {
+		t.Fatalf("sticky import_reviewed must survive agent write: %+v", rec)
+	}
+
+	// 3. Defense-in-depth: agent_* UpsertFlowTrust cannot flip import_reviewed=false to true
+	rec, err = st.UpsertFlowTrust(ctx, FlowTrustRecord{
+		Slug:       "imported-flow",
+		CodeDigest: "sha256:imp2",
+		TrustedBy:  "agent_managed",
+	})
+	if err != nil {
+		t.Fatalf("UpsertFlowTrust agent_managed: %v", err)
+	}
+	if rec.ImportReviewed {
+		t.Fatalf("agent_managed UpsertFlowTrust must NOT flip import_reviewed to true: %+v", rec)
+	}
+
+	// 4. Explicit human TrustFlow ("user") flips import_reviewed=true
+	rec, err = st.UpsertFlowTrust(ctx, FlowTrustRecord{
+		Slug:                "imported-flow",
+		CodeDigest:          "sha256:imp2",
+		TrustedBy:           "user",
+		TrustedSnapshotJSON: `{"files":{"flow.yaml":"ok"}}`,
+	})
+	if err != nil {
+		t.Fatalf("UpsertFlowTrust user: %v", err)
+	}
+	if !rec.ImportReviewed || rec.TrustedBy != "user" || rec.CodeDigest != "sha256:imp2" {
+		t.Fatalf("explicit human trust must set import_reviewed=true: %+v", rec)
+	}
+
+	// 5. SetFlowTrustMode toggles agent_managed & rejects invalid values
+	if _, err := st.SetFlowTrustMode(ctx, "imported-flow", "bogus"); err == nil {
+		t.Fatalf("expected error on invalid trust mode")
+	}
+	rec, err = st.SetFlowTrustMode(ctx, "imported-flow", "agent_managed")
+	if err != nil || rec.TrustMode != "agent_managed" {
+		t.Fatalf("SetFlowTrustMode agent_managed failed: %+v err=%v", rec, err)
+	}
+
+	// Subsequent UpsertFlowTrust with empty TrustMode preserves agent_managed
+	rec, err = st.UpsertFlowTrust(ctx, FlowTrustRecord{
+		Slug:       "imported-flow",
+		CodeDigest: "sha256:imp3",
+		TrustedBy:  "user_edit",
+	})
+	if err != nil || rec.TrustMode != "agent_managed" || rec.TrustedBy != "user_edit" {
+		t.Fatalf("UpsertFlowTrust with empty TrustMode must preserve agent_managed: %+v err=%v", rec, err)
+	}
+
+	// 6. Overwrite import resets code_digest='', trust_mode='digest', import_reviewed=false
+	if err := st.RecordFlowAppWrite(ctx, "imported-flow", "sha256:imp4", "imported", &falseVal); err != nil {
+		t.Fatalf("RecordFlowAppWrite overwrite import: %v", err)
+	}
+	rec, err = st.GetFlowTrust(ctx, "imported-flow")
+	if err != nil {
+		t.Fatalf("GetFlowTrust after overwrite import: %v", err)
+	}
+	if rec.ImportReviewed || rec.CodeDigest != "" || rec.TrustMode != "digest" {
+		t.Fatalf("overwrite import must reset trust state: %+v", rec)
+	}
+
+	// 7. ListFlowTrusts returns all extended fields
+	all, err := st.ListFlowTrusts(ctx)
+	if err != nil || len(all) != 1 || all[0].LastAppDigest != "sha256:imp4" {
+		t.Fatalf("ListFlowTrusts mismatch: %+v err=%v", all, err)
+	}
+}

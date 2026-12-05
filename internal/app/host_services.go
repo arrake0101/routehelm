@@ -54,19 +54,28 @@ type probeCancelEntry struct {
 	cancel context.CancelFunc
 }
 
+type probeStageEvent struct {
+	probe.ProbeSnapshot
+	ProbeStage string `json:"probeStage,omitempty"`
+	Probing    bool   `json:"probing"`
+	ProbeSeq   uint64 `json:"probeSeq,omitempty"`
+}
+
 type HostService struct {
-	deps         *Deps
-	probeSem     chan struct{}
-	probeMu      sync.Mutex
-	probeSeq     uint64
-	probeCancels map[string]probeCancelEntry
+	deps           *Deps
+	probeSem       chan struct{}
+	probeMu        sync.Mutex
+	probeSeq       uint64
+	activeProbeSeq map[string]uint64
+	probeCancels   map[string]probeCancelEntry
 }
 
 func NewHostService(deps *Deps) *HostService {
 	return &HostService{
-		deps:         deps,
-		probeSem:     make(chan struct{}, maxConcurrentAsyncProbes),
-		probeCancels: make(map[string]probeCancelEntry),
+		deps:           deps,
+		probeSem:       make(chan struct{}, maxConcurrentAsyncProbes),
+		activeProbeSeq: make(map[string]uint64),
+		probeCancels:   make(map[string]probeCancelEntry),
 	}
 }
 
@@ -346,6 +355,11 @@ func (h *HostService) AddHost(input AddHostInput) (AddHostResult, error) {
 	}, nil
 }
 
+// CancelAsyncProbe cancels any in-flight background host probe for hostID.
+func (h *HostService) CancelAsyncProbe(hostID string) {
+	h.cancelAsyncProbe(hostID)
+}
+
 func (h *HostService) cancelAsyncProbe(hostID string) {
 	if h == nil || strings.TrimSpace(hostID) == "" {
 		return
@@ -353,34 +367,123 @@ func (h *HostService) cancelAsyncProbe(hostID string) {
 	h.probeMu.Lock()
 	ent, ok := h.probeCancels[hostID]
 	delete(h.probeCancels, hostID)
+	delete(h.activeProbeSeq, hostID)
 	h.probeMu.Unlock()
 	if ok && ent.cancel != nil {
 		ent.cancel()
 	}
 }
 
+// beginProbeSeq cancels any prior async probe for hostID and allocates a strictly monotonic
+// per-host probe sequence so aborted or older goroutines can never emit stale stage transitions.
+func (h *HostService) beginProbeSeq(hostID string, cancel context.CancelFunc) uint64 {
+	h.probeMu.Lock()
+	prev, ok := h.probeCancels[hostID]
+	if ok {
+		delete(h.probeCancels, hostID)
+	}
+	h.probeSeq++
+	mySeq := h.probeSeq
+	if h.activeProbeSeq == nil {
+		h.activeProbeSeq = make(map[string]uint64)
+	}
+	h.activeProbeSeq[hostID] = mySeq
+	if cancel != nil {
+		h.probeCancels[hostID] = probeCancelEntry{seq: mySeq, cancel: cancel}
+	}
+	h.probeMu.Unlock()
+	if ok && prev.cancel != nil {
+		prev.cancel()
+	}
+	return mySeq
+}
+
+func (h *HostService) isCurrentProbeSeq(hostID string, seq uint64) bool {
+	if h == nil || strings.TrimSpace(hostID) == "" || seq == 0 {
+		return false
+	}
+	h.probeMu.Lock()
+	cur := h.activeProbeSeq[hostID]
+	h.probeMu.Unlock()
+	return cur == seq
+}
+
+func (h *HostService) emitProbeStageStart(hostID string, seq uint64) {
+	if !h.isCurrentProbeSeq(hostID, seq) {
+		return
+	}
+	h.deps.Emit("probe:updated", map[string]any{
+		"hostId":     hostID,
+		"probeStage": "started",
+		"probing":    true,
+		"probeSeq":   seq,
+	})
+}
+
+func (h *HostService) emitProbeStageProgress(hostID string, seq uint64, stage string, source string, partial probe.ProbeSnapshot) {
+	if !h.isCurrentProbeSeq(hostID, seq) {
+		return
+	}
+	if stage == "direct_and_facts" {
+		if patch, rem := probe.ExtractHostFactsAutoTags(partial.Facts, source); len(patch) > 0 || len(rem) > 0 {
+			_, _ = h.deps.Store.UpsertHostAutoTags(context.Background(), hostID, patch, rem)
+		}
+		if latest, gerr := h.deps.Store.GetHost(context.Background(), hostID); gerr == nil && latest.ID != "" {
+			h.deps.Emit("vps:updated", latest)
+		}
+	}
+	h.deps.Emit("probe:updated", probeStageEvent{
+		ProbeSnapshot: partial,
+		ProbeStage:    stage,
+		Probing:       true,
+		ProbeSeq:      seq,
+	})
+}
+
+func (h *HostService) emitProbeStageDone(hostID string, seq uint64, snap probe.ProbeSnapshot) {
+	if !h.isCurrentProbeSeq(hostID, seq) {
+		return
+	}
+	if snap.HostID == "" {
+		snap.HostID = hostID
+	}
+	h.deps.Emit("probe:updated", probeStageEvent{
+		ProbeSnapshot: snap,
+		ProbeStage:    "done",
+		Probing:       false,
+		ProbeSeq:      seq,
+	})
+}
+
 func (h *HostService) startAsyncProbe(hostID string) {
 	if h == nil || h.deps == nil || strings.TrimSpace(hostID) == "" {
 		return
 	}
-	h.deps.goBackground(func(parentCtx context.Context) {
-		pctx, cancel := context.WithTimeout(parentCtx, 12*time.Second)
-		h.probeMu.Lock()
-		if prev, ok := h.probeCancels[hostID]; ok && prev.cancel != nil {
-			prev.cancel()
-		}
-		h.probeSeq++
-		mySeq := h.probeSeq
-		h.probeCancels[hostID] = probeCancelEntry{seq: mySeq, cancel: cancel}
-		h.probeMu.Unlock()
+	// Allocate sequence and register cancellation synchronously before spawning the
+	// background goroutine so a subsequent manual ProbeHost/RunReadOnlyAudit/DeleteHost
+	// call always cancels this async probe instead of racing and being cancelled by it.
+	pctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	mySeq := h.beginProbeSeq(hostID, cancel)
+	started := h.deps.goBackground(func(parentCtx context.Context) {
+		stopParentWatch := context.AfterFunc(parentCtx, cancel)
+		defer stopParentWatch()
+		emittedDone := false
 		defer func() {
 			cancel()
+			if !emittedDone {
+				h.emitProbeStageDone(hostID, mySeq, probe.ProbeSnapshot{HostID: hostID})
+			}
 			h.probeMu.Lock()
 			if cur, ok := h.probeCancels[hostID]; ok && cur.seq == mySeq {
 				delete(h.probeCancels, hostID)
 			}
 			h.probeMu.Unlock()
 		}()
+
+		if pctx.Err() != nil || parentCtx.Err() != nil || !h.isCurrentProbeSeq(hostID, mySeq) {
+			return
+		}
+		h.emitProbeStageStart(hostID, mySeq)
 
 		// Bound concurrent background probes with semaphore while respecting cancellation.
 		select {
@@ -390,8 +493,13 @@ func (h *HostService) startAsyncProbe(hostID string) {
 			return
 		}
 
-		snap, perr := probe.RunHostProbe(pctx, h.deps.SSH, h.deps.Store, hostID)
-		if pctx.Err() != nil || parentCtx.Err() != nil {
+		snap, perr := probe.RunHostProbeWithProgress(pctx, h.deps.SSH, h.deps.Store, hostID, func(stage string, partial probe.ProbeSnapshot) {
+			if pctx.Err() != nil || parentCtx.Err() != nil {
+				return
+			}
+			h.emitProbeStageProgress(hostID, mySeq, stage, "host.probe", partial)
+		})
+		if pctx.Err() != nil || parentCtx.Err() != nil || !h.isCurrentProbeSeq(hostID, mySeq) {
 			return
 		}
 		if patch, rem := probe.ExtractProbeSnapshotAutoTags(snap, "host.probe"); len(patch) > 0 || len(rem) > 0 {
@@ -415,13 +523,22 @@ func (h *HostService) startAsyncProbe(hostID string) {
 			Message:  msg,
 		})
 		h.deps.Logs.Publish(CategorySystem, level, "probe.network", msg, map[string]any{"hostId": hostID})
-		h.deps.Emit("probe:updated", snap)
+		emittedDone = true
+		h.emitProbeStageDone(hostID, mySeq, snap)
 		if gerr == nil && latest.ID != "" {
 			h.deps.Emit("vps:updated", latest)
 		} else {
 			h.deps.Emit("vps:updated", map[string]string{"hostId": hostID})
 		}
 	})
+	if !started {
+		cancel()
+		h.probeMu.Lock()
+		if cur, ok := h.probeCancels[hostID]; ok && cur.seq == mySeq {
+			delete(h.probeCancels, hostID)
+		}
+		h.probeMu.Unlock()
+	}
 }
 
 func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error) {
@@ -716,18 +833,41 @@ func (h *HostService) DeleteHost(id string) error {
 	if err != nil {
 		return h.deps.scrubErr(err)
 	}
-	// Cancel any in-flight async probe and close pooled SSH connections before deleting.
+	var selfHostedNodeSecrets []string
+	var hadSelfHostedNodes bool
+	if nodes, nerr := h.deps.Store.ListProxyNodesByHost(ctx, cur.ID); nerr == nil {
+		for _, n := range nodes {
+			if strings.EqualFold(n.SourceType, "self_hosted") {
+				hadSelfHostedNodes = true
+				if ref := strings.TrimSpace(n.SecretRef); ref != "" {
+					selfHostedNodeSecrets = append(selfHostedNodeSecrets, ref)
+				}
+			}
+		}
+	}
+	// Cancel any in-flight async probe, single-host active flow runs, and pooled SSH connections before deleting.
 	h.cancelAsyncProbe(cur.ID)
+	if h.deps.FlowRunner != nil {
+		h.deps.FlowRunner.CancelRunsForOnlyHost(cur.ID)
+	}
 	h.deps.SSH.CloseHostClient(cur.ID)
-	// Delete from SQLite FIRST; only unbind Vault AFTER DB delete succeeds so failed deletes never orphan bindings.
+	// Delete from SQLite FIRST; only unbind/delete Vault secrets AFTER DB delete succeeds so failed deletes never orphan state.
 	if err := h.deps.Store.DeleteHost(ctx, cur.ID); err != nil {
 		return h.deps.scrubErr(err)
 	}
 	if cur.CredRef != "" {
 		_ = h.deps.Vault.UnbindReference(ctx, cur.CredRef, "host", cur.ID, "credRef")
 	}
+	for _, ref := range selfHostedNodeSecrets {
+		if h.deps.Vault != nil {
+			_ = h.deps.Vault.Delete(ctx, ref)
+		}
+	}
 	h.deps.Logs.Publish(CategorySystem, "info", "host.delete", "Deleted host "+cur.Name, map[string]any{"hostId": cur.ID})
 	h.deps.Emit("vps:updated", map[string]string{"deleted": cur.ID})
+	if hadSelfHostedNodes {
+		h.deps.Emit("subscription:updated", map[string]any{"kind": "node", "action": "host_deleted", "hostId": cur.ID})
+	}
 	h.deps.Emit("vault:updated", map[string]string{"unbound": cur.ID})
 	return nil
 }
@@ -735,7 +875,22 @@ func (h *HostService) DeleteHost(id string) error {
 func (h *HostService) ProbeHost(id string) (probe.ProbeSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	snap, err := probe.RunHostProbe(ctx, h.deps.SSH, h.deps.Store, id)
+	mySeq := h.beginProbeSeq(id, cancel)
+	h.emitProbeStageStart(id, mySeq)
+	emittedDone := false
+	defer func() {
+		if !emittedDone {
+			h.emitProbeStageDone(id, mySeq, probe.ProbeSnapshot{HostID: id})
+		}
+		h.probeMu.Lock()
+		if cur, ok := h.probeCancels[id]; ok && cur.seq == mySeq {
+			delete(h.probeCancels, id)
+		}
+		h.probeMu.Unlock()
+	}()
+	snap, err := probe.RunHostProbeWithProgress(ctx, h.deps.SSH, h.deps.Store, id, func(stage string, partial probe.ProbeSnapshot) {
+		h.emitProbeStageProgress(id, mySeq, stage, "host.probe", partial)
+	})
 	level := "info"
 	msg := fmt.Sprintf("Zero-write probe completed for %s (rtt=%dms)", id, snap.Network.AvgRTTMs)
 	if err != nil {
@@ -758,7 +913,8 @@ func (h *HostService) ProbeHost(id string) (probe.ProbeSnapshot, error) {
 		Message:  msg,
 	})
 	h.deps.Logs.Publish(CategorySystem, level, "probe.network", msg, map[string]any{"hostId": id})
-	h.deps.Emit("probe:updated", snap)
+	emittedDone = true
+	h.emitProbeStageDone(id, mySeq, snap)
 	if latest, gerr := h.deps.Store.GetHost(context.Background(), id); gerr == nil && latest.ID != "" {
 		h.deps.Emit("vps:updated", latest)
 	} else {
@@ -841,7 +997,22 @@ func (h *HostService) ProbePhysicalDirect(hostID string, preferredNIC string) (p
 func (h *HostService) RunReadOnlyAudit(hostID string, preferredNIC string) (probe.ProbeSnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	snap, err := probe.RunReadOnlyAudit(ctx, h.deps.SSH, h.deps.Store, hostID, preferredNIC)
+	mySeq := h.beginProbeSeq(hostID, cancel)
+	h.emitProbeStageStart(hostID, mySeq)
+	emittedDone := false
+	defer func() {
+		if !emittedDone {
+			h.emitProbeStageDone(hostID, mySeq, probe.ProbeSnapshot{HostID: hostID})
+		}
+		h.probeMu.Lock()
+		if cur, ok := h.probeCancels[hostID]; ok && cur.seq == mySeq {
+			delete(h.probeCancels, hostID)
+		}
+		h.probeMu.Unlock()
+	}()
+	snap, err := probe.RunReadOnlyAuditWithProgress(ctx, h.deps.SSH, h.deps.Store, hostID, preferredNIC, func(stage string, partial probe.ProbeSnapshot) {
+		h.emitProbeStageProgress(hostID, mySeq, stage, "host.audit", partial)
+	})
 	level := "info"
 	msg := fmt.Sprintf("Read-only audit (Steps 1-2) completed for %s (ssh=%dms)", hostID, snap.Network.AvgRTTMs)
 	if err != nil {
@@ -864,7 +1035,8 @@ func (h *HostService) RunReadOnlyAudit(hostID string, preferredNIC string) (prob
 		Message:  msg,
 	})
 	h.deps.Logs.Publish(CategorySystem, level, "probe.audit", msg, map[string]any{"hostId": hostID})
-	h.deps.Emit("probe:updated", snap)
+	emittedDone = true
+	h.emitProbeStageDone(hostID, mySeq, snap)
 	if latest, gerr := h.deps.Store.GetHost(context.Background(), hostID); gerr == nil && latest.ID != "" {
 		h.deps.Emit("vps:updated", latest)
 	} else {

@@ -422,6 +422,10 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 			secretRef = meta.Ref
 		}
 
+		detourID := NormalizeDetourNodeID(prev.DetourNodeID)
+		if IsPlaintextResidentialProtocol(pn.Protocol) && detourID == "" {
+			detourID = DetourRelayGroupSentinel
+		}
 		nodeRec := store.ProxyNodeRecord{
 			ID:                prev.ID,
 			Name:              displayName,
@@ -433,7 +437,7 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 			Port:              pn.Port,
 			ConfigJSON:        string(cfgBytes),
 			SecretRef:         secretRef,
-			DetourNodeID:      prev.DetourNodeID,
+			DetourNodeID:      detourID,
 			Tier:              defaultTier,
 			TierLocked:        false,
 			Region:            pn.Region,
@@ -628,9 +632,22 @@ func (m *Manager) SaveNode(ctx context.Context, in ProxyNode) (ProxyNode, error)
 			}
 		}
 	}
+	detourID := NormalizeDetourNodeID(in.DetourNodeID)
+	in.DetourNodeID = detourID
+	effStatus := strings.ToLower(strings.TrimSpace(firstNonEmpty(in.Status, "active")))
+
+	// Plaintext Residential Direct-Dial Guard (exit_relay_guard):
+	// Active http/socks nodes MUST use an encrypted detour relay (e.g. "__relay_group__") to avoid plaintext credential leaks over local ISP.
+	if IsPlaintextResidentialProtocol(proto) && tier != "disabled" && effStatus != "disabled" && detourID == "" {
+		return ProxyNode{}, fmt.Errorf(
+			"%w: %w: active %s node %q must set detourNodeId (use %q or an encrypted transit node)",
+			ErrInvalidInput, ErrExitRelayGuard, proto, firstNonEmpty(in.Name, in.Server), DetourRelayGroupSentinel,
+		)
+	}
+
 	// Validate detour cycle before saving!
-	if strings.TrimSpace(in.DetourNodeID) != "" {
-		if in.DetourNodeID == in.ID && in.ID != "" {
+	if detourID != "" && detourID != DetourRelayGroupSentinel {
+		if detourID == in.ID && in.ID != "" {
 			return ProxyNode{}, ErrDetourCycle
 		}
 		allNodes, _ := m.listAllNodes(ctx)
@@ -683,7 +700,7 @@ func (m *Manager) SaveNode(ctx context.Context, in ProxyNode) (ProxyNode, error)
 		Port:              in.Port,
 		ConfigJSON:        firstNonEmpty(in.ConfigJSON, "{}"),
 		SecretRef:         strings.TrimSpace(in.SecretRef),
-		DetourNodeID:      strings.TrimSpace(in.DetourNodeID),
+		DetourNodeID:      detourID,
 		Tier:              tier,
 		TierLocked:        in.TierLocked,
 		IsPrimary:         in.IsPrimary,
@@ -802,6 +819,10 @@ func (m *Manager) ImportNodesFromText(ctx context.Context, in ImportNodesInput) 
 			secretRef = meta.Ref
 		}
 		cfgBytes, _ := json.Marshal(pn.PublicConfig)
+		detourID := ""
+		if IsPlaintextResidentialProtocol(pn.Protocol) {
+			detourID = DetourRelayGroupSentinel
+		}
 		saved, serr := m.store.UpsertProxyNode(ctx, m.vault, store.ProxyNodeRecord{
 			Name:              name,
 			SourceType:        "manual",
@@ -811,6 +832,7 @@ func (m *Manager) ImportNodesFromText(ctx context.Context, in ImportNodesInput) 
 			Port:              pn.Port,
 			ConfigJSON:        string(cfgBytes),
 			SecretRef:         secretRef,
+			DetourNodeID:      detourID,
 			Tier:              defaultTier,
 			Region:            pn.Region,
 			TagsJSON:          "[]",
@@ -844,15 +866,23 @@ func (m *Manager) UpsertSelfHostedNodes(ctx context.Context, hostID string, spec
 	}
 
 	out := make([]ProxyNode, 0, len(specs))
+	activeProtos := make(map[string]bool, len(specs))
+	vaultChanged := false
 	for _, sp := range specs {
 		proto, err := ValidateProtocol(sp.Protocol)
 		if err != nil {
 			return nil, err
 		}
+		activeProtos[proto] = true
 		pub := map[string]any{}
 		secMap := map[string]string{}
 		if proto == "vless" {
-			pub["flow"] = firstNonEmpty(sp.Flow, "xtls-rprx-vision")
+			flowVal := strings.TrimSpace(sp.Flow)
+			if flowVal == "" {
+				pub["flow"] = "xtls-rprx-vision"
+			} else if !strings.EqualFold(flowVal, "none") {
+				pub["flow"] = flowVal
+			}
 			pub["security"] = "reality"
 			pub["sni"] = firstNonEmpty(sp.RealityServer, "www.apple.com")
 			pub["fp"] = "chrome"
@@ -889,6 +919,7 @@ func (m *Manager) UpsertSelfHostedNodes(ctx context.Context, hostID string, spec
 			}
 			newRef = meta.Ref
 			secretRef = meta.Ref
+			vaultChanged = true
 		}
 
 		tier := firstNonEmpty(sp.Tier, "quality")
@@ -933,6 +964,27 @@ func (m *Manager) UpsertSelfHostedNodes(ctx context.Context, hostID string, spec
 			_ = m.vault.Delete(ctx, oldRef)
 		}
 		out = append(out, proxyNodeRecordToDTO(saved))
+	}
+
+	if len(specs) > 0 {
+		for _, prev := range existing {
+			if !strings.EqualFold(prev.SourceType, "self_hosted") {
+				continue
+			}
+			if activeProtos[strings.ToLower(prev.Protocol)] {
+				continue
+			}
+			if derr := m.store.DeleteProxyNode(ctx, prev.ID); derr == nil {
+				if strings.TrimSpace(prev.SecretRef) != "" && m.vault != nil {
+					_ = m.vault.Delete(ctx, prev.SecretRef)
+					vaultChanged = true
+				}
+			}
+		}
+	}
+
+	if vaultChanged {
+		m.emit("vault:updated", map[string]any{"kind": "node", "action": "self_hosted_synced", "hostId": cleanHostID})
 	}
 	m.emit("subscription:updated", map[string]any{"kind": "node", "action": "self_hosted_synced", "hostId": cleanHostID})
 	return out, nil
@@ -1028,7 +1080,36 @@ func (m *Manager) SaveRoutingProfile(ctx context.Context, in RoutingProfile) (Ro
 	if strings.TrimSpace(in.Name) == "" {
 		return RoutingProfile{}, fmt.Errorf("%w: routing profile name is required", ErrInvalidInput)
 	}
-	finalSlot, err := ValidateRoutingSlot(firstNonEmpty(in.FinalSlot, "proxy"))
+	seenGroupIDs := make(map[string]bool, len(in.PolicyGroups))
+	for i := range in.PolicyGroups {
+		role, rerr := ValidatePolicyGroupRole(in.PolicyGroups[i].Role)
+		if rerr != nil {
+			return RoutingProfile{}, rerr
+		}
+		in.PolicyGroups[i].Role = role
+		gid := strings.TrimSpace(in.PolicyGroups[i].ID)
+		gname := strings.TrimSpace(in.PolicyGroups[i].Name)
+		if gid == "" {
+			gid = gname
+		}
+		if gname == "" {
+			gname = gid
+		}
+		if gid == "" || strings.ContainsAny(gid, ",\r\n\x00") || strings.ContainsAny(gname, ",\r\n\x00") {
+			return RoutingProfile{}, fmt.Errorf("%w: policy group id/name cannot be empty or contain commas/control characters", ErrInvalidInput)
+		}
+		lowID := strings.ToLower(gid)
+		if seenGroupIDs[lowID] {
+			return RoutingProfile{}, fmt.Errorf("%w: duplicate policy group id %q", ErrInvalidInput, gid)
+		}
+		seenGroupIDs[lowID] = true
+		in.PolicyGroups[i].ID = gid
+		in.PolicyGroups[i].Name = gname
+		in.PolicyGroups[i].NameEN = strings.TrimSpace(in.PolicyGroups[i].NameEN)
+		in.PolicyGroups[i].DefaultNodeID = strings.TrimSpace(in.PolicyGroups[i].DefaultNodeID)
+	}
+
+	finalSlot, err := ValidateRoutingSlotWithGroups(firstNonEmpty(in.FinalSlot, "proxy"), in.PolicyGroups)
 	if err != nil {
 		return RoutingProfile{}, err
 	}
@@ -1043,19 +1124,47 @@ func (m *Manager) SaveRoutingProfile(ctx context.Context, in RoutingProfile) (Ro
 				return RoutingProfile{}, fmt.Errorf("%w: routing rule value %q cannot contain commas or control characters", ErrInvalidInput, rawVal)
 			}
 		}
-		s, serr := ValidateRoutingSlot(in.L1CustomRules[i].Slot)
+		s, serr := ValidateRoutingSlotWithGroups(in.L1CustomRules[i].Slot, in.PolicyGroups)
 		if serr != nil {
 			return RoutingProfile{}, serr
 		}
 		in.L1CustomRules[i].Slot = s
 	}
-	for i := range in.L2RuleSets {
-		for _, rawTag := range in.L2RuleSets[i].RuleSetTags {
-			if strings.ContainsAny(rawTag, ",\r\n\x00") {
-				return RoutingProfile{}, fmt.Errorf("%w: rule-set tag %q cannot contain commas or control characters", ErrInvalidInput, rawTag)
+	for i := range in.ScenarioPresets {
+		for _, list := range [][]string{
+			in.ScenarioPresets[i].Domains,
+			in.ScenarioPresets[i].ProcessNames,
+			in.ScenarioPresets[i].IPCIDRs,
+			in.ScenarioPresets[i].RuleSetTags,
+			in.ScenarioPresets[i].ExcludeRuleSetTags,
+			in.ScenarioPresets[i].SniffExcludeDomains,
+		} {
+			for _, rawVal := range list {
+				if strings.ContainsAny(rawVal, ",\r\n\x00") {
+					return RoutingProfile{}, fmt.Errorf("%w: scenario preset value %q cannot contain commas or control characters", ErrInvalidInput, rawVal)
+				}
 			}
 		}
-		s, serr := ValidateRoutingSlot(in.L2RuleSets[i].Slot)
+		s, serr := ValidateRoutingSlotWithGroups(firstNonEmpty(in.ScenarioPresets[i].Slot, "direct"), in.PolicyGroups)
+		if serr != nil {
+			return RoutingProfile{}, serr
+		}
+		in.ScenarioPresets[i].Slot = s
+	}
+	for i := range in.L2RuleSets {
+		for _, list := range [][]string{
+			in.L2RuleSets[i].RuleSetTags,
+			in.L2RuleSets[i].ExcludeRuleSetTags,
+			in.L2RuleSets[i].Domains,
+			in.L2RuleSets[i].ProcessNames,
+		} {
+			for _, rawTag := range list {
+				if strings.ContainsAny(rawTag, ",\r\n\x00") {
+					return RoutingProfile{}, fmt.Errorf("%w: rule-set tag %q cannot contain commas or control characters", ErrInvalidInput, rawTag)
+				}
+			}
+		}
+		s, serr := ValidateRoutingSlotWithGroups(in.L2RuleSets[i].Slot, in.PolicyGroups)
 		if serr != nil {
 			return RoutingProfile{}, serr
 		}
@@ -1069,7 +1178,13 @@ func (m *Manager) SaveRoutingProfile(ctx context.Context, in RoutingProfile) (Ro
 	if _, verr := validateCustomTemplatePath(in.CustomTemplatePath, m.homeDir); verr != nil {
 		return RoutingProfile{}, verr
 	}
-	l0Bytes, _ := json.Marshal(in.L0Baseline)
+	l0Env := persistedL0Envelope{
+		RoutingBaseline: in.L0Baseline,
+		V4Initialized:   true,
+		PolicyGroups:    in.PolicyGroups,
+		ScenarioPresets: in.ScenarioPresets,
+	}
+	l0Bytes, _ := json.Marshal(l0Env)
 	l1Bytes, _ := json.Marshal(in.L1CustomRules)
 	if len(in.L1CustomRules) == 0 {
 		l1Bytes = []byte("[]")
@@ -1808,13 +1923,39 @@ func proxyNodeRecordToDTO(r store.ProxyNodeRecord) ProxyNode {
 	}
 }
 
+type persistedL0Envelope struct {
+	RoutingBaseline
+	V4Initialized   bool              `json:"v4Initialized,omitempty"`
+	PolicyGroups    []PolicyGroupSpec `json:"policyGroups,omitempty"`
+	ScenarioPresets []ScenarioPreset  `json:"scenarioPresets,omitempty"`
+}
+
 func routingProfileRecordToDTO(r store.RoutingProfileRecord) RoutingProfile {
-	var l0 RoutingBaseline
+	var env persistedL0Envelope
 	if strings.TrimSpace(r.L0BaselineJSON) != "" {
-		_ = json.Unmarshal([]byte(r.L0BaselineJSON), &l0)
+		_ = json.Unmarshal([]byte(r.L0BaselineJSON), &env)
 	}
-	if l0.MobileMTU <= 0 {
-		l0.MobileMTU = DefaultMobileMTU
+	if env.MobileMTU <= 0 {
+		env.MobileMTU = DefaultMobileMTU
+	}
+	if r.ID == OfficialRoutingProfileID && !env.V4Initialized {
+		env.EnableFakeIP = true
+		env.ECSEvaluate = true
+		env.PredefinedNoErrorAAAA = true
+		env.RejectQUIC = true
+		env.RuleSetBootstrapDirect = true
+		if len(env.PolicyGroups) == 0 {
+			env.PolicyGroups = DefaultOfficialPolicyGroups()
+		}
+		if len(env.ScenarioPresets) == 0 {
+			env.ScenarioPresets = DefaultOfficialScenarioPresets()
+		}
+	}
+	if env.PolicyGroups == nil {
+		env.PolicyGroups = []PolicyGroupSpec{}
+	}
+	if env.ScenarioPresets == nil {
+		env.ScenarioPresets = []ScenarioPreset{}
 	}
 	var l1 []RoutingRule
 	if strings.TrimSpace(r.L1CustomRulesJSON) != "" {
@@ -1843,7 +1984,9 @@ func routingProfileRecordToDTO(r store.RoutingProfileRecord) RoutingProfile {
 		IsBuiltin:          r.IsBuiltin,
 		Description:        r.Description,
 		DescriptionEN:      descEn,
-		L0Baseline:         l0,
+		PolicyGroups:       env.PolicyGroups,
+		L0Baseline:         env.RoutingBaseline,
+		ScenarioPresets:    env.ScenarioPresets,
 		L1CustomRules:      l1,
 		L2RuleSets:         l2,
 		FinalSlot:          firstNonEmpty(r.FinalSlot, "proxy"),

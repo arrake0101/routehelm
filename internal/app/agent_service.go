@@ -8,6 +8,7 @@ import (
 	"routehelm/internal/agent"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
+	"routehelm/internal/vault"
 )
 
 type sshPortBridge struct {
@@ -177,6 +178,13 @@ func (a *AgentService) ProbeMagpie() agent.MagpieStatus {
 	return a.deps.Agent.ProbeMagpie(ctx)
 }
 
+func (a *AgentService) PreviewPromptSecrets(raw string) vault.AirlockResult {
+	if a == nil || a.deps == nil || a.deps.Agent == nil {
+		return vault.PreviewPromptAirlock(raw, nil)
+	}
+	return a.deps.Agent.PreviewPromptAirlock(raw)
+}
+
 func (a *AgentService) SyncModelsDev() agent.ModelsDevCatalog {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -314,4 +322,14 @@ func (a *AgentService) ApproveHITLBatch(approvalIDs []string, grantSessionHost b
 func (a *AgentService) RejectHITLBatch(approvalIDs []string, reason string) ([]agent.HITLState, error) {
 	res, err := a.deps.Agent.RejectHITLBatch(context.Background(), approvalIDs, reason)
 	return res, a.deps.scrubErr(err)
+}
+
+var _ agent.SubscriptionConnectivityPort = (*agentSubscriptionPortBridge)(nil)
+
+func (b agentSubscriptionPortBridge) TestProfileConnectivity(ctx context.Context, profileID string) (map[string]any, error) {
+	res, err := b.deps.Subscription.TestProfileConnectivity(ctx, strings.TrimSpace(profileID))
+	if err != nil {
+		return nil, err
+	}
+	return toJSONMap(res)
 }

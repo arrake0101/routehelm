@@ -119,29 +119,18 @@ steps:
 		t.Fatalf("UpdateBinding must NEVER alter codeDigest! before=%q after=%q", origDigest, dabMap["newDigest"])
 	}
 
-	// 3. Untrusted RunFlow returns needsTrust=true + TrustDiff
-	untrustedRun := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
+	// 3. Direct RunFlow executes immediately without needsTrust code-review popup -> succeeded + ListHostRuns + GetRunDetail
+	directRun := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
 		"slug": "bridge-mutating-flow",
 	}, http.StatusOK)
-	uRunMap, _ := untrustedRun["result"].(map[string]any)
-	if uRunMap["needsTrust"] != true || uRunMap["trustDiff"] == nil {
-		t.Fatalf("expected needsTrust=true for untrusted mutating flow, got %+v", uRunMap)
+	tWrap, _ := directRun["result"].(map[string]any)
+	if tWrap["needsTrust"] == true {
+		t.Fatalf("expected direct RunFlow without needsTrust code-review popup, got %+v", tWrap)
 	}
-
-	// 4. TrustFlow + 0-popup RunFlow -> succeeded + ListHostRuns + GetRunDetail
-	_ = callRPC(t, ts.URL, "FlowService.TrustFlow", map[string]any{
-		"slug":           "bridge-mutating-flow",
-		"expectedDigest": origDigest,
-	}, http.StatusOK)
-
-	trustedRun := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
-		"slug": "bridge-mutating-flow",
-	}, http.StatusOK)
-	tWrap, _ := trustedRun["result"].(map[string]any)
 	tRes, _ := tWrap["result"].(map[string]any)
 	tRec, _ := tRes["run"].(map[string]any)
 	if tRec["status"] != "succeeded" {
-		t.Fatalf("expected 0-popup succeeded run on trusted flow, got %+v", tWrap)
+		t.Fatalf("expected direct 0-popup succeeded run, got %+v", tWrap)
 	}
 	runID, _ := tRec["id"].(string)
 	detRes := callRPC(t, ts.URL, "FlowService.GetRunDetail", map[string]any{"runId": runID}, http.StatusOK)

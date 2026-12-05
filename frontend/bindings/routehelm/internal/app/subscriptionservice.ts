@@ -110,6 +110,10 @@ export function SyncSource(id: string): $CancellablePromise<subscription$0.SyncS
     return $Call.ByID(1116025212, id);
 }
 
+export function TestProfileConnectivity(profileID: string): $CancellablePromise<subscription$0.ProfileConnectivityResult> {
+    return $Call.ByID(1694668780, profileID);
+}
+
 export function UpdateNodeTier(id: string, tier: string, confirmStrict: boolean): $CancellablePromise<subscription$0.ProxyNode> {
     return $Call.ByID(3243940915, id, tier, confirmStrict);
 }

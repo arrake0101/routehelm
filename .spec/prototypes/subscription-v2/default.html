@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — 节点与订阅重构原型（完整 DNS/场景分流 + 纯净节点池 + AI 协同）</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    .clean-shell {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      min-width: 0;
+      background: var(--rh-bg-canvas);
+    }
+    .clean-rail {
+      width: var(--rh-rail-collapsed);
+      background: var(--rh-bg-subtle);
+      border-right: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 12px 0;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .clean-rail-btn {
+      width: 32px;
+      height: 32px;
+      border-radius: var(--rh-radius-md);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--rh-text-muted);
+      border: 1px solid transparent;
+    }
+    .clean-rail-btn.is-active {
+      background: var(--rh-bg-surface);
+      border-color: var(--rh-border-default);
+      color: var(--rh-text-primary);
+      box-shadow: var(--rh-shadow-card);
+    }
+    .clean-main {
+      flex: 1;
+      min-width: 0;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 16px 20px 28px;
+    }
+    .clean-wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .clean-topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .clean-tabs {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-subtle);
+      border: 1px solid var(--rh-border-subtle);
+    }
+    .clean-tab {
+      padding: 6px 12px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--rh-text-secondary);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .clean-tab.is-active {
+      background: var(--rh-bg-surface);
+      border-color: var(--rh-border-default);
+      color: var(--rh-text-primary);
+      font-weight: 600;
+      box-shadow: var(--rh-shadow-card);
+    }
+    .clean-card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      border-radius: var(--rh-radius-lg);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .clean-sub {
+      background: var(--rh-bg-canvas);
+      border: 1px solid var(--rh-border-subtle);
+      border-radius: var(--rh-radius-md);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+    .clean-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .clean-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .clean-btn {
+      height: 30px;
+      padding: 0 12px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-surface);
+      color: var(--rh-text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .clean-btn.primary {
+      background: var(--rh-primary);
+      border-color: var(--rh-primary);
+      color: var(--rh-text-on-primary);
+    }
+    .clean-input, .clean-select {
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-input);
+      color: var(--rh-text-primary);
+      font-size: 12px;
+      max-width: 100%;
+    }
+    .clean-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 2px 8px;
+      border-radius: var(--rh-radius-sm);
+      font-size: 11px;
+      font-weight: 500;
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-subtle);
+      color: var(--rh-text-secondary);
+    }
+    .clean-badge.ok {
+      background: var(--rh-success-soft);
+      border-color: var(--rh-success-border);
+      color: var(--rh-success);
+    }
+    .clean-badge.warn {
+      background: var(--rh-warning-soft);
+      border-color: var(--rh-warning-border);
+      color: var(--rh-warning);
+    }
+    .clean-prog {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--rh-bg-muted);
+      overflow: hidden;
+    }
+    .clean-prog-bar {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--rh-primary);
+    }
+    .agent-pane {
+      width: 350px;
+      background: var(--rh-bg-subtle);
+      border-left: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .agent-head {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+    }
+    .agent-stream {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .agent-msg {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      border-radius: var(--rh-radius-md);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .agent-user {
+      margin-left: 20px;
+      background: var(--rh-bg-muted);
+      border-radius: var(--rh-radius-md);
+      padding: 8px 11px;
+    }
+    .agent-prompts {
+      padding: 10px 12px;
+      border-top: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .agent-prompt-btn {
+      text-align: left;
+      padding: 7px 10px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-canvas);
+      color: var(--rh-text-primary);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .is-hidden { display: none !important; }
+    @media (max-width: 1080px) {
+      .clean-shell { flex-direction: column; }
+      .agent-pane { width: 100%; border-left: none; border-top: 1px solid var(--rh-border-subtle); max-height: 350px; }
+    }
+    @media (max-width: 680px) {
+      .clean-grid-2 { grid-template-columns: minmax(0, 1fr); }
+      .clean-rail { display: none; }
+      .clean-main { padding: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="rh-app">
+    <header class="rh-titlebar">
+      <div class="rh-titlebar-left">
+        <span class="rh-titlebar-crumb">RouteHelm / 节点与订阅</span>
+      </div>
+      <div class="rh-titlebar-actions">
+        <button type="button" class="clean-btn" onclick="toggleTheme()">切换亮/暗主题</button>
+      </div>
+    </header>
+
+    <div class="clean-shell">
+      <aside class="clean-rail" aria-label="主导航">
+        <span class="clean-rail-btn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></span>
+        <span class="clean-rail-btn is-active"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="6" r="2.5"/><circle cx="18" cy="18" r="2.5"/><path d="M8.5 6h7M7.8 7.8l8.4 8.4"/></svg></span>
+      </aside>
+
+      <main class="clean-main">
+        <div class="clean-wrap">
+          <!-- Clean 4-Tab Bar (NO floating relay dropdown!) -->
+          <div class="clean-topbar">
+            <nav class="clean-tabs" aria-label="子页签">
+              <button type="button" class="clean-tab" id="t-nodes" onclick="switchTab('nodes')">节点池</button>
+              <button type="button" class="clean-tab" id="t-sources" onclick="switchTab('sources')">外部订阅源</button>
+              <button type="button" class="clean-tab is-active" id="t-routing" onclick="switchTab('routing')">分流策略</button>
+              <button type="button" class="clean-tab" id="t-publish" onclick="switchTab('publish')">发布与二维码</button>
+            </nav>
+            <span class="clean-badge mono" id="p-top-stat"></span>
+          </div>
+
+          <!-- TAB 1: PURE NODES POOL (No connector buttons!) -->
+          <section id="v-nodes" class="clean-card is-hidden">
+            <div class="clean-row">
+              <input id="p-node-q" class="clean-input" aria-label="搜索节点" placeholder="搜索节点名称、协议或来源..." oninput="render()" style="width:240px;" />
+              <button type="button" class="clean-btn primary">+ 手动导入节点</button>
+            </div>
+            <div id="p-nodes-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </section>
+
+          <!-- TAB 2: EXTERNAL SOURCES -->
+          <section id="v-sources" class="is-hidden" style="display:flex;flex-direction:column;gap:12px;">
+            <div class="clean-card">
+              <div class="clean-row">
+                <div>
+                  <strong>外部订阅源管理</strong>
+                  <div style="color:var(--rh-text-muted);">加密存储于 vault://sub/*，支持流量配额、到期时间、正则过滤与一键差分同步</div>
+                </div>
+                <button type="button" class="clean-btn primary">+ 添加订阅源</button>
+              </div>
+            </div>
+            <div class="clean-grid-2" id="p-sources-grid"></div>
+          </section>
+
+          <!-- TAB 3: DETAILED ROUTING STRATEGY -->
+          <section id="v-routing" style="display:flex;flex-direction:column;gap:14px;">
+            <!-- 1. Dual DNS + Route Tester -->
+            <div class="clean-card">
+              <div class="clean-row">
+                <strong>分流与 IP 解析命中测试器</strong>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="clean-btn mono" onclick="quickCheck('ToDesk.exe')">ToDesk.exe</button>
+                  <button type="button" class="clean-btn mono" onclick="quickCheck('claude.ai')">claude.ai</button>
+                  <button type="button" class="clean-btn mono" onclick="quickCheck('cdn-lfs-us-1.hf.co')">HF权重</button>
+                  <button type="button" class="clean-btn mono" onclick="quickCheck('oa.newcorp.cn')">未知国内站</button>
+                </div>
+              </div>
+              <div class="clean-row">
+                <input id="p-test" class="clean-input mono" aria-label="测试目标" value="ToDesk.exe" style="flex:1;min-width:160px;" />
+                <button type="button" class="clean-btn primary" onclick="checkDomain()">测试命中</button>
+              </div>
+              <div class="clean-grid-2" id="p-test-out"></div>
+            </div>
+
+            <!-- 2. Policy Groups (including Relay Hub explanation inside!) -->
+            <div class="clean-card">
+              <div class="clean-row">
+                <div>
+                  <strong>策略组配置</strong>
+                  <div style="color:var(--rh-text-muted);">含默认业务组与「中转（前置跳板组）」，支持自由扩展自定义组</div>
+                </div>
+                <button type="button" class="clean-btn" onclick="addCustomGroup()">+ 新增策略组</button>
+              </div>
+              <div class="clean-grid-2" id="p-groups"></div>
+            </div>
+
+            <!-- 3. DNS & IP Resolution Details -->
+            <div class="clean-card">
+              <strong>DNS 与 IP 解析策略</strong>
+              <div class="clean-grid-2">
+                <label class="clean-sub" style="cursor:pointer;">
+                  <div class="clean-row"><strong>海外域名 FakeIP 极速响应</strong><input type="checkbox" checked onchange="st.dns.fake=this.checked;checkDomain()" /></div>
+                  <span style="color:var(--rh-text-muted);">秒回 198.19.0.0/16 免等待远端 DNS，附 STUN/网银豁免</span>
+                </label>
+                <label class="clean-sub" style="cursor:pointer;">
+                  <div class="clean-row"><strong>按策略组隔离远端 DoH</strong><input type="checkbox" checked onchange="st.dns.split=this.checked;checkDomain()" /></div>
+                  <span style="color:var(--rh-text-muted);">Claude 走 Claude 出口解析 DoH，直连走 223.5.5.5</span>
+                </label>
+                <label class="clean-sub" style="cursor:pointer;">
+                  <div class="clean-row"><strong>未知国内域名 ECS + 大陆 IP 判定</strong><input type="checkbox" checked onchange="st.dns.ecs=this.checked;checkDomain()" /></div>
+                  <span style="color:var(--rh-text-muted);">带国内子网试探解析，返回大陆 geoip-cn 自动改走直连</span>
+                </label>
+                <label class="clean-sub" style="cursor:pointer;">
+                  <div class="clean-row"><strong>屏蔽 AAAA/HTTPS 空记录 + 拒 QUIC</strong><input type="checkbox" checked /></div>
+                  <span style="color:var(--rh-text-muted);">返回 NOERROR 空记录防 IPv6 卡死，住宅出口秒切 TCP</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- 4. Scenario Optimizations (ToDesk, WeChat, Mirrors, AI split) -->
+            <div class="clean-card">
+              <strong>场景专项优化（可独立启停）</strong>
+              <div id="p-scenarios" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+
+            <!-- 5. Custom Priority Rules -->
+            <div class="clean-card">
+              <strong>自定义优先规则</strong>
+              <div id="p-rules" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+          </section>
+
+          <!-- TAB 4: PUBLISH -->
+          <section id="v-publish" class="clean-grid-2 is-hidden">
+            <div class="clean-card">
+              <div class="clean-row"><strong>手机主力订阅</strong><span class="clean-badge ok">Sing-box</span></div>
+              <div class="mono" style="color:var(--rh-text-muted);overflow:hidden;text-overflow:ellipsis;">https://sub.example.com/s/****/mobile.json</div>
+              <div class="clean-row" style="justify-content:flex-start;">
+                <button type="button" class="clean-btn primary">推送更新</button>
+                <button type="button" class="clean-btn" onclick="askAgent('check')">实测连通性</button>
+              </div>
+            </div>
+            <div class="clean-card">
+              <div class="clean-row"><strong>桌面与 Clash 订阅</strong><span class="clean-badge">双格式</span></div>
+              <div class="mono" style="color:var(--rh-text-muted);overflow:hidden;text-overflow:ellipsis;">https://sub.example.com/s/****/desktop.json</div>
+              <div class="clean-row" style="justify-content:flex-start;">
+                <button type="button" class="clean-btn primary">推送更新</button>
+                <button type="button" class="clean-btn">复制链接</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- RIGHT: AGENT DRAWER -->
+      <aside class="agent-pane" aria-label="AI 助手抽屉">
+        <div class="agent-head">
+          <span>AI 运维助手</span>
+          <span class="clean-badge mono">@节点与订阅</span>
+        </div>
+        <div class="agent-stream" id="p-chat"></div>
+        <div class="agent-prompts">
+          <span style="color:var(--rh-text-muted);font-size:11.5px;">点击体验对话驱动配置：</span>
+          <button type="button" class="agent-prompt-btn" onclick="askAgent('webshare')">1. 调 Webshare 连接器把静态家宽导进节点池给 Claude</button>
+          <button type="button" class="agent-prompt-btn" onclick="askAgent('anydesk')">2. 把 AnyDesk 和公司内网 10.20.0.0/16 强制走直连</button>
+          <button type="button" class="agent-prompt-btn" onclick="askAgent('check')">3. 帮我实测各策略组连通性与出口 IP</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    const st = {
+      tab: 'routing',
+      dns: { fake: true, split: true, ecs: true },
+      sources: [
+        { name: 'NovoNET 备用机场订阅', ref: 'vault://sub/9f2a1c8e', used: 142.4, total: 500, expire: '2027-03-15', count: 2 },
+      ],
+      nodes: [
+        { id: 'n1', name: '日·软银', src: '自建 tokyo-sb ↗', proto: 'AnyTLS', detour: '本机直连', rtt: '38 ms' },
+        { id: 'n2', name: '日·IIJ', src: '自建 tokyo-iij ↗', proto: 'AnyTLS', detour: '本机直连', rtt: '43 ms' },
+        { id: 'n3', name: '新·HD', src: '自建 sg-hd ↗', proto: 'VLESS', detour: '本机直连', rtt: '68 ms' },
+        { id: 'n4', name: '美西·瓦工', src: '自建 la-gia ↗', proto: 'VLESS', detour: '本机直连', rtt: '142 ms' },
+        { id: 'n5', name: 'Novo·香港01', src: '订阅 NovoNET', proto: 'Trojan', detour: '本机直连', rtt: '29 ms' },
+      ],
+      groups: [
+        { id: '日常', name: '日常（默认兜底）', builtin: true, desc: '普通海外网站默认出口', sel: '日·软银' },
+        { id: 'Claude', name: 'Claude', builtin: true, desc: '锁单静态 IP 防风控，禁外部机场混入', sel: '美西·瓦工' },
+        { id: 'AI', name: 'AI', builtin: true, desc: 'ChatGPT / Gemini / Cursor', sel: '新·HD' },
+        { id: '下载', name: '下载', builtin: true, desc: 'GitHub / Docker / 模型权重下载', sel: '日·IIJ' },
+        { id: '中转', name: '中转（前置跳板组）', builtin: true, desc: '给不能直连的静态住宅节点提供共用跳板', sel: '日·软银' },
+      ],
+      scenarios: [
+        { name: '远程桌面强制直连 (ToDesk / 向日葵 / RustDesk 域名与进程)', target: '本机直连', on: true, kw: ['todesk', 'oray', 'sunlogin', 'rustdesk'] },
+        { name: '国内即时通讯与会议直连 (微信 / 腾讯会议 / 飞书)', target: '本机直连', on: true, kw: ['weixin', 'wechat', 'wemeet'] },
+        { name: '国内开发镜像源直连 (npmmirror / 清华 TUNA / 中科大)', target: '本机直连', on: true, kw: ['npmmirror', 'tsinghua'] },
+        { name: '主流 AI 自动剥离模型权重 (*.hf.co 转交下载组)', target: 'AI / 下载', on: true, kw: ['hf.co'] },
+      ],
+      rules: [
+        { text: 'ip_cidr: 192.168.0.0/16, 10.0.0.0/8', target: '本机直连' },
+      ],
+      msgs: [
+        { role: 'ai', text: '已去掉顶栏浮空跳板框与节点池连接器按钮，并在分流策略完整展开 DNS/IP 解析细节与 ToDesk 远控直连等场景开关。' },
+      ],
+    };
+
+    function toggleTheme() {
+      const r = document.documentElement;
+      r.dataset.theme = r.dataset.theme === 'dark' ? 'light' : 'dark';
+    }
+
+    function switchTab(t) {
+      st.tab = t;
+      ['nodes', 'sources', 'routing', 'publish'].forEach((k) => {
+        document.getElementById('v-' + k).classList.toggle('is-hidden', k !== t);
+        document.getElementById('t-' + k).classList.toggle('is-active', k === t);
+      });
+      render();
+    }
+
+    function addCustomGroup() {
+      if (!st.groups.some((g) => g.id === '流媒体')) {
+        st.groups.splice(4, 0, { id: '流媒体', name: '流媒体', builtin: false, desc: 'Netflix / Disney+ / YouTube', sel: '新·HD' });
+        render();
+      }
+    }
+
+    function quickCheck(v) {
+      document.getElementById('p-test').value = v;
+      checkDomain();
+    }
+
+    function checkDomain() {
+      const v = document.getElementById('p-test').value.trim().toLowerCase();
+      let dnsText = '';
+      let routeText = '';
+      const relayName = st.groups.find((g) => g.id === '中转')?.sel || '日·软银';
+
+      if (v.includes('todesk') || v.includes('anydesk') || v.startsWith('10.20.')) {
+        dnsText = '直连解析：走国内 223.5.5.5 DoH 获取真实低延迟节点（桌面进程直接放行）';
+        routeText = '命中「远程控制 / 自定义直连」→ 本机网卡直连（零代理延迟）';
+      } else if (v.includes('hf.co')) {
+        dnsText = st.dns.fake ? '秒回本地 FakeIP (198.19.0.x)，远端由下载组解析' : '等待远端 DoH';
+        routeText = `命中「AI 剥离模型权重」→ 下载组 (${st.groups.find((g) => g.id === '下载').sel})`;
+      } else if (v.endsWith('.cn')) {
+        dnsText = st.dns.ecs ? '携带国内子网 ECS 试探解析 → 命中大陆 geoip-cn 切回直连 DNS' : '未开 ECS → 误走海外 DoH';
+        routeText = st.dns.ecs ? '→ 本机直连' : '→ 误走日常代理';
+      } else if (v.includes('claude')) {
+        const sel = st.groups.find((g) => g.id === 'Claude').sel;
+        dnsText = st.dns.fake ? '秒回 FakeIP，远端经 Claude 出口隔离解析 1.1.1.1' : '经 Claude 出口解析';
+        routeText = `命中「Claude 通道」→ ${sel}${sel.includes('美家') ? ' (前置经中转组: ' + relayName + ')' : ''}`;
+      } else {
+        dnsText = '秒回 FakeIP，经日常出口解析';
+        routeText = `默认兜底 → 日常 (${st.groups[0].sel})`;
+      }
+
+      document.getElementById('p-test-out').innerHTML = `
+        <div class="clean-sub"><strong>① DNS / IP 解析</strong><span style="color:var(--rh-text-secondary);">${dnsText}</span></div>
+        <div class="clean-sub"><strong>② 流量出口路径</strong><span style="color:var(--rh-text-secondary);">${routeText}</span></div>
+      `;
+    }
+
+    function askAgent(kind) {
+      if (kind === 'webshare') {
+        st.msgs.push({ role: 'user', text: '调 Webshare 连接器把静态家宽导进节点池给 Claude' });
+        st.msgs.push({ role: 'ai', text: '已从 Webshare 连接器拉取 `美家·156` 与 `美家·145`，前置拨号设为「跟随中转组」，分别绑定给 Claude 与 AI：', act: 'ws', done: false });
+      } else if (kind === 'anydesk') {
+        st.msgs.push({ role: 'user', text: '把 AnyDesk 和公司内网 10.20.0.0/16 强制走直连' });
+        st.msgs.push({ role: 'ai', text: '准备添加 `AnyDesk.exe / anydesk.com` 与 `10.20.0.0/16` 至自定义优先直连规则：', act: 'ad', done: false });
+      } else {
+        st.msgs.push({ role: 'user', text: '帮我实测各策略组连通性与出口 IP' });
+        st.msgs.push({ role: 'ai', text: '实测通过（0.56s）：Claude 与 AI 出口物理隔离，ToDesk 走本机直连延迟 4ms。' });
+      }
+      render();
+    }
+
+    function approveAct(idx, act) {
+      st.msgs[idx].done = true;
+      if (act === 'ws' && !st.nodes.some((n) => n.name === '美家·156')) {
+        st.nodes.unshift(
+          { id: 'w1', name: '美家·156', src: 'AI 经 Webshare 导入', proto: 'HTTP', detour: '跟随「中转」组', rtt: '168 ms' },
+          { id: 'w2', name: '美家·145', src: 'AI 经 Webshare 导入', proto: 'HTTP', detour: '跟随「中转」组', rtt: '172 ms' }
+        );
+        st.groups.find((g) => g.id === 'Claude').sel = '美家·156';
+        st.groups.find((g) => g.id === 'AI').sel = '美家·145';
+      } else if (act === 'ad') {
+        st.rules.unshift(
+          { text: 'process_name: AnyDesk.exe (仅电脑端)', target: '本机直连' },
+          { text: 'ip_cidr: 10.20.0.0/16', target: '本机直连' }
+        );
+        quickCheck('AnyDesk.exe');
+      }
+      switchTab('routing');
+    }
+
+    function render() {
+      document.getElementById('p-top-stat').textContent = `${st.nodes.length} 节点 · ${st.groups.length} 策略组`;
+
+      const q = (document.getElementById('p-node-q')?.value || '').trim().toLowerCase();
+      document.getElementById('p-nodes-list').innerHTML = st.nodes
+        .filter((n) => !q || `${n.name} ${n.src} ${n.proto}`.toLowerCase().includes(q))
+        .map((n) => `
+          <div class="clean-row" style="padding:8px 0;border-bottom:1px solid var(--rh-border-subtle);">
+            <div><strong>${n.name}</strong> <span class="clean-badge mono">${n.proto}</span><div style="color:var(--rh-text-muted);">${n.src}</div></div>
+            <div class="clean-row"><span class="clean-badge">${n.detour}</span><span class="mono">${n.rtt}</span></div>
+          </div>
+        `).join('');
+
+      document.getElementById('p-sources-grid').innerHTML = st.sources.map((s) => {
+        const pct = Math.round((s.used / s.total) * 100);
+        return `
+          <div class="clean-card">
+            <div class="clean-row"><strong>${s.name}</strong><button type="button" class="clean-btn primary">立即同步</button></div>
+            <div class="mono" style="color:var(--rh-text-muted);">${s.ref} · ${s.count} nodes</div>
+            <div class="clean-prog"><div class="clean-prog-bar" style="width:${pct}%"></div></div>
+            <div style="color:var(--rh-text-muted);">已用 ${s.used}/${s.total} GB · 到期 ${s.expire}</div>
+          </div>
+        `;
+      }).join('');
+
+      document.getElementById('p-groups').innerHTML = st.groups.map((g) => `
+        <div class="clean-sub">
+          <div class="clean-row">
+            <strong>${g.name}</strong>
+            ${!g.builtin ? `<button type="button" class="clean-btn" onclick="st.groups=st.groups.filter(x=>x.id!=='${g.id}');render()">删除</button>` : ''}
+          </div>
+          <span style="color:var(--rh-text-muted);">${g.desc}</span>
+          <select class="clean-select" aria-label="${g.name}默认节点" onchange="st.groups.find(x=>x.id==='${g.id}').sel=this.value;render()">
+            ${st.nodes.map((n) => `<option value="${n.name}" ${n.name === g.sel ? 'selected' : ''}>默认: ${n.name}</option>`).join('')}
+          </select>
+        </div>
+      `).join('');
+
+      document.getElementById('p-scenarios').innerHTML = st.scenarios.map((s) => `
+        <div class="clean-sub">
+          <div class="clean-row">
+            <span><strong>${s.name}</strong></span>
+            <span class="clean-badge ok">${s.target}</span>
+          </div>
+        </div>
+      `).join('');
+
+      document.getElementById('p-rules').innerHTML = st.rules.map((r) => `
+        <div class="clean-sub"><div class="clean-row"><span class="mono">${r.text}</span><span class="clean-badge ok">→ ${r.target}</span></div></div>
+      `).join('');
+
+      document.getElementById('p-chat').innerHTML = st.msgs.map((m, i) => m.role === 'user'
+        ? `<div class="agent-user">${m.text}</div>`
+        : `<div class="agent-msg">
+             <div>${m.text}</div>
+             ${m.act ? (m.done ? '<span class="clean-badge ok">已应用</span>' : `<button type="button" class="clean-btn primary" onclick="approveAct(${i},'${m.act}')">批准应用</button>`) : ''}
+           </div>`
+      ).join('');
+
+      checkDomain();
+    }
+
+    render();
+  </script>
+</body>
+</html>

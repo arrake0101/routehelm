@@ -26,6 +26,13 @@ type SubscriptionPort interface {
 	ExportLocalSubscription(ctx context.Context, profileID, destPath string) (map[string]any, error)
 }
 
+// SubscriptionConnectivityPort optionally extends SubscriptionPort with on-demand
+// profile compile & outbound group reachability testing (TestProfileConnectivity).
+// Type-asserted from SubscriptionPort so existing mocks stay 100% backward compatible.
+type SubscriptionConnectivityPort interface {
+	TestProfileConnectivity(ctx context.Context, profileID string) (map[string]any, error)
+}
+
 // ProbeHubPort bridges the Wave 21 dual-mode ProbeHub & passive WebSocket telemetry
 // receiver into internal/agent (read-only telemetry + HITL-gated hub management).
 type ProbeHubPort interface {

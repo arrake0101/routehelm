@@ -222,7 +222,7 @@ func (s *Scheduler) Stop() {
 	<-done
 }
 
-// TickOnce evaluates all enabled schedules at the current clock minute and triggers matching trusted flows.
+// TickOnce evaluates all enabled schedules at the current clock minute and triggers matching Runbooks directly.
 func (s *Scheduler) TickOnce(ctx context.Context) []string {
 	if s.runner == nil || s.store == nil {
 		return nil
@@ -265,7 +265,18 @@ func (s *Scheduler) TickOnce(ctx context.Context) []string {
 			opts.Params = sched.Binding.Params
 			opts.CanaryFirst = false // unattended cron runs never block on interactive canary modal
 		}
-		// Never bypass trust gate for Cron — untrusted modified flows are safely skipped!
+
+		if _, herr := s.runner.ResolveTargetHosts(ctx, sched.Slug, opts.HostIDs, ""); herr != nil {
+			if s.runner.emit != nil {
+				s.runner.emit("flow:cron_skipped", map[string]any{
+					"scheduleId": sched.ID,
+					"slug":       sched.Slug,
+					"reason":     herr.Error(),
+				})
+			}
+			continue
+		}
+
 		res, rerr := s.runner.Execute(ctx, opts)
 		if rerr != nil {
 			if s.runner.emit != nil {

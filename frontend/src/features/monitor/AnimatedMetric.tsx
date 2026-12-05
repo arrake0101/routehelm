@@ -9,8 +9,58 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
 
+// Single shared rAF coordinator (~30fps / 33ms step) across all mounted AnimatedMetric instances.
+// Eliminates N*60Hz per-component rAF scheduling overhead and stops cleanly at 0% idle CPU.
+type FrameTick = (now: number) => boolean; // returns true while animation is still active
+
+const activeTickers = new Set<FrameTick>();
+let sharedRafId: number | null = null;
+let lastFrameDispatchTs = 0;
+const FRAME_INTERVAL_MS = 33;
+
+function pumpSharedRaf(now: number): void {
+  sharedRafId = null;
+  if (activeTickers.size === 0) return;
+
+  const hidden = typeof document !== 'undefined' && Boolean(document.hidden);
+  if (!hidden && lastFrameDispatchTs > 0 && now - lastFrameDispatchTs < FRAME_INTERVAL_MS) {
+    sharedRafId = requestAnimationFrame(pumpSharedRaf);
+    return;
+  }
+  lastFrameDispatchTs = now;
+
+  for (const tick of Array.from(activeTickers)) {
+    const keepRunning = tick(now);
+    if (!keepRunning) {
+      activeTickers.delete(tick);
+    }
+  }
+
+  if (activeTickers.size > 0 && typeof requestAnimationFrame === 'function') {
+    sharedRafId = requestAnimationFrame(pumpSharedRaf);
+  } else {
+    lastFrameDispatchTs = 0;
+  }
+}
+
+function registerTicker(tick: FrameTick): () => void {
+  activeTickers.add(tick);
+  if (sharedRafId === null && typeof requestAnimationFrame === 'function') {
+    sharedRafId = requestAnimationFrame(pumpSharedRaf);
+  }
+  return () => {
+    activeTickers.delete(tick);
+    if (activeTickers.size === 0 && sharedRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(sharedRafId);
+      sharedRafId = null;
+      lastFrameDispatchTs = 0;
+    }
+  };
+}
+
 /**
- * Lightweight rAF cubic ease-out number interpolator (default 680ms).
+ * Lightweight shared-rAF cubic ease-out number interpolator (default 680ms, ~30fps step).
+ * - Shares a single requestAnimationFrame loop across all metrics on the Monitor Wall.
  * - Stops cleanly once settled (0% idle CPU).
  * - Snaps immediately when `document.hidden` or `prefers-reduced-motion: reduce`.
  */
@@ -18,20 +68,11 @@ export function useSmoothNumber(target: number, durationMs = 680): number {
   const safeTarget = Number.isFinite(target) ? target : 0;
   const [display, setDisplay] = useState<number>(safeTarget);
   const displayRef = useRef<number>(safeTarget);
-  const rafRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const cancelPending = () => {
-      if (rafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-
     const from = displayRef.current;
     const delta = safeTarget - from;
     if (Math.abs(delta) < 1e-4) {
-      cancelPending();
       if (from !== safeTarget) {
         displayRef.current = safeTarget;
         setDisplay(safeTarget);
@@ -46,21 +87,17 @@ export function useSmoothNumber(target: number, durationMs = 680): number {
       prefersReducedMotion() ||
       typeof requestAnimationFrame !== 'function'
     ) {
-      cancelPending();
       displayRef.current = safeTarget;
       setDisplay(safeTarget);
       return;
     }
 
-    cancelPending();
     const startTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-
-    const step = (now: number) => {
+    const tick: FrameTick = (now: number) => {
       if (typeof document !== 'undefined' && document.hidden) {
-        rafRef.current = null;
         displayRef.current = safeTarget;
         setDisplay(safeTarget);
-        return;
+        return false;
       }
       const elapsed = Math.max(0, now - startTs);
       const t = Math.min(1, elapsed / durationMs);
@@ -68,15 +105,10 @@ export function useSmoothNumber(target: number, durationMs = 680): number {
       const nextVal = t >= 1 ? safeTarget : from + delta * eased;
       displayRef.current = nextVal;
       setDisplay(nextVal);
-      if (t < 1) {
-        rafRef.current = requestAnimationFrame(step);
-      } else {
-        rafRef.current = null;
-      }
+      return t < 1;
     };
 
-    rafRef.current = requestAnimationFrame(step);
-    return cancelPending;
+    return registerTicker(tick);
   }, [safeTarget, durationMs]);
 
   return display;

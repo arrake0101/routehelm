@@ -250,6 +250,31 @@ export interface FlowTrust {
     "codeDigest": string;
     "trustedAt": string;
     "trustedSnapshotJson": string;
+
+    /**
+     * "digest" | "agent_managed"
+     */
+    "trustMode": string;
+
+    /**
+     * "user" | "user_edit" | "builtin_template" | "agent_session" | "agent_managed" | "agent_auto_ops"
+     */
+    "trustedBy": string;
+
+    /**
+     * latest app-mediated codeDigest
+     */
+    "lastAppDigest": string;
+
+    /**
+     * "user" | "agent" | "template" | "imported"
+     */
+    "lastAppActor": string;
+
+    /**
+     * false on unreviewed .rhflow.zip import; sticky until explicit human TrustFlow
+     */
+    "importReviewed": boolean;
 }
 
 /**
@@ -273,6 +298,9 @@ export interface HostRunResult {
     "status": string;
     "error"?: string;
     "failedStep"?: string;
+    "hostFacts"?: { [_ in string]?: any } | null;
+    "diagnostics"?: { [_ in string]?: any } | null;
+    "priorSteps"?: FlowRunStepRecord[] | null;
     "steps": FlowRunStepRecord[] | null;
 }
 
@@ -325,7 +353,7 @@ export interface TemplateMeta {
 }
 
 /**
- * TrustDiffReport summarizes code changes and declared effects for trust approval UI.
+ * TrustDiffReport summarizes code changes, risk tier, and declared effects for trust approval UI.
  */
 export interface TrustDiffReport {
     "slug": string;
@@ -337,4 +365,44 @@ export interface TrustDiffReport {
     "declaredEffects": string[] | null;
     "changedFiles": FileDiff[] | null;
     "summary": string;
+
+    /**
+     * "L0" | "L1" | "L2"
+     */
+    "riskTier"?: string;
+
+    /**
+     * machine-readable L2 red-line codes
+     */
+    "escalationReasons"?: string[] | null;
+
+    /**
+     * "digest" | "agent_managed"
+     */
+    "trustMode"?: string;
+
+    /**
+     * provenance of stored trust
+     */
+    "trustedBy"?: string;
+
+    /**
+     * latest app-mediated writer
+     */
+    "lastAppActor"?: string;
+
+    /**
+     * out-of-band disk change
+     */
+    "externalDrift"?: boolean;
+
+    /**
+     * sticky unreviewed .rhflow.zip import
+     */
+    "importUnreviewed"?: boolean;
+
+    /**
+     * non-executable / privilege-downgrade-only diff
+     */
+    "downgradeOnly"?: boolean;
 }

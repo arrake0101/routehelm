@@ -16,6 +16,7 @@ declare module "@wailsio/runtime" {
             "agent:stream": any;
             "agent:ui_nav": any;
             "flow:artifact": any;
+            "flow:cron_skipped": any;
             "flow:run": any;
             "flow:step": any;
             "flow:step_log": any;

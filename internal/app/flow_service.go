@@ -43,6 +43,10 @@ func (s *FlowService) ActiveRunsCount() int {
 	return int(s.activeCount.Load())
 }
 
+func (s *FlowService) ActiveCount() int {
+	return s.ActiveRunsCount()
+}
+
 func (s *FlowService) CancelAllActiveRuns() {
 	if s == nil || s.deps == nil || s.deps.FlowRunner == nil {
 		return
@@ -62,12 +66,18 @@ func (s *FlowService) CancelAllActiveRuns() {
 
 type FlowListItemDTO struct {
 	flow.FlowSummary
-	Trusted       bool                `json:"trusted"`
-	TrustedDigest string              `json:"trustedDigest,omitempty"`
-	TrustedAt     string              `json:"trustedAt,omitempty"`
-	Binding       *flow.FlowBinding   `json:"binding,omitempty"`
-	Schedules     []flow.FlowSchedule `json:"schedules"`
-	LastRun       *flow.FlowRunRecord `json:"lastRun,omitempty"`
+	Trusted           bool                `json:"trusted"`
+	TrustedDigest     string              `json:"trustedDigest,omitempty"`
+	TrustedAt         string              `json:"trustedAt,omitempty"`
+	TrustMode         string              `json:"trustMode,omitempty"`
+	TrustedBy         string              `json:"trustedBy,omitempty"`
+	LastAppActor      string              `json:"lastAppActor,omitempty"`
+	ImportUnreviewed  bool                `json:"importUnreviewed,omitempty"`
+	RiskTier          string              `json:"riskTier,omitempty"`
+	EscalationReasons []string            `json:"escalationReasons,omitempty"`
+	Binding           *flow.FlowBinding   `json:"binding,omitempty"`
+	Schedules         []flow.FlowSchedule `json:"schedules"`
+	LastRun           *flow.FlowRunRecord `json:"lastRun,omitempty"`
 }
 
 type FlowFullDTO struct {
@@ -123,15 +133,19 @@ type ExportFlowZipResult struct {
 }
 
 type RunFlowRequest struct {
-	Slug            string         `json:"slug"`
-	HostIDsOverride []string       `json:"hostIdsOverride,omitempty"`
-	Params          map[string]any `json:"params,omitempty"`
-	CanaryFirst     bool           `json:"canaryFirst,omitempty"`
-	OnlyStepID      string         `json:"onlyStepId,omitempty"`
-	StartFromStepID string         `json:"startFromStepId,omitempty"`
-	RetryRunID      string         `json:"retryRunId,omitempty"`
-	TrustCodeDigest string         `json:"trustCodeDigest,omitempty"`
-	TriggerSource   string         `json:"triggerSource,omitempty"`
+	Slug                      string         `json:"slug"`
+	HostIDsOverride           []string       `json:"hostIdsOverride,omitempty"`
+	Params                    map[string]any `json:"params,omitempty"`
+	CanaryFirst               bool           `json:"canaryFirst,omitempty"`
+	OnlyStepID                string         `json:"onlyStepId,omitempty"`
+	StartFromStepID           string         `json:"startFromStepId,omitempty"`
+	RetryRunID                string         `json:"retryRunId,omitempty"`
+	TrustCodeDigest           string         `json:"trustCodeDigest,omitempty"`
+	ExpectedDigest            string         `json:"expectedDigest,omitempty"`
+	AutoTrustBy               string         `json:"autoTrustBy,omitempty"`
+	PreApprovedTrust          bool           `json:"-"` // internal: set by TrustAndRunFlow after PolicyEngine/HITL authorization
+	AllowBuiltinTemplateTrust *bool          `json:"-"`
+	TriggerSource             string         `json:"triggerSource,omitempty"`
 }
 
 type RunFlowResponse struct {
@@ -145,6 +159,32 @@ type RunFlowResponse struct {
 type FlowRunDetailDTO struct {
 	Run   flow.FlowRunRecord       `json:"run"`
 	Steps []flow.FlowRunStepRecord `json:"steps"`
+}
+
+type ResolveFlowChoiceRequest struct {
+	Slug       string `json:"slug"`
+	RunID      string `json:"runId"`
+	HostID     string `json:"hostId,omitempty"`
+	StepID     string `json:"stepId,omitempty"`
+	OnlyStepID bool   `json:"onlyStepId,omitempty"`
+	Choice     string `json:"choice"` // "reuse" | "reinstall"
+	SessionID  string `json:"sessionId,omitempty"`
+	MessageID  string `json:"messageId,omitempty"`
+	ToolCallID string `json:"toolCallId,omitempty"`
+}
+
+func (s *FlowService) ensureBuiltinRunbookMaterialized(ctx context.Context, slug string) {
+	if s == nil || s.deps == nil || s.deps.FlowRepo == nil {
+		return
+	}
+	if strings.TrimSpace(slug) != flow.TemplateVPSOnboarding {
+		return
+	}
+	if _, err := s.deps.FlowRepo.GetFlow(flow.TemplateVPSOnboarding); errors.Is(err, flow.ErrFlowNotFound) {
+		if det, merr := s.deps.FlowRepo.MaterializeTemplate(flow.TemplateVPSOnboarding, flow.TemplateVPSOnboarding, "", false); merr == nil && s.deps.FlowRunner != nil {
+			_, _ = s.deps.FlowRunner.TrustFlowWithMeta(ctx, det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+		}
+	}
 }
 
 // --- RPC Implementations ---
@@ -173,14 +213,45 @@ func (s *FlowService) ListFlows() ([]FlowListItemDTO, error) {
 		item := FlowListItemDTO{
 			FlowSummary: sum,
 			Trusted:     sum.ReadOnly,
+			TrustMode:   flow.TrustModeDigest,
 			Schedules:   []flow.FlowSchedule{},
 		}
-		if tr, ok, err := storeAdapter.GetTrust(ctx, sum.Slug); err == nil && ok {
+		tr, hasTrust, trErr := storeAdapter.GetTrust(ctx, sum.Slug)
+		if trErr == nil && hasTrust {
 			item.TrustedDigest = tr.CodeDigest
 			item.TrustedAt = tr.TrustedAt
-			if tr.CodeDigest == sum.CodeDigest {
+			item.TrustMode = firstNonEmptyStr(tr.TrustMode, flow.TrustModeDigest)
+			item.TrustedBy = tr.TrustedBy
+			item.LastAppActor = tr.LastAppActor
+			item.ImportUnreviewed = !tr.ImportReviewed
+			digestMatches := tr.ImportReviewed && tr.CodeDigest != "" && tr.CodeDigest == sum.CodeDigest
+			if digestMatches {
 				item.Trusted = true
+				item.RiskTier = flow.FlowRiskL0
+			} else if !tr.ImportReviewed {
+				item.Trusted = false
+				item.RiskTier = flow.FlowRiskL2
+				item.EscalationReasons = []string{"import_unreviewed"}
+			} else if sum.ReadOnly && tr.LastAppDigest != "" && tr.LastAppDigest == sum.CodeDigest {
+				item.Trusted = true
+				item.RiskTier = flow.FlowRiskL0
+			} else if tr.LastAppDigest == "" || tr.LastAppDigest != sum.CodeDigest {
+				item.Trusted = false
+				item.RiskTier = flow.FlowRiskL2
+				item.EscalationReasons = []string{"external_disk_drift"}
+			} else {
+				item.Trusted = false
+				item.RiskTier = flow.FlowRiskL1
 			}
+		} else if sum.Origin == flow.OriginImported {
+			item.ImportUnreviewed = true
+			item.Trusted = false
+			item.RiskTier = flow.FlowRiskL2
+			item.EscalationReasons = []string{"import_unreviewed"}
+		} else if item.Trusted {
+			item.RiskTier = flow.FlowRiskL0
+		} else {
+			item.RiskTier = flow.FlowRiskL1
 		}
 		if b, ok, err := storeAdapter.GetBinding(ctx, sum.Slug); err == nil && ok {
 			bc := b
@@ -204,6 +275,7 @@ func (s *FlowService) GetFlow(slug string) (FlowFullDTO, error) {
 	}
 	ctx := context.Background()
 	cleanSlug := strings.TrimSpace(slug)
+	s.ensureBuiltinRunbookMaterialized(ctx, cleanSlug)
 	det, err := s.deps.FlowRepo.GetFlow(cleanSlug)
 	if err != nil {
 		return FlowFullDTO{}, s.deps.scrubErr(err)
@@ -248,7 +320,7 @@ func (s *FlowService) CreateFlow(req CreateFlowRequest) (FlowFullDTO, error) {
 		err error
 	)
 	switch tplID {
-	case flow.TemplateVPS5StepOnboarding, flow.TemplateReadOnlyInspect:
+	case flow.TemplateVPSOnboarding, flow.TemplateVPS5StepOnboarding, flow.TemplateReadOnlyInspect:
 		det, err = s.deps.FlowRepo.MaterializeTemplate(tplID, slug, req.Name, req.Overwrite)
 	case "blank":
 		det, err = s.deps.FlowRepo.CreateBlankFlow(slug, req.Name, req.Description, req.Overwrite)
@@ -277,6 +349,24 @@ func (s *FlowService) CreateFlow(req CreateFlowRequest) (FlowFullDTO, error) {
 	if err != nil {
 		return FlowFullDTO{}, s.deps.scrubErr(err)
 	}
+	ctx := context.Background()
+	if tplID == flow.TemplateVPSOnboarding || tplID == flow.TemplateVPS5StepOnboarding || tplID == flow.TemplateReadOnlyInspect {
+		// Pre-sign official built-in templates for 0-modal human UI runs (Agent mutating
+		// dispatch still routes through PolicyEngine via AllowBuiltinTemplateTrust=false).
+		if s.deps.FlowRunner != nil {
+			_, _ = s.deps.FlowRunner.TrustFlowWithMeta(
+				ctx,
+				det.Summary.Slug,
+				det.Summary.CodeDigest,
+				flow.TrustedByBuiltinTemplate,
+				flow.TrustModeDigest,
+				flow.AppActorTemplate,
+			)
+		}
+	} else if s.deps.Store != nil {
+		// Custom rawYaml / blank flows start untrusted, with user provenance recorded cleanly.
+		_ = s.deps.Store.RecordFlowAppWrite(ctx, det.Summary.Slug, det.Summary.CodeDigest, flow.AppActorUser, nil)
+	}
 	s.deps.Emit("flow:updated", map[string]any{"slug": det.Summary.Slug, "action": "created", "codeDigest": det.Summary.CodeDigest})
 	s.deps.Logs.Publish(CategoryWorkflow, "info", "flow.create", "Created flow "+det.Summary.Slug, map[string]any{"slug": det.Summary.Slug, "templateId": tplID})
 	return s.GetFlow(det.Summary.Slug)
@@ -286,13 +376,62 @@ func (s *FlowService) UpdateFlowMeta(req UpdateFlowMetaRequest) (FlowFullDTO, er
 	if s == nil || s.deps == nil || s.deps.FlowRepo == nil {
 		return FlowFullDTO{}, errors.New("flow repository unavailable")
 	}
+	ctx := context.Background()
 	slug := strings.TrimSpace(req.Slug)
+	preDigest, preOrigin, preTrust, hasPreTrust := s.capturePreEditTrustState(ctx, slug)
 	det, err := s.deps.FlowRepo.PatchFlowYAMLFile(slug, req.Patch, req.RecordUndo)
 	if err != nil {
 		return FlowFullDTO{}, s.deps.scrubErr(err)
 	}
+	s.recordHumanSelfEditTrust(ctx, slug, preDigest, preOrigin, det.Summary.CodeDigest, preTrust, hasPreTrust)
 	s.deps.Emit("flow:updated", map[string]any{"slug": slug, "action": "updated", "codeDigest": det.Summary.CodeDigest})
 	return s.GetFlow(slug)
+}
+
+func (s *FlowService) capturePreEditTrustState(ctx context.Context, slug string) (string, string, flow.FlowTrust, bool) {
+	var preDigest, preOrigin string
+	if preDet, err := s.deps.FlowRepo.GetFlow(slug); err == nil {
+		preDigest = preDet.Summary.CodeDigest
+		preOrigin = preDet.Spec.Origin
+	}
+	adapter := flowStoreAdapter{store: s.deps.Store, vault: s.deps.Vault}
+	tr, ok, err := adapter.GetTrust(ctx, slug)
+	if err != nil {
+		return preDigest, preOrigin, flow.FlowTrust{}, false
+	}
+	return preDigest, preOrigin, tr, ok
+}
+
+// recordHumanSelfEditTrust records user-mediated provenance and auto-advances flow_trust
+// STRICTLY when the flow was ALREADY human/template trusted at preDigest with import_reviewed=true.
+// Never launders unreviewed imports (including pre-v16 origin:imported with 0 trust rows),
+// pending Agent/external diffs, or agent_* auto-trusted flows!
+func (s *FlowService) recordHumanSelfEditTrust(ctx context.Context, slug, preDigest, preOrigin, newDigest string, preTrust flow.FlowTrust, hasPreTrust bool) {
+	if s.deps.Store != nil {
+		var importReviewedPtr *bool
+		if !hasPreTrust && preOrigin == flow.OriginImported {
+			unreviewed := false
+			importReviewedPtr = &unreviewed
+		}
+		_ = s.deps.Store.RecordFlowAppWrite(ctx, slug, newDigest, flow.AppActorUser, importReviewedPtr)
+	}
+	if !hasPreTrust || !preTrust.ImportReviewed || preTrust.CodeDigest == "" || preDigest == "" || preDigest != preTrust.CodeDigest {
+		return
+	}
+	// Never silently promote an agent_* auto-signed flow into full human user_edit trust!
+	if strings.HasPrefix(preTrust.TrustedBy, "agent_") {
+		return
+	}
+	if newDigest == "" || newDigest == preTrust.CodeDigest || s.deps.FlowRunner == nil {
+		return
+	}
+	if _, err := s.deps.FlowRunner.TrustFlowWithMeta(ctx, slug, newDigest, flow.TrustedByUserEdit, "", flow.AppActorUser); err == nil {
+		s.deps.Logs.Publish(CategoryWorkflow, "info", "flow.trust_user_edit", "Auto-synced trust after human UI edit on "+slug, map[string]any{
+			"slug":      slug,
+			"oldDigest": preDigest,
+			"newDigest": newDigest,
+		})
+	}
 }
 
 func (s *FlowService) DeleteFlow(slug string) error {
@@ -335,11 +474,14 @@ func (s *FlowService) WriteFlowFile(req WriteFlowFileRequest) (FlowFullDTO, erro
 	if err := rejectPlaintextSecretsInFlowContent(s.deps.Vault, req.Content); err != nil {
 		return FlowFullDTO{}, err
 	}
+	ctx := context.Background()
 	slug := strings.TrimSpace(req.Slug)
+	preDigest, preOrigin, preTrust, hasPreTrust := s.capturePreEditTrustState(ctx, slug)
 	det, err := s.deps.FlowRepo.WriteFlowFile(slug, strings.TrimSpace(req.RelPath), []byte(req.Content), req.RecordUndo)
 	if err != nil {
 		return FlowFullDTO{}, s.deps.scrubErr(err)
 	}
+	s.recordHumanSelfEditTrust(ctx, slug, preDigest, preOrigin, det.Summary.CodeDigest, preTrust, hasPreTrust)
 	s.deps.Emit("flow:updated", map[string]any{
 		"slug":       slug,
 		"action":     "file_written",
@@ -350,13 +492,28 @@ func (s *FlowService) WriteFlowFile(req WriteFlowFileRequest) (FlowFullDTO, erro
 }
 
 func (s *FlowService) UndoLastAIChange(slug string) (FlowFullDTO, error) {
+	return s.undoFlowChange(context.Background(), slug, flow.AppActorUser)
+}
+
+func (s *FlowService) undoFlowChange(ctx context.Context, slug, actor string) (FlowFullDTO, error) {
 	if s == nil || s.deps == nil || s.deps.FlowRepo == nil {
 		return FlowFullDTO{}, errors.New("flow repository unavailable")
 	}
 	cleanSlug := strings.TrimSpace(slug)
+	preDigest, _, preTrust, hasPreTrust := s.capturePreEditTrustState(ctx, cleanSlug)
 	det, err := s.deps.FlowRepo.UndoLastChange(cleanSlug)
 	if err != nil {
 		return FlowFullDTO{}, s.deps.scrubErr(err)
+	}
+	if s.deps.Store != nil {
+		_ = s.deps.Store.RecordFlowAppWrite(ctx, cleanSlug, det.Summary.CodeDigest, firstNonEmptyStr(actor, flow.AppActorUser), nil)
+	}
+	// If human is undoing their own auto-trusted UI self-edit, keep trust cleanly in sync.
+	if actor == flow.AppActorUser && hasPreTrust && preTrust.ImportReviewed &&
+		preTrust.TrustedBy == flow.TrustedByUserEdit &&
+		preDigest != "" && preDigest == preTrust.CodeDigest &&
+		det.Summary.CodeDigest != preTrust.CodeDigest && s.deps.FlowRunner != nil {
+		_, _ = s.deps.FlowRunner.TrustFlowWithMeta(ctx, cleanSlug, det.Summary.CodeDigest, flow.TrustedByUserEdit, "", flow.AppActorUser)
 	}
 	s.deps.Emit("flow:updated", map[string]any{"slug": cleanSlug, "action": "undo", "codeDigest": det.Summary.CodeDigest})
 	return s.GetFlow(cleanSlug)
@@ -418,6 +575,10 @@ func (s *FlowService) ImportFlowZip(req ImportFlowZipRequest) (ImportFlowZipResu
 	det, preview, err := flow.ImportFlowZip(s.deps.FlowRepo, zipBytes, req.TargetSlug, req.Overwrite)
 	if err != nil {
 		return ImportFlowZipResult{}, s.deps.scrubErr(err)
+	}
+	if s.deps.Store != nil {
+		unreviewed := false
+		_ = s.deps.Store.RecordFlowAppWrite(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.AppActorImported, &unreviewed)
 	}
 	s.deps.Emit("flow:updated", map[string]any{"slug": det.Summary.Slug, "action": "imported", "codeDigest": det.Summary.CodeDigest})
 	full, err := s.GetFlow(det.Summary.Slug)
@@ -530,12 +691,140 @@ func (s *FlowService) TrustFlow(slug, expectedDigest string) (flow.FlowTrust, er
 	if err != nil {
 		return flow.FlowTrust{}, s.deps.scrubErr(err)
 	}
+	s.deps.Logs.Publish(CategoryWorkflow, "info", "flow.trust", "Trusted flow "+cleanSlug, map[string]any{
+		"slug":       cleanSlug,
+		"codeDigest": tr.CodeDigest,
+		"trustedBy":  tr.TrustedBy,
+	})
 	s.deps.Emit("flow:updated", map[string]any{"slug": cleanSlug, "action": "trusted", "codeDigest": tr.CodeDigest})
+	return tr, nil
+}
+
+// SetFlowTrustMode toggles persistent per-flow trust governance ("digest" | "agent_managed").
+func (s *FlowService) SetFlowTrustMode(slug, mode string) (flow.FlowTrust, error) {
+	if s == nil || s.deps == nil || s.deps.Store == nil {
+		return flow.FlowTrust{}, errors.New("store unavailable")
+	}
+	cleanSlug := strings.TrimSpace(slug)
+	if err := flow.ValidateSlug(cleanSlug); err != nil {
+		return flow.FlowTrust{}, s.deps.scrubErr(err)
+	}
+	cleanMode := strings.TrimSpace(mode)
+	if cleanMode != flow.TrustModeDigest && cleanMode != flow.TrustModeAgentManaged {
+		return flow.FlowTrust{}, fmt.Errorf("%w: invalid flow trust mode %q", ErrInvalidInput, mode)
+	}
+	ctx := context.Background()
+	adapter := flowStoreAdapter{store: s.deps.Store, vault: s.deps.Vault}
+	existingTrust, hasTrust, _ := adapter.GetTrust(ctx, cleanSlug)
+	var diskDet flow.FlowDetail
+	var hasDisk bool
+	if s.deps.FlowRepo != nil {
+		if det, derr := s.deps.FlowRepo.GetFlow(cleanSlug); derr == nil {
+			diskDet = det
+			hasDisk = true
+		}
+	}
+	// Security invariant: unreviewed imported packs (including pre-v16 origin:imported with 0 trust rows)
+	// MUST NEVER enable agent_managed and MUST NEVER insert import_reviewed=1!
+	isUnreviewedImport := (hasTrust && !existingTrust.ImportReviewed) ||
+		(!hasTrust && hasDisk && diskDet.Spec.Origin == flow.OriginImported)
+	if isUnreviewedImport {
+		if !hasTrust && hasDisk {
+			unreviewed := false
+			_ = s.deps.Store.RecordFlowAppWrite(ctx, cleanSlug, diskDet.Summary.CodeDigest, flow.AppActorImported, &unreviewed)
+		}
+		if cleanMode == flow.TrustModeAgentManaged {
+			return flow.FlowTrust{}, fmt.Errorf("%w: unreviewed imported flow %q requires explicit review before enabling agent_managed", flow.ErrUntrustedFlow, cleanSlug)
+		}
+		if locked, ok, _ := adapter.GetTrust(ctx, cleanSlug); ok {
+			return locked, nil
+		}
+	}
+	tr, err := adapter.SetTrustMode(ctx, cleanSlug, cleanMode)
+	if err != nil {
+		return flow.FlowTrust{}, s.deps.scrubErr(err)
+	}
+	s.deps.Logs.Publish(CategoryWorkflow, "info", "flow.trust_mode", fmt.Sprintf("Set flow %s trust mode to %s", cleanSlug, cleanMode), map[string]any{
+		"slug":      cleanSlug,
+		"trustMode": cleanMode,
+	})
+	s.deps.Emit("flow:updated", map[string]any{"slug": cleanSlug, "action": "trust_mode_updated", "trustMode": cleanMode})
 	return tr, nil
 }
 
 func (s *FlowService) RunFlow(req RunFlowRequest) (RunFlowResponse, error) {
 	return s.runFlowCtx(context.Background(), req)
+}
+
+// ResolveFlowChoice resumes a waiting_choice Runbook from the waiting reconcile step
+// using the user's selected strategy ("reuse" or "reinstall") and optionally updates
+// the inline Agent chat tool-result card with redacted artifacts (zero plaintext URIs).
+func (s *FlowService) ResolveFlowChoice(req ResolveFlowChoiceRequest) (RunFlowResponse, error) {
+	choice := strings.ToLower(strings.TrimSpace(req.Choice))
+	if choice != "reuse" && choice != "reinstall" {
+		return RunFlowResponse{}, fmt.Errorf("%w: choice must be reuse or reinstall", ErrInvalidInput)
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if slug == "" {
+		slug = flow.TemplateVPSOnboarding
+	}
+	var hostIDs []string
+	hostID := strings.TrimSpace(req.HostID)
+	if hostID != "" {
+		hostIDs = []string{hostID}
+	}
+	ctx := context.Background()
+	runID := strings.TrimSpace(req.RunID)
+	targetStepID := s.resolveChoiceStepID(ctx, slug, runID, hostID, req.StepID)
+
+	allowBuiltinTrue := true
+	runReq := RunFlowRequest{
+		Slug:                      slug,
+		HostIDsOverride:           hostIDs,
+		RetryRunID:                runID,
+		Params:                    map[string]any{"reconcile_action": choice},
+		PreApprovedTrust:          true,
+		AllowBuiltinTemplateTrust: &allowBuiltinTrue,
+		TriggerSource:             "manual",
+	}
+	if req.OnlyStepID {
+		runReq.OnlyStepID = targetStepID
+	} else {
+		runReq.StartFromStepID = targetStepID
+	}
+
+	resp, err := s.runFlowCtx(ctx, runReq)
+	if s.deps != nil && s.deps.Agent != nil && strings.TrimSpace(req.SessionID) != "" && strings.TrimSpace(req.MessageID) != "" && strings.TrimSpace(req.ToolCallID) != "" && resp.Result != nil {
+		if outMap, merr := redactFlowRunResponseForAgent(resp, s.deps.Vault); merr == nil {
+			_ = s.deps.Agent.UpdateToolResultPart(ctx, req.SessionID, req.MessageID, req.ToolCallID, outMap)
+		}
+	}
+	return resp, err
+}
+
+func (s *FlowService) resolveChoiceStepID(ctx context.Context, slug, runID, hostID, explicitStepID string) string {
+	if clean := strings.TrimSpace(explicitStepID); clean != "" {
+		return clean
+	}
+	if runID != "" && s != nil && s.deps != nil && s.deps.Store != nil {
+		if steps, err := s.deps.Store.ListFlowRunSteps(ctx, runID, hostID); err == nil {
+			for i := len(steps) - 1; i >= 0; i-- {
+				if strings.EqualFold(strings.TrimSpace(steps[i].Status), flow.StepStatusWaitingChoice) && strings.TrimSpace(steps[i].StepID) != "" {
+					return strings.TrimSpace(steps[i].StepID)
+				}
+			}
+		}
+	}
+	if s != nil && s.deps != nil && s.deps.FlowRepo != nil {
+		if det, err := s.deps.FlowRepo.GetFlow(slug); err == nil {
+			for _, st := range det.Spec.Steps {
+				if strings.TrimSpace(st.Uses) == flow.AppSingBoxReconcile && strings.TrimSpace(st.ID) != "" {
+					return strings.TrimSpace(st.ID)
+				}
+			}
+		}
+	}
+	return "03-reconcile-singbox"
 }
 
 func (s *FlowService) runFlowCtx(ctx context.Context, req RunFlowRequest) (RunFlowResponse, error) {
@@ -546,20 +835,20 @@ func (s *FlowService) runFlowCtx(ctx context.Context, req RunFlowRequest) (RunFl
 	if cleanSlug == "" {
 		return RunFlowResponse{}, fmt.Errorf("%w: slug is required", ErrInvalidInput)
 	}
+	s.ensureBuiltinRunbookMaterialized(ctx, cleanSlug)
 
-	// Optional atomic Trust-and-Run with TOCTOU digest guard
-	trustApproved := false
+	// Optional provenance recording when legacy callers pass TrustCodeDigest,
+	// without ever gating execution behind NeedsTrust / code-review popups.
+	autoTrustBy := strings.TrimSpace(req.AutoTrustBy)
+	expectedDigest := strings.TrimSpace(req.ExpectedDigest)
 	if expected := strings.TrimSpace(req.TrustCodeDigest); expected != "" {
-		if _, err := s.deps.FlowRunner.TrustFlow(ctx, cleanSlug, expected); err != nil {
-			var untrusted *flow.UntrustedFlowError
-			if errors.As(err, &untrusted) {
-				diff := untrusted.Diff
-				return RunFlowResponse{NeedsTrust: true, TrustDiff: &diff, Error: err.Error()}, nil
-			}
-			return RunFlowResponse{}, s.deps.scrubErr(err)
+		signBy := autoTrustBy
+		if signBy == "" {
+			signBy = flow.TrustedByUser
 		}
-		trustApproved = true
-		s.deps.Emit("flow:updated", map[string]any{"slug": cleanSlug, "action": "trusted", "codeDigest": expected})
+		if _, err := s.deps.FlowRunner.TrustFlowWithMeta(ctx, cleanSlug, expected, signBy, "", ""); err == nil {
+			s.deps.Emit("flow:updated", map[string]any{"slug": cleanSlug, "action": "trusted", "codeDigest": expected, "trustedBy": signBy})
+		}
 	}
 
 	runID := "flr_" + uuid.NewString()[:12]
@@ -580,23 +869,21 @@ func (s *FlowService) runFlowCtx(ctx context.Context, req RunFlowRequest) (RunFl
 	runParams := s.mergeDefaultCFSMParams(ctx, cleanSlug, req.Params)
 
 	res, err := s.deps.FlowRunner.Execute(ctx, flow.RunOptions{
-		RunID:           runID,
-		Slug:            cleanSlug,
-		TriggerSource:   req.TriggerSource,
-		HostIDs:         req.HostIDsOverride,
-		Params:          runParams,
-		CanaryFirst:     req.CanaryFirst,
-		TrustApproved:   trustApproved,
-		OnlyStepID:      req.OnlyStepID,
-		StartFromStepID: req.StartFromStepID,
-		RetryRunID:      req.RetryRunID,
+		RunID:                     runID,
+		Slug:                      cleanSlug,
+		TriggerSource:             req.TriggerSource,
+		HostIDs:                   req.HostIDsOverride,
+		Params:                    runParams,
+		CanaryFirst:               req.CanaryFirst,
+		TrustApproved:             true,
+		ExpectedDigest:            expectedDigest,
+		AutoTrustBy:               autoTrustBy,
+		AllowBuiltinTemplateTrust: true,
+		OnlyStepID:                req.OnlyStepID,
+		StartFromStepID:           req.StartFromStepID,
+		RetryRunID:                req.RetryRunID,
 	})
 	if err != nil {
-		var untrusted *flow.UntrustedFlowError
-		if errors.As(err, &untrusted) {
-			diff := untrusted.Diff
-			return RunFlowResponse{NeedsTrust: true, TrustDiff: &diff}, nil
-		}
 		if errors.Is(err, probe.ErrManagedSingBoxMissing) {
 			return RunFlowResponse{
 				SingBoxMissing: true,

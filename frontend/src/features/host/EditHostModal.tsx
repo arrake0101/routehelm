@@ -758,7 +758,7 @@ export function EditHostModal({
                             <span
                               key={item.dim}
                               data-testid={`edit-host-muted-tag-${item.dim}`}
-                              className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
                             >
                               <span className="line-through">{item.label}</span>
                               <button
@@ -779,7 +779,7 @@ export function EditHostModal({
                             <span
                               key={dim}
                               data-testid={`edit-host-muted-tag-${dim}`}
-                              className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
+                              className="inline-flex items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--rh-text-muted)]"
                             >
                               <span className="mono line-through">{stripCjkInMono(dim)}</span>
                               <button

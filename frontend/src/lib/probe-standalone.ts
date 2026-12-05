@@ -7,6 +7,7 @@ import {
   normalizeCFPanelServerDTO,
   normalizeCFSMThemeState,
   normalizeHostTelemetryFrame,
+  normalizeMonitorSnapshot,
   normalizeProbeHubStatus,
   type AdoptPanelServerRequest,
   type AdoptPanelServerResult,
@@ -29,6 +30,7 @@ import {
   type DeployProbeToHostsRequest,
   type DeployProbeToHostsResult,
   type HostTelemetryFrame,
+  type MonitorSnapshotDTO,
   type PreviewCFSMThemeResult,
   type ProbeActiveBackend,
   type ProbeHubSettings,
@@ -331,6 +333,37 @@ export function standaloneGetAllTelemetry(): HostTelemetryFrame[] {
 export function standaloneGetHostTelemetry(hostId: string): HostTelemetryFrame | null {
   const found = getState().frames.get(hostId);
   return found ? deepClone(normalizeHostTelemetryFrame(found)) : null;
+}
+
+let standaloneSeq = 1;
+
+export function standaloneGetMonitorSnapshot(): MonitorSnapshotDTO {
+  const status = standaloneGetHubStatus();
+  const frames = standaloneGetAllTelemetry();
+  const panelServers = standaloneListPanelServers();
+  const st = getState();
+  const activeThemeName = st.activeThemeUrl
+    ? resolveThemeName(st.activeThemeUrl)
+    : st.config.defaultThemeUrl
+      ? resolveThemeName(st.config.defaultThemeUrl)
+      : '';
+  return deepClone(
+    normalizeMonitorSnapshot({
+      status,
+      frames,
+      panelServers,
+      panelServersUpdatedAt: status.lastPushAt || new Date().toISOString(),
+      panelServersStale: false,
+      syncing: false,
+      ...(activeThemeName ? { activeThemeName } : {}),
+      seq: standaloneSeq,
+    }),
+  );
+}
+
+export function standaloneRefreshMonitor(): MonitorSnapshotDTO {
+  standaloneSeq += 1;
+  return standaloneGetMonitorSnapshot();
 }
 
 export function standaloneSaveHubConfig(cfg: ProbeHubSettings): ProbeHubSettings {

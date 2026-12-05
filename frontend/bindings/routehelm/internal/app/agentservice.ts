@@ -13,6 +13,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as agent$0 from "../agent/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as vault$0 from "../vault/models.js";
 
 export function ApproveHITL(approvalID: string, editedCommand: string, mode: string, failPolicy: string): $CancellablePromise<agent$0.HITLState> {
     return $Call.ByID(3184047264, approvalID, editedCommand, mode, failPolicy);
@@ -76,6 +79,10 @@ export function ListSkills(): $CancellablePromise<agent$0.SkillSOP[] | null> {
 
 export function MarkSessionRead(sessionID: string): $CancellablePromise<void> {
     return $Call.ByID(2468720037, sessionID);
+}
+
+export function PreviewPromptSecrets(raw: string): $CancellablePromise<vault$0.AirlockResult> {
+    return $Call.ByID(2858362753, raw);
 }
 
 export function ProbeMagpie(): $CancellablePromise<agent$0.MagpieStatus> {

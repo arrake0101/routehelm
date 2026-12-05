@@ -47,14 +47,19 @@ type FlowTrustRecord struct {
 	CodeDigest          string `json:"codeDigest"`
 	TrustedAt           string `json:"trustedAt"`
 	TrustedSnapshotJSON string `json:"trustedSnapshotJson"`
+	TrustMode           string `json:"trustMode"`      // "digest" | "agent_managed"
+	TrustedBy           string `json:"trustedBy"`      // "user" | "user_edit" | "builtin_template" | "agent_session" | "agent_managed" | "agent_auto_ops"
+	LastAppDigest       string `json:"lastAppDigest"`  // latest app-mediated codeDigest (user/agent/template/imported)
+	LastAppActor        string `json:"lastAppActor"`   // "user" | "agent" | "template" | "imported"
+	ImportReviewed      bool   `json:"importReviewed"` // false for unreviewed .rhflow.zip import; sticky until explicit human TrustFlow
 }
 
 type FlowRunRecord struct {
 	ID            string `json:"id"`
 	Slug          string `json:"slug"`
 	FlowName      string `json:"flowName"`
-	TriggerSource string `json:"triggerSource"` // manual | cron | agent | test_step | resume | retry
-	Status        string `json:"status"`        // running | waiting_canary | paused | succeeded | partial | failed | canceled
+	TriggerSource string `json:"triggerSource"` // manual | step_test | retry | resume | cron | agent
+	Status        string `json:"status"`        // running | waiting_canary | waiting_choice | paused | succeeded | degraded | needs_rescue | failed | canceled
 	CodeDigest    string `json:"codeDigest"`
 	HostIDsJSON   string `json:"hostIdsJson"`
 	Summary       string `json:"summary"`
@@ -332,6 +337,17 @@ FROM flow_schedules WHERE enabled = 1 ORDER BY slug ASC, id ASC`)
 
 // --- Flow Trust ---
 
+func normalizeFlowTrustMode(mode string) (string, error) {
+	switch strings.TrimSpace(mode) {
+	case "":
+		return "", nil
+	case "digest", "agent_managed":
+		return strings.TrimSpace(mode), nil
+	default:
+		return "", fmt.Errorf("invalid flow trust mode %q (want digest or agent_managed)", mode)
+	}
+}
+
 func (s *Store) GetFlowTrust(ctx context.Context, slug string) (FlowTrustRecord, error) {
 	db, err := s.getDB()
 	if err != nil {
@@ -339,15 +355,28 @@ func (s *Store) GetFlowTrust(ctx context.Context, slug string) (FlowTrustRecord,
 	}
 	cleanSlug := strings.TrimSpace(slug)
 	var rec FlowTrustRecord
+	var importReviewed int
 	err = db.QueryRowContext(ctx, `
-SELECT slug, code_digest, trusted_at, trusted_snapshot_json
+SELECT slug, code_digest, trusted_at, trusted_snapshot_json,
+       trust_mode, trusted_by, last_app_digest, last_app_actor, import_reviewed
 FROM flow_trust WHERE slug = ?`, cleanSlug).Scan(
 		&rec.Slug, &rec.CodeDigest, &rec.TrustedAt, &rec.TrustedSnapshotJSON,
+		&rec.TrustMode, &rec.TrustedBy, &rec.LastAppDigest, &rec.LastAppActor, &importReviewed,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FlowTrustRecord{}, fmt.Errorf("%w: %s", ErrFlowTrustNotFound, cleanSlug)
 	}
-	return rec, err
+	if err != nil {
+		return FlowTrustRecord{}, err
+	}
+	if strings.TrimSpace(rec.TrustMode) == "" {
+		rec.TrustMode = "digest"
+	}
+	if strings.TrimSpace(rec.TrustedBy) == "" {
+		rec.TrustedBy = "user"
+	}
+	rec.ImportReviewed = importReviewed != 0
+	return rec, nil
 }
 
 func (s *Store) UpsertFlowTrust(ctx context.Context, rec FlowTrustRecord) (FlowTrustRecord, error) {
@@ -360,25 +389,147 @@ func (s *Store) UpsertFlowTrust(ctx context.Context, rec FlowTrustRecord) (FlowT
 	if rec.Slug == "" || rec.CodeDigest == "" {
 		return FlowTrustRecord{}, errors.New("flow trust slug and codeDigest are required")
 	}
+	trustMode, err := normalizeFlowTrustMode(rec.TrustMode)
+	if err != nil {
+		return FlowTrustRecord{}, err
+	}
+	insertTrustMode := trustMode
+	if insertTrustMode == "" {
+		insertTrustMode = "digest"
+	}
+	trustedBy := strings.TrimSpace(rec.TrustedBy)
+	if trustedBy == "" {
+		trustedBy = "user"
+	}
 	if strings.TrimSpace(rec.TrustedAt) == "" {
 		rec.TrustedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 	if strings.TrimSpace(rec.TrustedSnapshotJSON) == "" {
 		rec.TrustedSnapshotJSON = "{}"
 	}
+	lastAppDigest := strings.TrimSpace(rec.LastAppDigest)
+	if lastAppDigest == "" {
+		lastAppDigest = rec.CodeDigest
+	}
+	lastAppActor := strings.TrimSpace(rec.LastAppActor)
+	// Security invariant: only explicit human TrustFlow ("user") or official built-in template
+	// seeding ("builtin_template") may flip an unreviewed import (import_reviewed=0) to 1.
+	// Agent auto-trust ("agent_*") and human UI self-edits ("user_edit") preserve any sticky 0.
+	canClearImportFlag := 0
+	if trustedBy == "user" || trustedBy == "builtin_template" {
+		canClearImportFlag = 1
+	}
+
 	_, err = db.ExecContext(ctx, `
-INSERT INTO flow_trust (slug, code_digest, trusted_at, trusted_snapshot_json)
-VALUES (?, ?, ?, ?)
+INSERT INTO flow_trust (
+	slug, code_digest, trusted_at, trusted_snapshot_json,
+	trust_mode, trusted_by, last_app_digest, last_app_actor, import_reviewed
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
 ON CONFLICT(slug) DO UPDATE SET
 	code_digest = excluded.code_digest,
 	trusted_at = excluded.trusted_at,
-	trusted_snapshot_json = excluded.trusted_snapshot_json`,
+	trusted_snapshot_json = excluded.trusted_snapshot_json,
+	trust_mode = CASE WHEN ? != '' THEN ? ELSE flow_trust.trust_mode END,
+	trusted_by = excluded.trusted_by,
+	last_app_digest = excluded.last_app_digest,
+	last_app_actor = CASE WHEN excluded.last_app_actor != '' THEN excluded.last_app_actor ELSE flow_trust.last_app_actor END,
+	import_reviewed = CASE WHEN ? = 1 THEN 1 ELSE flow_trust.import_reviewed END`,
 		rec.Slug, rec.CodeDigest, rec.TrustedAt, rec.TrustedSnapshotJSON,
+		insertTrustMode, trustedBy, lastAppDigest, lastAppActor,
+		trustMode, trustMode, canClearImportFlag,
 	)
 	if err != nil {
 		return FlowTrustRecord{}, err
 	}
-	return rec, nil
+	return s.GetFlowTrust(ctx, rec.Slug)
+}
+
+// RecordFlowAppWrite records an app-mediated disk write (user UI edit, agent flow_upsert,
+// undo, template creation, or .rhflow.zip import) without advancing code_digest.
+// When importReviewed is non-nil and false (external .rhflow.zip import), it also resets
+// code_digest='', trust_mode='digest', and marks import_reviewed=0 (sticky until human TrustFlow).
+func (s *Store) RecordFlowAppWrite(ctx context.Context, slug, digest, actor string, importReviewed *bool) error {
+	db, err := s.getDB()
+	if err != nil {
+		return err
+	}
+	cleanSlug := strings.TrimSpace(slug)
+	if cleanSlug == "" {
+		return errors.New("flow trust slug is required")
+	}
+	cleanDigest := strings.TrimSpace(digest)
+	cleanActor := strings.TrimSpace(actor)
+
+	if importReviewed != nil && !*importReviewed {
+		_, err = db.ExecContext(ctx, `
+INSERT INTO flow_trust (
+	slug, code_digest, trusted_at, trusted_snapshot_json,
+	trust_mode, trusted_by, last_app_digest, last_app_actor, import_reviewed
+) VALUES (?, '', '', '{}', 'digest', 'user', ?, ?, 0)
+ON CONFLICT(slug) DO UPDATE SET
+	code_digest = '',
+	trusted_at = '',
+	trusted_snapshot_json = '{}',
+	trust_mode = 'digest',
+	trusted_by = 'user',
+	last_app_digest = excluded.last_app_digest,
+	last_app_actor = excluded.last_app_actor,
+	import_reviewed = 0`,
+			cleanSlug, cleanDigest, cleanActor,
+		)
+		return err
+	}
+
+	insertImportVal := 1
+	explicitSetImport := 0
+	if importReviewed != nil {
+		insertImportVal = boolToInt(*importReviewed)
+		explicitSetImport = 1
+	}
+	_, err = db.ExecContext(ctx, `
+INSERT INTO flow_trust (
+	slug, code_digest, trusted_at, trusted_snapshot_json,
+	trust_mode, trusted_by, last_app_digest, last_app_actor, import_reviewed
+) VALUES (?, '', '', '{}', 'digest', 'user', ?, ?, ?)
+ON CONFLICT(slug) DO UPDATE SET
+	last_app_digest = excluded.last_app_digest,
+	last_app_actor = excluded.last_app_actor,
+	import_reviewed = CASE WHEN ? = 1 THEN excluded.import_reviewed ELSE flow_trust.import_reviewed END`,
+		cleanSlug, cleanDigest, cleanActor, insertImportVal, explicitSetImport,
+	)
+	return err
+}
+
+// SetFlowTrustMode updates a flow's persistent trust mode ("digest" | "agent_managed").
+func (s *Store) SetFlowTrustMode(ctx context.Context, slug, mode string) (FlowTrustRecord, error) {
+	db, err := s.getDB()
+	if err != nil {
+		return FlowTrustRecord{}, err
+	}
+	cleanSlug := strings.TrimSpace(slug)
+	if cleanSlug == "" {
+		return FlowTrustRecord{}, errors.New("flow trust slug is required")
+	}
+	cleanMode, err := normalizeFlowTrustMode(mode)
+	if err != nil || cleanMode == "" {
+		if err != nil {
+			return FlowTrustRecord{}, err
+		}
+		return FlowTrustRecord{}, errors.New("flow trust mode is required (digest or agent_managed)")
+	}
+	_, err = db.ExecContext(ctx, `
+INSERT INTO flow_trust (
+	slug, code_digest, trusted_at, trusted_snapshot_json,
+	trust_mode, trusted_by, last_app_digest, last_app_actor, import_reviewed
+) VALUES (?, '', '', '{}', ?, 'user', '', '', 1)
+ON CONFLICT(slug) DO UPDATE SET
+	trust_mode = excluded.trust_mode`,
+		cleanSlug, cleanMode,
+	)
+	if err != nil {
+		return FlowTrustRecord{}, err
+	}
+	return s.GetFlowTrust(ctx, cleanSlug)
 }
 
 func (s *Store) DeleteFlowTrust(ctx context.Context, slug string) error {
@@ -396,7 +547,8 @@ func (s *Store) ListFlowTrusts(ctx context.Context) ([]FlowTrustRecord, error) {
 		return nil, err
 	}
 	rows, err := db.QueryContext(ctx, `
-SELECT slug, code_digest, trusted_at, trusted_snapshot_json
+SELECT slug, code_digest, trusted_at, trusted_snapshot_json,
+       trust_mode, trusted_by, last_app_digest, last_app_actor, import_reviewed
 FROM flow_trust ORDER BY slug ASC`)
 	if err != nil {
 		return nil, err
@@ -405,9 +557,20 @@ FROM flow_trust ORDER BY slug ASC`)
 	out := make([]FlowTrustRecord, 0)
 	for rows.Next() {
 		var rec FlowTrustRecord
-		if err := rows.Scan(&rec.Slug, &rec.CodeDigest, &rec.TrustedAt, &rec.TrustedSnapshotJSON); err != nil {
+		var importReviewed int
+		if err := rows.Scan(
+			&rec.Slug, &rec.CodeDigest, &rec.TrustedAt, &rec.TrustedSnapshotJSON,
+			&rec.TrustMode, &rec.TrustedBy, &rec.LastAppDigest, &rec.LastAppActor, &importReviewed,
+		); err != nil {
 			return nil, err
 		}
+		if strings.TrimSpace(rec.TrustMode) == "" {
+			rec.TrustMode = "digest"
+		}
+		if strings.TrimSpace(rec.TrustedBy) == "" {
+			rec.TrustedBy = "user"
+		}
+		rec.ImportReviewed = importReviewed != 0
 		out = append(out, rec)
 	}
 	return out, rows.Err()
@@ -579,7 +742,7 @@ func (s *Store) CountActiveFlowRuns(ctx context.Context) (int, error) {
 	var cnt int
 	err = db.QueryRowContext(ctx, `
 SELECT COUNT(*) FROM flow_runs
-WHERE status IN ('running', 'executing', 'waiting_canary', 'waiting_hitl', 'waiting_gate', 'paused')`).Scan(&cnt)
+WHERE status IN ('running', 'executing', 'waiting_canary', 'waiting_choice', 'waiting_hitl', 'waiting_gate', 'paused')`).Scan(&cnt)
 	return cnt, err
 }
 
@@ -594,7 +757,7 @@ UPDATE flow_runs
 SET status = 'failed',
     error_message = CASE WHEN error_message = '' THEN 'interrupted by app restart' ELSE error_message END,
     finished_at = CASE WHEN finished_at = '' THEN ? ELSE finished_at END
-WHERE status IN ('running', 'executing', 'waiting_canary', 'paused')`, now)
+WHERE status IN ('running', 'executing', 'waiting_canary', 'waiting_choice', 'paused')`, now)
 	if err != nil {
 		return 0, err
 	}
@@ -813,6 +976,15 @@ func (s *Store) FlowVaultRefScanner() vault.SettingsRefScanner {
 				var slug, paramsJSON string
 				if rows.Scan(&slug, &paramsJSON) == nil {
 					addMatches(paramsJSON, "flow_binding", slug, "paramsJson")
+				}
+			}
+		}
+		if rows, err := db.QueryContext(ctx, `SELECT id, slug, binding_json FROM flow_schedules WHERE instr(binding_json, 'vault://') > 0`); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id, slug, bindingJSON string
+				if rows.Scan(&id, &slug, &bindingJSON) == nil {
+					addMatches(bindingJSON, "flow_schedule", slug+"/"+id, "bindingJson")
 				}
 			}
 		}

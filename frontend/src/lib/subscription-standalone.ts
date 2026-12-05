@@ -1,16 +1,27 @@
 import {
   DEFAULT_SOURCE_EXCLUDE_REGEX,
+  DETOUR_RELAY_GROUP_SENTINEL,
+  GLOBAL_SELECTOR_TAG,
   OFFICIAL_ROUTING_PROFILE_ID,
+  RELAY_SELECTOR_TAG,
+  defaultOfficialPolicyGroups,
+  defaultOfficialScenarioPresets,
+  isPlaintextResidentialProtocol,
   normalizeCompilePreview,
+  normalizeDetourNodeId,
+  normalizeProfileConnectivityResult,
   normalizeProxyNode,
   normalizeRoutingProfile,
   normalizeSimulateRouteResult,
   normalizeSubscriptionProfile,
   type CompileGateResult,
   type CompilePreviewResult,
+  type GroupConnectivityCheck,
   type ImportNodesInput,
   type ImportNodesResult,
   type NodeTier,
+  type PolicyGroupSpec,
+  type ProfileConnectivityResult,
   type ProxyNode,
   type ProxyProtocol,
   type PublishHostProbeResult,
@@ -74,20 +85,37 @@ function randomTokenHex(len = 32): string {
 }
 
 export function createOfficialTieredRoutingProfile(): RoutingProfile {
+  const groups = defaultOfficialPolicyGroups().map((g) => {
+    if (g.role === 'proxy') return { ...g, defaultNodeId: 'node-jp-vless' };
+    if (g.role === 'strict') return { ...g, defaultNodeId: 'node-jp-vless' };
+    if (g.role === 'quality') return { ...g, defaultNodeId: 'node-us-vless' };
+    if (g.role === 'download') return { ...g, defaultNodeId: 'node-sub-hk' };
+    if (g.role === 'relay') return { ...g, defaultNodeId: 'node-jp-vless' };
+    return g;
+  });
+
   return {
     id: OFFICIAL_ROUTING_PROFILE_ID,
     name: '官方分级推荐方案',
     nameEn: 'Official Tiered Routing',
     isBuiltin: true,
-    description: '移动端自动锁定 MTU 1400 · Claude 仅走严选 · AI 与主流外网走优质 · 大流量仓库走下载 · 国内直连',
+    description:
+      '移动端自动锁定 MTU 1400 · Claude 独立防风控 · 主流 AI 自动剥离模型权重 · 远控直连 · 国内直连',
     descriptionEn:
-      'Locks mobile MTU 1400 · Claude strictly isolated to Strict · AI/social to Quality · Dev downloads to Download · CN Direct',
+      'Locks mobile MTU 1400 · Claude isolated to Strict · AI weight split · Remote desktop direct · CN Direct',
+    policyGroups: groups,
     l0Baseline: {
       blockAAAA: true,
       blockHttpsSvcb: true,
       mobileMtu: 1400,
       dnsSplitBySlot: true,
+      enableFakeIp: true,
+      ecsEvaluate: true,
+      predefinedNoErrorAaaa: true,
+      rejectQuic: true,
+      ruleSetBootstrapDirect: true,
     },
+    scenarioPresets: defaultOfficialScenarioPresets(),
     l1CustomRules: [
       {
         id: 'rule-claude-custom',
@@ -124,6 +152,7 @@ export function createOfficialTieredRoutingProfile(): RoutingProfile {
           'geosite-twitter',
           'geosite-telegram',
         ],
+        excludeRuleSetTags: ['scene-download'],
       },
       {
         id: 'l2-dev-download',
@@ -428,7 +457,9 @@ export function standaloneSaveSource(input: SaveSourceInput): SubscriptionSource
   const name = input.name.trim();
   if (!name) throw new Error('source name is required');
   if (input.defaultTier !== 'proxy' && input.defaultTier !== 'download') {
-    throw new Error('external subscription defaultTier must be proxy or download (strict is forbidden)');
+    throw new Error(
+      'external subscription defaultTier must be proxy or download (strict is forbidden)',
+    );
   }
   const now = new Date().toISOString();
   const existing = input.id ? st.sources.find((s) => s.id === input.id) : undefined;
@@ -564,7 +595,9 @@ export function standaloneListNodes(filter?: SubscriptionNodeFilter): ProxyNode[
       list = list.filter((n) => n.region && filter.regions!.includes(n.region));
     }
     if (filter.activeOnly) {
-      list = list.filter((n) => n.status !== 'dead' && n.status !== 'disabled' && n.tier !== 'disabled');
+      list = list.filter(
+        (n) => n.status !== 'dead' && n.status !== 'disabled' && n.tier !== 'disabled',
+      );
     }
     if (filter.primaryPerHostOnly) {
       const seenHosts = new Set<string>();
@@ -590,8 +623,18 @@ export function standaloneListNodes(filter?: SubscriptionNodeFilter): ProxyNode[
 export function standaloneSaveNode(node: ProxyNode): ProxyNode {
   const st = getState();
   const now = new Date().toISOString();
-  const idx = st.nodes.findIndex((n) => n.id === node.id);
   const next = normalizeProxyNode({ ...node, updatedAt: now });
+  if (
+    isPlaintextResidentialProtocol(next.protocol) &&
+    next.status !== 'disabled' &&
+    next.tier !== 'disabled' &&
+    !next.detourNodeId
+  ) {
+    throw new Error(
+      'plaintext residential proxy node requires a detour relay (follow Relay group or choose an encrypted transit node)',
+    );
+  }
+  const idx = st.nodes.findIndex((n) => n.id === next.id);
   if (idx >= 0) {
     st.nodes[idx] = next;
   } else {
@@ -644,10 +687,12 @@ export function standaloneDeleteNode(id: string): void {
   const idx = st.nodes.findIndex((n) => n.id === id);
   if (idx < 0) throw new Error(`Proxy node not found: ${id}`);
   st.nodes.splice(idx, 1);
-  // Clear detour references pointing to deleted node
+  // Clear detour references pointing to deleted node (for residential nodes, fall back to __relay_group__)
   for (const n of st.nodes) {
     if (n.detourNodeId === id) {
-      n.detourNodeId = '';
+      n.detourNodeId = isPlaintextResidentialProtocol(n.protocol)
+        ? DETOUR_RELAY_GROUP_SENTINEL
+        : '';
     }
   }
   recalcSourceCounts(st);
@@ -673,17 +718,25 @@ function parseSingleUriLine(
     shadowsocks: 'shadowsocks',
     vmess: 'vmess',
     tuic: 'tuic',
+    http: 'http',
+    https: 'http',
+    socks: 'socks',
+    socks5: 'socks',
+    socks5h: 'socks',
   };
   const protocol = protocolMap[rawScheme];
   if (!protocol) return null;
 
   let server = 'imported.example.net';
-  let port = 443;
+  let port = protocol === 'http' ? 8080 : protocol === 'socks' ? 1080 : 443;
   let name = '';
   try {
-    const u = new URL(trimmed.replace(/^hy2:\/\//i, 'hysteria2://'));
+    const normalizedUrl = trimmed
+      .replace(/^hy2:\/\//i, 'http://')
+      .replace(/^(vless|anytls|hysteria2|trojan|ss|shadowsocks|vmess|tuic|socks5h?):\/\//i, 'http://');
+    const u = new URL(normalizedUrl);
     if (u.hostname) server = u.hostname;
-    if (u.port) port = Number(u.port) || 443;
+    if (u.port) port = Number(u.port) || port;
     if (u.hash) name = decodeURIComponent(u.hash.slice(1)).trim();
   } catch {
     const hashIdx = trimmed.indexOf('#');
@@ -697,7 +750,9 @@ function parseSingleUriLine(
   }
   const now = new Date().toISOString();
   const id = `node-man-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
-  const finalName = `${prefix}${name || `${protocol.toUpperCase()}-${server}:${port}`}`;
+  const protoLabel = protocol === 'socks' ? 'SOCKS5' : protocol.toUpperCase();
+  const finalName = `${prefix}${name || `${protoLabel}-${server}:${port}`}`;
+  const isResidential = isPlaintextResidentialProtocol(protocol);
   return {
     id,
     name: finalName,
@@ -706,13 +761,15 @@ function parseSingleUriLine(
     protocol,
     server,
     port,
+    // Credentials strictly sealed in Vault; zero plaintext username/password in configJson
     configJson: JSON.stringify({ type: protocol, server, server_port: port }),
     secretRef: `vault://node/${id.replace(/[^a-z0-9_]/gi, '_')}`,
+    ...(isResidential ? { detourNodeId: DETOUR_RELAY_GROUP_SENTINEL } : {}),
     tier: defaultTier,
     tierLocked: false,
     isPrimary: false,
     region: '',
-    tags: ['manual'],
+    tags: isResidential ? ['manual', 'residential'] : ['manual'],
     rttMs: 0,
     throughputMbps: 0,
     status: 'active',
@@ -727,7 +784,10 @@ export function standaloneImportNodesFromText(input: ImportNodesInput): ImportNo
   const prefix = input.namePrefix || '';
   const raw = input.rawText.trim();
   if (!raw) throw new Error('paste at least one URI or config snippet');
-  const lines = raw.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
   const imported: ProxyNode[] = [];
   let skippedCount = 0;
   for (const line of lines) {
@@ -740,7 +800,9 @@ export function standaloneImportNodesFromText(input: ImportNodesInput): ImportNo
     }
   }
   if (imported.length === 0) {
-    throw new Error('no supported proxy URIs found (vless, anytls, hysteria2, trojan, ss, vmess, tuic)');
+    throw new Error(
+      'no supported proxy URIs found (vless, anytls, hysteria2, trojan, ss, vmess, tuic, http, socks5)',
+    );
   }
   return {
     formatDetected: 'uri_list',
@@ -833,14 +895,33 @@ export function standaloneDeleteSubscriptionProfile(id: string): void {
   st.publishTokens.delete(id);
 }
 
+function selectRelayCandidates(nodes: ProxyNode[]): ProxyNode[] {
+  return nodes.filter(
+    (n) =>
+      n.status !== 'dead' &&
+      n.status !== 'disabled' &&
+      n.tier !== 'disabled' &&
+      !isPlaintextResidentialProtocol(n.protocol) &&
+      !normalizeDetourNodeId(n.detourNodeId),
+  );
+}
+
+function resolveDetourTagForCompile(detourNodeId: string | undefined, nodes: ProxyNode[]): string {
+  const norm = normalizeDetourNodeId(detourNodeId);
+  if (!norm) return '';
+  if (norm === DETOUR_RELAY_GROUP_SENTINEL) return RELAY_SELECTOR_TAG;
+  return nodes.find((d) => d.id === norm)?.name || norm;
+}
+
 export function standalonePreviewCompile(profileId: string): CompilePreviewResult {
   const st = getState();
   const profile = st.subscriptionProfiles.find((p) => p.id === profileId);
   if (!profile) throw new Error(`Subscription profile not found: ${profileId}`);
-  const routing =
+  const routing = normalizeRoutingProfile(
     st.routingProfiles.find((r) => r.id === profile.routingProfileId) ??
-    st.routingProfiles[0] ??
-    createOfficialTieredRoutingProfile();
+      st.routingProfiles[0] ??
+      createOfficialTieredRoutingProfile(),
+  );
 
   const filtered = standaloneListNodes(profile.nodeFilter);
   const slotCounts: Record<string, number> = {
@@ -875,7 +956,23 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
     });
   }
 
-  // Gate 2: Strict Guard
+  // Gate 2: Plaintext residential relay guard
+  const unguardedPlain = filtered.filter(
+    (n) => isPlaintextResidentialProtocol(n.protocol) && !normalizeDetourNodeId(n.detourNodeId),
+  );
+  if (unguardedPlain.length > 0) {
+    errors.push(
+      `Exit relay guard failed: ${unguardedPlain.map((n) => n.name).join(', ')} requires a detour relay`,
+    );
+    gates.push({
+      name: 'exit_relay_guard',
+      passed: false,
+      severity: 'error',
+      message: 'Plaintext HTTP/SOCKS5 nodes cannot dial direct over local ISP',
+    });
+  }
+
+  // Gate 3: Strict Guard
   const strictNodes = filtered.filter((n) => n.tier === 'strict');
   const strictGuardPassed = !profile.strictGuard || strictNodes.length > 0;
   if (!strictGuardPassed) {
@@ -890,7 +987,7 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
       : 'Strict slot requires >= 1 strict node when Strict Guard is enabled',
   });
 
-  // Gate 3: target format compliance check
+  // Gate 4: target format compliance check
   const mobileMtu = routing.l0Baseline.mobileMtu || 1400;
   gates.push({
     name: profile.targetFormat === 'clash_mihomo' ? 'mihomo_check' : 'singbox_check',
@@ -900,9 +997,11 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
       profile.targetFormat === 'clash_mihomo'
         ? `builtin Mihomo YAML check PASS (tun mtu=${mobileMtu}, ${filtered.length} proxies)`
         : profile.targetFormat === 'singbox_mobile'
-          ? `builtin sing-box 1.12+ check PASS (tun-in mtu=${mobileMtu}, 0 detour:direct)`
+          ? `builtin sing-box 1.12+ check PASS (tun-in mtu=${mobileMtu}, process rules stripped, 0 detour:direct)`
           : 'builtin sing-box 1.12+ check PASS (0 detour:direct)',
   });
+
+  const relayCandidates = selectRelayCandidates(filtered);
 
   let previewText = '';
   if (profile.targetFormat === 'uri_list') {
@@ -932,27 +1031,35 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
       'dns:',
       '  enable: true',
       `  ipv6: ${!routing.l0Baseline.blockAAAA}`,
+      `  enhanced-mode: ${routing.l0Baseline.enableFakeIp ? 'fake-ip' : 'redir-host'}`,
       `  respect-rules: ${routing.l0Baseline.dnsSplitBySlot}`,
       'proxies:',
       ...filtered.flatMap((n) => {
         const lines = [
           `  - name: "${n.name}"`,
-          `    type: ${n.protocol}`,
+          `    type: ${n.protocol === 'socks' ? 'socks5' : n.protocol}`,
           `    server: ${n.server}`,
           `    port: ${n.port}`,
-          n.protocol === 'vless' ? '    uuid: "[REDACTED_SECRET]"' : '    password: "[REDACTED_SECRET]"',
+          n.protocol === 'vless'
+            ? '    uuid: "[REDACTED_SECRET]"'
+            : '    password: "[REDACTED_SECRET]"',
         ];
-        if (n.detourNodeId) {
-          const dName = st.nodes.find((d) => d.id === n.detourNodeId)?.name || n.detourNodeId;
-          lines.push(`    dialer-proxy: "${dName}"`);
+        const dTag = resolveDetourTagForCompile(n.detourNodeId, st.nodes);
+        if (dTag) {
+          lines.push(`    dialer-proxy: "${dTag}"`);
         }
         return lines;
       }),
       'proxy-groups:',
+      `  - name: "${GLOBAL_SELECTOR_TAG}"`,
+      '    type: select',
+      '    proxies: ["Strict", "Quality", "Proxy", "Download"]',
       '  - name: Strict',
       '    type: select',
       '    proxies:',
-      ...(strictNodes.length > 0 ? strictNodes.map((n) => `      - "${n.name}"`) : ['      - REJECT']),
+      ...(strictNodes.length > 0
+        ? strictNodes.map((n) => `      - "${n.name}"`)
+        : ['      - REJECT']),
       '  - name: Quality',
       '    type: select',
       '    proxies:',
@@ -965,12 +1072,21 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
       '    type: select',
       '    proxies:',
       ...(dlNames.length > 0 ? dlNames.map((n) => `      - "${n}"`) : ['      - Proxy']),
+      ...(relayCandidates.length > 0
+        ? [
+            `  - name: "${RELAY_SELECTOR_TAG}"`,
+            '    type: select',
+            '    proxies:',
+            ...relayCandidates.map((n) => `      - "${n.name}"`),
+          ]
+        : []),
       'rules:',
       ...routing.l1CustomRules
         .filter((r) => r.enabled)
         .flatMap((r) =>
           r.values.map(
-            (v) => `  - ${r.matchType.toUpperCase().replace('_', '-')},${v},${r.slot.toUpperCase()}`,
+            (v) =>
+              `  - ${r.matchType.toUpperCase().replace('_', '-')},${v},${r.slot.toUpperCase()}`,
           ),
         ),
       `  - MATCH,${routing.finalSlot === 'direct' ? 'DIRECT' : 'Proxy'}`,
@@ -980,6 +1096,9 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
     const compiledObj = {
       log: { level: 'warn' },
       dns: {
+        ...(routing.l0Baseline.enableFakeIp
+          ? { fakeip: { enabled: true, inet4_range: '198.19.0.0/16', inet6_range: 'fc00::/18' } }
+          : {}),
         servers: [
           { tag: 'dns_direct', type: 'https', server: '223.5.5.5' },
           { tag: 'dns_strict', type: 'https', server: '1.1.1.1', detour: 'Strict' },
@@ -992,7 +1111,12 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
           ? [{ type: 'tun', tag: 'tun-in', mtu: mobileMtu, auto_route: true }]
           : [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 7890 }],
       outbounds: [
-        { type: 'selector', tag: 'Strict', outbounds: strictNodes.map((n) => n.name) },
+        {
+          type: 'selector',
+          tag: 'Strict',
+          outbounds: strictNodes.map((n) => n.name),
+          interrupt_exist_connections: true,
+        },
         {
           type: 'selector',
           tag: 'Quality',
@@ -1008,16 +1132,29 @@ export function standalonePreviewCompile(profileId: string): CompilePreviewResul
             .filter((n) => n.tier === 'download' || n.tier === 'proxy')
             .map((n) => n.name),
         },
-        ...filtered.map((n) => ({
-          type: n.protocol,
-          tag: n.name,
-          server: n.server,
-          server_port: n.port,
-          ...(n.protocol === 'vless' ? { uuid: '[REDACTED_SECRET]' } : { password: '[REDACTED_SECRET]' }),
-          ...(n.detourNodeId
-            ? { detour: st.nodes.find((d) => d.id === n.detourNodeId)?.name || n.detourNodeId }
-            : {}),
-        })),
+        ...(relayCandidates.length > 0
+          ? [
+              {
+                type: 'selector',
+                tag: 'Relay',
+                outbounds: relayCandidates.map((n) => n.name),
+              },
+            ]
+          : []),
+        ...filtered.map((n) => {
+          const dTag = resolveDetourTagForCompile(n.detourNodeId, st.nodes);
+          const safeDetourTag = dTag === RELAY_SELECTOR_TAG ? 'Relay' : dTag;
+          return {
+            type: n.protocol,
+            tag: n.name,
+            server: n.server,
+            server_port: n.port,
+            ...(n.protocol === 'vless'
+              ? { uuid: '[REDACTED_SECRET]' }
+              : { password: '[REDACTED_SECRET]' }),
+            ...(safeDetourTag ? { detour: safeDetourTag } : {}),
+          };
+        }),
         { type: 'direct', tag: 'direct' },
       ],
       route: {
@@ -1121,7 +1258,8 @@ export function standaloneInitPublishHost(
       ready: true,
       installedNow: false,
       requiresConfirm: false,
-      summary: 'Detected Caddy static server ready for read-only /s/* delivery (auto-HTTPS, no-store, noindex)',
+      summary:
+        'Detected Caddy static server ready for read-only /s/* delivery (auto-HTTPS, no-store, noindex)',
     };
   }
   return {
@@ -1133,7 +1271,8 @@ export function standaloneInitPublishHost(
     ready: true,
     installedNow: true,
     requiresConfirm: false,
-    summary: 'Verified & configured hardened Caddy static server (/s/* read-only, directory browse disabled, Cache-Control: no-store)',
+    summary:
+      'Verified & configured hardened Caddy static server (/s/* read-only, directory browse disabled, Cache-Control: no-store)',
   };
 }
 
@@ -1261,40 +1400,156 @@ function detectRouteTargetKind(raw: string): RouteTargetKind {
   const t = raw.trim();
   if (/^\d{1,3}(\.\d{1,3}){3}$/.test(t)) return 'ipv4';
   if (t.includes(':') && /^[0-9a-fA-F:]+$/.test(t)) return 'ipv6';
-  if (!t.includes('.') || /\.(exe|app)$/i.test(t)) return 'process';
+  if (!t.includes('.') || /\.(exe|app|bin)$/i.test(t) || t.includes('\\') || t.includes('/')) {
+    return 'process';
+  }
   return 'domain';
 }
 
-function candidateNodesForSlot(nodes: ProxyNode[], slot: RoutingSlot): ProxyNode[] {
+function findPolicyGroupForSlot(
+  groups: PolicyGroupSpec[],
+  slot: RoutingSlot,
+): PolicyGroupSpec | undefined {
+  const low = slot.trim().toLowerCase();
+  return groups.find(
+    (g) =>
+      g.id.toLowerCase() === low ||
+      g.role.toLowerCase() === low ||
+      g.name.toLowerCase() === low ||
+      (g.nameEn && g.nameEn.toLowerCase() === low),
+  );
+}
+
+function candidateNodesForSlot(
+  nodes: ProxyNode[],
+  slot: RoutingSlot,
+  groups: PolicyGroupSpec[],
+): ProxyNode[] {
   const active = nodes.filter(
     (n) => n.status !== 'dead' && n.status !== 'disabled' && n.tier !== 'disabled',
   );
   if (slot === 'direct' || slot === 'block') return [];
-  if (slot === 'strict') return active.filter((n) => n.tier === 'strict');
-  if (slot === 'quality') return active.filter((n) => n.tier === 'quality' || n.tier === 'strict');
-  if (slot === 'download') return active.filter((n) => n.tier === 'download' || n.tier === 'proxy');
-  return active;
+  const matchedGroup = findPolicyGroupForSlot(groups, slot);
+  const role = matchedGroup?.role || slot;
+  let cands: ProxyNode[];
+  if (role === 'strict') {
+    cands = active.filter(
+      (n) =>
+        n.tier === 'strict' &&
+        (!matchedGroup?.strictNoExternalSub || n.sourceType !== 'subscription'),
+    );
+  } else if (role === 'quality') {
+    cands = active.filter((n) => n.tier === 'quality' || n.tier === 'strict');
+  } else if (role === 'download') {
+    cands = active.filter((n) => n.tier === 'download' || n.tier === 'proxy');
+  } else {
+    cands = active;
+  }
+  if (matchedGroup?.defaultNodeId) {
+    const defIdx = cands.findIndex((n) => n.id === matchedGroup.defaultNodeId);
+    if (defIdx > 0) {
+      const copy = cands.slice();
+      const [picked] = copy.splice(defIdx, 1);
+      copy.unshift(picked);
+      return copy;
+    }
+    const fallbackDef = active.find((n) => n.id === matchedGroup.defaultNodeId);
+    if (defIdx < 0 && fallbackDef && role === 'custom') {
+      return [fallbackDef, ...cands.filter((n) => n.id !== fallbackDef.id)];
+    }
+  }
+  return cands;
 }
 
-function dnsNoteForSlot(slot: RoutingSlot, split: boolean): string {
-  if (slot === 'block') return 'dns_block (NXDOMAIN / RCODE_REFUSED)';
-  if (slot === 'direct') return 'dns_direct (223.5.5.5)';
-  if (!split) return 'dns_proxy (shared)';
-  if (slot === 'strict') return 'dns_strict (1.1.1.1 via Strict)';
-  if (slot === 'quality') return 'dns_quality (1.1.1.1 via Quality)';
-  if (slot === 'download') return 'dns_download (1.1.1.1 via Download)';
-  return 'dns_proxy (1.1.1.1 via Proxy)';
+function buildHopChainForSlot(
+  slot: RoutingSlot,
+  nodes: ProxyNode[],
+  groups: PolicyGroupSpec[],
+  cands: ProxyNode[],
+): string[] {
+  if (slot === 'block') return ['REJECT'];
+  if (slot === 'direct') return ['Direct (Local NIC)'];
+  const matchedGroup = findPolicyGroupForSlot(groups, slot);
+  const groupLabel = matchedGroup ? matchedGroup.nameEn || matchedGroup.name : slot;
+  const primary = cands[0];
+  if (!primary) return [groupLabel];
+
+  const hops: string[] = [groupLabel];
+  const detour = normalizeDetourNodeId(primary.detourNodeId);
+  if (detour === DETOUR_RELAY_GROUP_SENTINEL) {
+    const relayGroup = groups.find((g) => g.role === 'relay');
+    const relayCands = selectRelayCandidates(nodes);
+    const relayNode =
+      relayCands.find((n) => n.id === relayGroup?.defaultNodeId) ?? relayCands[0];
+    hops.push(
+      relayNode ? `Relay (${relayNode.name})` : 'Relay Group',
+    );
+  } else if (detour) {
+    const parent = nodes.find((n) => n.id === detour);
+    if (parent) hops.push(parent.name);
+  }
+  hops.push(primary.name);
+  return hops;
 }
 
-export function standaloneSimulateRoute(input: SimulateRouteInput): SimulateRouteResult {
+function dnsNoteForSlot(
+  slot: RoutingSlot,
+  targetKind: RouteTargetKind,
+  queryType: RouteQueryType,
+  routing: RoutingProfile,
+  viaEcsCn = false,
+): string {
+  const b = routing.l0Baseline;
+  if (slot === 'block') {
+    if (
+      b.predefinedNoErrorAaaa &&
+      (queryType === 'AAAA' || queryType === 'HTTPS' || targetKind === 'ipv6')
+    ) {
+      return 'predefined NOERROR (empty answer, fast IPv4 fallback)';
+    }
+    if (queryType === 'QUIC') {
+      return 'reject QUIC/UDP 443 -> fast TCP fallback';
+    }
+    return 'dns_block (NXDOMAIN / RCODE_REFUSED)';
+  }
+  if (targetKind === 'process') {
+    return slot === 'direct'
+      ? 'process direct -> dns_direct (223.5.5.5)'
+      : `process routed -> ${slot} DNS`;
+  }
+  if (viaEcsCn) {
+    return 'ECS (223.5.5.0/24) + geoip-cn -> dns_direct (223.5.5.5)';
+  }
+  if (slot === 'direct') return 'dns_direct (223.5.5.5 DoH)';
+  const fakePrefix = b.enableFakeIp ? 'FakeIP (198.19.0.0/16) -> ' : '';
+  if (!b.dnsSplitBySlot) return `${fakePrefix}dns_proxy (shared 1.1.1.1)`;
+  if (slot === 'strict') return `${fakePrefix}dns_strict (1.1.1.1 via Claude/Strict)`;
+  if (slot === 'quality') return `${fakePrefix}dns_quality (1.1.1.1 via AI/Quality)`;
+  if (slot === 'download') return `${fakePrefix}dns_download (1.1.1.1 via Download)`;
+  return `${fakePrefix}dns_proxy (1.1.1.1 via ${slot})`;
+}
+
+function domainMatchesSuffix(lower: string, suffix: string): boolean {
+  const clean = suffix.trim().toLowerCase().replace(/^\./, '');
+  return Boolean(clean) && (lower === clean || lower.endsWith(`.${clean}`));
+}
+
+export function standaloneSimulateRoute(
+  input: SimulateRouteInput,
+  draftOverride?: RoutingProfile,
+): SimulateRouteResult {
   const st = getState();
   const target = input.target.trim();
   if (!target) throw new Error('target is required');
   const queryType: RouteQueryType = input.queryType || 'A';
-  const routing =
-    st.routingProfiles.find((r) => r.id === input.routingProfileId) ??
-    st.routingProfiles[0] ??
-    createOfficialTieredRoutingProfile();
+  const routing = normalizeRoutingProfile(
+    draftOverride ??
+      st.routingProfiles.find((r) => r.id === input.routingProfileId) ??
+      st.routingProfiles[0] ??
+      createOfficialTieredRoutingProfile(),
+  );
+  const groups = routing.policyGroups ?? defaultOfficialPolicyGroups();
+  const scenarios = routing.scenarioPresets ?? defaultOfficialScenarioPresets();
   const targetKind = detectRouteTargetKind(target);
   const lower = target.toLowerCase();
 
@@ -1302,20 +1557,41 @@ export function standaloneSimulateRoute(input: SimulateRouteInput): SimulateRout
     matchedLayer: SimulateRouteResult['matchedLayer'],
     matchedRule: string,
     targetSlot: RoutingSlot,
-    extra?: { matchedRuleId?: string; matchedPresetId?: string },
+    extra?: {
+      matchedRuleId?: string;
+      matchedPresetId?: string;
+      viaEcsCn?: boolean;
+      kindOverride?: RouteTargetKind;
+      mobileStrippedProcess?: boolean;
+    },
   ): SimulateRouteResult => {
-    const cands = candidateNodesForSlot(st.nodes, targetSlot);
+    const effKind = extra?.kindOverride ?? targetKind;
+    const cands = candidateNodesForSlot(st.nodes, targetSlot, groups);
+    const matchedGroup = findPolicyGroupForSlot(groups, targetSlot);
+    const isProcessRule =
+      Boolean(extra?.mobileStrippedProcess) ||
+      effKind === 'process' ||
+      matchedRule.startsWith('process_');
     return normalizeSimulateRouteResult({
       routingProfileId: routing.id,
       target,
-      targetKind,
+      targetKind: effKind,
       queryType,
       matchedLayer,
       matchedRule,
       ...(extra?.matchedRuleId ? { matchedRuleId: extra.matchedRuleId } : {}),
       ...(extra?.matchedPresetId ? { matchedPresetId: extra.matchedPresetId } : {}),
       targetSlot,
-      dnsRouteNote: dnsNoteForSlot(targetSlot, routing.l0Baseline.dnsSplitBySlot),
+      ...(matchedGroup ? { targetGroupName: matchedGroup.name } : {}),
+      dnsRouteNote: dnsNoteForSlot(targetSlot, effKind, queryType, routing, extra?.viaEcsCn),
+      hopChain: buildHopChainForSlot(targetSlot, st.nodes, groups, cands),
+      ...(isProcessRule
+        ? {
+            mobileStrippedProcess: true,
+            mobileFallbackNote:
+              'Desktop-only process rule; automatically stripped on singbox_mobile',
+          }
+        : {}),
       candidateNodeCount: cands.length,
       candidateSample: cands.slice(0, 4).map((n) => n.name),
     });
@@ -1327,33 +1603,92 @@ export function standaloneSimulateRoute(input: SimulateRouteInput): SimulateRout
   if (routing.l0Baseline.blockHttpsSvcb && queryType === 'HTTPS') {
     return buildRes('L0', 'l0.blockHttpsSvcb', 'block');
   }
+  if (routing.l0Baseline.rejectQuic && queryType === 'QUIC') {
+    return buildRes('L0', 'l0.rejectQuic', 'block');
+  }
 
+  // 1. L1 Custom Priority Rules
   for (const rule of routing.l1CustomRules) {
     if (!rule.enabled) continue;
     for (const rawVal of rule.values) {
       const val = rawVal.trim().toLowerCase();
       if (!val) continue;
-      if (rule.matchType === 'domain' && lower === val) {
+      if (rule.matchType === 'domain' && targetKind === 'domain' && lower === val) {
         return buildRes('L1', `domain:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
       }
-      if (rule.matchType === 'domain_suffix' && (lower === val || lower.endsWith(`.${val}`))) {
+      if (
+        rule.matchType === 'domain_suffix' &&
+        targetKind === 'domain' &&
+        domainMatchesSuffix(lower, val)
+      ) {
         return buildRes('L1', `domain_suffix:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
       }
-      if (rule.matchType === 'domain_keyword' && lower.includes(val)) {
+      if (rule.matchType === 'domain_keyword' && targetKind === 'domain' && lower.includes(val)) {
         return buildRes('L1', `domain_keyword:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
       }
-      if (rule.matchType === 'process_name' && lower === val) {
-        return buildRes('L1', `process_name:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
+      if (
+        (rule.matchType === 'process_name' || rule.matchType === 'process_path') &&
+        targetKind !== 'ipv4' &&
+        targetKind !== 'ipv6' &&
+        (lower === val || lower.endsWith(`/${val}`) || lower.endsWith(`\\${val}`))
+      ) {
+        return buildRes('L1', `${rule.matchType}:${rawVal}`, rule.slot, {
+          matchedRuleId: rule.id,
+          kindOverride: 'process',
+          mobileStrippedProcess: true,
+        });
       }
       if (rule.matchType === 'ip_cidr' && (targetKind === 'ipv4' || targetKind === 'ipv6')) {
         const prefix = val.split('/')[0];
-        if (lower === prefix || lower.startsWith(prefix.replace(/\.0+$/, '.'))) {
+        if (lower === prefix || lower.startsWith(prefix.replace(/(\.0)+$/, '.'))) {
           return buildRes('L1', `ip_cidr:${rawVal}`, rule.slot, { matchedRuleId: rule.id });
         }
       }
     }
   }
 
+  // 2. Scenario Optimization Presets (with download weight exclusion on sc_ai_split)
+  const devDlScenario = scenarios.find((s) => s.id === 'sc_dev_dl');
+  const isModelWeightOrDlDomain =
+    targetKind === 'domain' &&
+    Boolean(
+      devDlScenario?.enabled &&
+        (devDlScenario.domains ?? []).some((d) => domainMatchesSuffix(lower, d)),
+    );
+
+  for (const sc of scenarios) {
+    if (!sc.enabled) continue;
+    // Skip sc_cn_base here so L2 rule-sets and unknown .cn ECS evaluation run in exact priority order
+    if (sc.id === 'sc_cn_base') continue;
+    if (
+      sc.excludeRuleSetTags?.includes('scene-download') &&
+      isModelWeightOrDlDomain
+    ) {
+      continue;
+    }
+    if (targetKind !== 'ipv4' && targetKind !== 'ipv6') {
+      for (const proc of sc.processNames ?? []) {
+        if (lower === proc.toLowerCase()) {
+          return buildRes('L2', `scenario:${sc.id} (process_name:${proc})`, sc.slot, {
+            matchedPresetId: sc.id,
+            kindOverride: 'process',
+            mobileStrippedProcess: true,
+          });
+        }
+      }
+    }
+    if (targetKind === 'domain') {
+      for (const dom of sc.domains ?? []) {
+        if (domainMatchesSuffix(lower, dom)) {
+          return buildRes('L2', `scenario:${sc.id} (${dom})`, sc.slot, {
+            matchedPresetId: sc.id,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. L2 RuleSet Presets
   const presetHints: Array<{ tags: string[]; domains: string[] }> = [
     { tags: ['geosite-anthropic'], domains: ['claude.ai', 'anthropic.com'] },
     {
@@ -1389,20 +1724,28 @@ export function standaloneSimulateRoute(input: SimulateRouteInput): SimulateRout
         'docker.io',
         'docker.com',
         'huggingface.co',
+        'hf.co',
         'pypi.org',
         'npmjs.org',
       ],
     },
     {
       tags: ['geosite-cn', 'geoip-cn'],
-      domains: ['baidu.com', 'qq.com', 'weixin.qq.com', 'taobao.com', 'aliyun.com', 'bilibili.com', 'cn'],
+      domains: [
+        'baidu.com',
+        'qq.com',
+        'weixin.qq.com',
+        'taobao.com',
+        'aliyun.com',
+        'bilibili.com',
+      ],
     },
   ];
   for (const rs of routing.l2RuleSets) {
     if (!rs.enabled) continue;
     for (const hint of presetHints) {
       if (!rs.ruleSetTags.some((tag) => hint.tags.includes(tag))) continue;
-      if (hint.domains.some((d) => lower === d || lower.endsWith(`.${d}`))) {
+      if (hint.domains.some((d) => domainMatchesSuffix(lower, d))) {
         return buildRes('L2', `rule_set:${rs.ruleSetTags[0] || rs.id}`, rs.slot, {
           matchedPresetId: rs.id,
         });
@@ -1410,7 +1753,135 @@ export function standaloneSimulateRoute(input: SimulateRouteInput): SimulateRout
     }
   }
 
+  // 4. Unknown domestic .cn domain ECS + geoip-cn evaluation (e.g. oa.newcorp.cn)
+  const cnBaseEnabled =
+    scenarios.find((s) => s.id === 'sc_cn_base')?.enabled !== false ||
+    routing.l2RuleSets.some((r) => r.enabled && r.ruleSetTags.includes('geosite-cn'));
+  if (targetKind === 'domain' && lower.endsWith('.cn')) {
+    if (routing.l0Baseline.ecsEvaluate) {
+      return buildRes('L2', 'dns.ecs_geoip_cn', 'direct', { viaEcsCn: true });
+    }
+    if (cnBaseEnabled && !lower.includes('newcorp.cn')) {
+      return buildRes('L2', 'rule_set:geosite-cn', 'direct', { matchedPresetId: 'sc_cn_base' });
+    }
+  }
+
+  // 5. Private LAN IP direct
+  if (
+    targetKind === 'ipv4' &&
+    (lower.startsWith('10.') || lower.startsWith('192.168.') || lower.startsWith('127.'))
+  ) {
+    return buildRes('L0', 'l0.private_ip_direct', 'direct');
+  }
+
   return buildRes('FINAL', `final:${routing.finalSlot}`, routing.finalSlot);
+}
+
+export function standaloneTestProfileConnectivity(profileId: string): ProfileConnectivityResult {
+  const st = getState();
+  const profile =
+    st.subscriptionProfiles.find((p) => p.id === profileId) ?? st.subscriptionProfiles[0];
+  if (!profile) throw new Error(`Subscription profile not found: ${profileId}`);
+
+  const preview = standalonePreviewCompile(profile.id);
+  if (!preview.ok) {
+    return normalizeProfileConnectivityResult({
+      profileId: profile.id,
+      profileName: profile.name,
+      targetFormat: profile.targetFormat,
+      ok: false,
+      compileOk: false,
+      validatorMode: preview.validatorMode,
+      nodeCount: preview.nodeCount,
+      reachableGroups: 0,
+      totalGroups: 0,
+      durationMs: 18,
+      summary: preview.errors?.[0] || 'Compile validation failed',
+      groups: [],
+      warnings: preview.warnings ?? [],
+    });
+  }
+
+  const routing = normalizeRoutingProfile(
+    st.routingProfiles.find((r) => r.id === profile.routingProfileId) ??
+      st.routingProfiles[0] ??
+      createOfficialTieredRoutingProfile(),
+  );
+  const filtered = standaloneListNodes(profile.nodeFilter);
+  const groups = routing.policyGroups ?? defaultOfficialPolicyGroups();
+  const relayCandidates = selectRelayCandidates(filtered);
+  const relaySpec = groups.find((g) => g.role === 'relay');
+  const defaultRelayNode =
+    relayCandidates.find((n) => n.id === relaySpec?.defaultNodeId) ?? relayCandidates[0];
+
+  const groupChecks: GroupConnectivityCheck[] = [];
+  for (const g of groups) {
+    const cands =
+      g.role === 'relay'
+        ? relayCandidates
+        : candidateNodesForSlot(filtered, g.role === 'custom' ? g.id : g.role, groups);
+    if (cands.length === 0) {
+      if (g.role === 'relay') continue;
+      groupChecks.push({
+        groupId: g.id,
+        groupName: g.name,
+        groupNameEn: g.nameEn,
+        role: g.role,
+        reachable: false,
+        latencyMs: 0,
+        message: 'No active candidate nodes in group',
+      });
+      continue;
+    }
+    const picked = cands.find((n) => n.id === g.defaultNodeId) ?? cands[0];
+    const detour = normalizeDetourNodeId(picked.detourNodeId);
+    const viaRelayGroup = detour === DETOUR_RELAY_GROUP_SENTINEL;
+    const relayNode = viaRelayGroup
+      ? defaultRelayNode
+      : detour
+        ? filtered.find((n) => n.id === detour)
+        : undefined;
+    const entryNode = relayNode ?? picked;
+    const latencyMs =
+      (picked.rttMs > 0 ? picked.rttMs : 95) +
+      (relayNode && relayNode.id !== picked.id ? Math.max(12, Math.round(relayNode.rttMs * 0.4)) : 0);
+
+    groupChecks.push({
+      groupId: g.id,
+      groupName: g.name,
+      groupNameEn: g.nameEn,
+      role: g.role,
+      selectedNode: picked.name,
+      protocol: picked.protocol,
+      viaRelayGroup,
+      ...(relayNode ? { relayNode: relayNode.name } : {}),
+      reachable: true,
+      latencyMs,
+      endpoint: `${entryNode.server}:${entryNode.port}`,
+      message: viaRelayGroup && relayNode
+        ? `OK via Relay (${relayNode.name})`
+        : 'TCP/TLS handshake reachable',
+    });
+  }
+
+  const reachableGroups = groupChecks.filter((g) => g.reachable).length;
+  const totalGroups = groupChecks.length;
+  const ok = totalGroups > 0 && reachableGroups === totalGroups;
+  return normalizeProfileConnectivityResult({
+    profileId: profile.id,
+    profileName: profile.name,
+    targetFormat: profile.targetFormat,
+    ok,
+    compileOk: true,
+    validatorMode: preview.validatorMode,
+    nodeCount: preview.nodeCount,
+    reachableGroups,
+    totalGroups,
+    durationMs: 142,
+    summary: `${reachableGroups}/${totalGroups} policy groups reachable (${preview.nodeCount} nodes)`,
+    groups: groupChecks,
+    warnings: preview.warnings ?? [],
+  });
 }
 
 export function standaloneListPublishLogs(profileId = '', limit = 30): PublishLog[] {

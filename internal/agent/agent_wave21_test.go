@@ -23,6 +23,7 @@ type mockSubscriptionPort struct {
 	syncedSources          []string
 	tierUpdates            []string
 	primaryUpdates         []string
+	savedNodes             []map[string]any
 	importedTexts          []string
 	savedRoutingProfiles   []map[string]any
 	savedSubProfiles       []map[string]any
@@ -31,6 +32,8 @@ type mockSubscriptionPort struct {
 	revokedProfiles        []string
 	exportedProfiles       []string
 	initHostCalls          []string
+	routeCalls             []map[string]any
+	connectivityCalls      []string
 	secretTokenToTestScrub string
 }
 
@@ -99,7 +102,14 @@ func (m *mockSubscriptionPort) SetHostPrimaryNode(_ context.Context, hostID, nod
 }
 
 func (m *mockSubscriptionPort) SaveNode(_ context.Context, raw map[string]any) (map[string]any, error) {
-	return raw, nil
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := cloneStringAnyMap(raw)
+	if stringArg(cp, "id") == "" {
+		cp["id"] = "node-gen-" + stringArg(cp, "name")
+	}
+	m.savedNodes = append(m.savedNodes, cp)
+	return cp, nil
 }
 
 func (m *mockSubscriptionPort) DeleteNode(_ context.Context, _ string) error { return nil }
@@ -107,8 +117,55 @@ func (m *mockSubscriptionPort) DeleteNode(_ context.Context, _ string) error { r
 func (m *mockSubscriptionPort) ImportNodesFromText(_ context.Context, raw map[string]any) (map[string]any, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.importedTexts = append(m.importedTexts, stringArg(raw, "rawText"))
-	return map[string]any{"imported": 1, "defaultTier": raw["defaultTier"]}, nil
+	rawText := stringArg(raw, "rawText")
+	m.importedTexts = append(m.importedTexts, rawText)
+	var nodes []map[string]any
+	if strings.Contains(strings.ToLower(rawText), "http://") || strings.Contains(strings.ToLower(rawText), "socks5://") {
+		nodes = append(nodes, map[string]any{
+			"id":           "n-imp-res-1",
+			"name":         "US-Webshare-URI",
+			"protocol":     "http",
+			"detourNodeId": "__relay_group__",
+			"tier":         stringArg(raw, "defaultTier"),
+			"password":     m.secretTokenToTestScrub,
+		})
+	}
+	return map[string]any{"imported": 1, "defaultTier": raw["defaultTier"], "nodes": nodes}, nil
+}
+
+func (m *mockSubscriptionPort) SimulateRoute(_ context.Context, raw map[string]any) (map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.routeCalls = append(m.routeCalls, cloneStringAnyMap(raw))
+	return map[string]any{
+		"routingProfileId": stringArg(raw, "routingProfileId"),
+		"target":           stringArg(raw, "target"),
+		"queryType":        stringArg(raw, "queryType"),
+		"matchedLayer":     "L1",
+		"matchedRule":      "process_name:ToDesk.exe",
+		"targetSlot":       "direct",
+		"dnsRouteNote":     "Direct DoH 223.5.5.5",
+		"hopChain":         []string{"Direct"},
+		"token":            m.secretTokenToTestScrub,
+	}, nil
+}
+
+func (m *mockSubscriptionPort) TestProfileConnectivity(_ context.Context, profileID string) (map[string]any, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.connectivityCalls = append(m.connectivityCalls, profileID)
+	return map[string]any{
+		"profileId":       profileID,
+		"ok":              true,
+		"compileOk":       true,
+		"reachableGroups": 5,
+		"totalGroups":     5,
+		"summary":         "5/5 policy groups reachable",
+		"subscribeUrl":    "https://pub.example.com/s/" + m.secretTokenToTestScrub + "/mobile.json",
+		"groups": []map[string]any{
+			{"groupId": "strict", "groupName": "Claude", "viaRelayGroup": true, "reachable": true, "latencyMs": 168},
+		},
+	}, nil
 }
 
 func (m *mockSubscriptionPort) SaveRoutingProfile(_ context.Context, raw map[string]any) (map[string]any, error) {
@@ -1099,5 +1156,370 @@ func TestWave21_SecurityAndPayloadHardeningRegressions(t *testing.T) {
 		},
 	}); err == nil || !strings.Contains(err.Error(), "vault://node/") {
 		t.Fatalf("expected sub_node_manage(save) to reject non-vault://node/ secretRef, got %v", err)
+	}
+}
+
+func TestWave21ResidentialConnectorImportDetourAndRejectCleanup(t *testing.T) {
+	mgr, st, v, _, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	ctx := context.Background()
+	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Webshare Residential"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	wsUser := "ws_user_leakcheck_156"
+	wsPass := "ws_pass_leakcheck_998877"
+
+	// 1. Plaintext residential direct-dial guard: explicit detour="none" MUST be rejected!
+	if _, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action": "upsert_nodes",
+		"nodes": []any{
+			map[string]any{
+				"name":         "BadDirectHTTP",
+				"protocol":     "http",
+				"server":       "198.51.100.90",
+				"port":         8080,
+				"username":     wsUser,
+				"password":     wsPass,
+				"detourNodeId": "none",
+			},
+		},
+	}); err == nil || !strings.Contains(err.Error(), "EXIT_RELAY_GUARD") {
+		t.Fatalf("expected EXIT_RELAY_GUARD when importing http residential node with detour=none, got %v", err)
+	}
+
+	if _, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action":       "import_uri",
+		"rawText":      "http://" + wsUser + ":" + wsPass + "@198.51.100.90:8080#BadDirectURI",
+		"detourNodeId": "direct",
+	}); err == nil || !strings.Contains(err.Error(), "EXIT_RELAY_GUARD") {
+		t.Fatalf("expected EXIT_RELAY_GUARD on http:// import_uri with detour=direct, got %v", err)
+	}
+
+	// 2. Structured upsert_nodes HITL proposal: zero credential leak, auto __relay_group__ detour, and cleanup on HITL reject!
+	rejectProposal, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action":        "upsert_nodes",
+		"confirmStrict": true,
+		"nodes": []any{
+			map[string]any{
+				"name":             "美家·156",
+				"protocol":         "http",
+				"server":           "198.51.100.156",
+				"port":             8080,
+				"username":         wsUser,
+				"password":         wsPass,
+				"tier":             "strict",
+				"region":           "US",
+				"ipQualitySummary": "Comcast Static · Fraud 1",
+			},
+			map[string]any{
+				"name":             "美家·145",
+				"protocol":         "socks5",
+				"server":           "198.51.100.145",
+				"port":             1080,
+				"username":         "ws_user_leakcheck_145",
+				"password":         "ws_pass_leakcheck_665544",
+				"tier":             "quality",
+				"ipQualitySummary": "AT&T Static · Fraud 0",
+			},
+		},
+	})
+	if err != nil || rejectProposal.PendingHITL == nil {
+		t.Fatalf("expected pending HITL for upsert_nodes, got err=%v", err)
+	}
+	propResultBytes, _ := json.Marshal(rejectProposal.Result)
+	if strings.Contains(string(propResultBytes), wsUser) || strings.Contains(string(propResultBytes), wsPass) ||
+		strings.Contains(rejectProposal.PendingHITL.Summary, wsUser) || strings.Contains(rejectProposal.PendingHITL.Summary, wsPass) ||
+		strings.Contains(rejectProposal.PendingHITL.Command, wsPass) {
+		t.Fatalf("upsert_nodes leaked residential credentials in tool result or HITL summary/cmd: res=%s sum=%q", string(propResultBytes), rejectProposal.PendingHITL.Summary)
+	}
+
+	hitlRec, err := st.GetHITLRequest(ctx, rejectProposal.PendingHITL.ApprovalID)
+	if err != nil {
+		t.Fatalf("GetHITLRequest: %v", err)
+	}
+	if strings.Contains(hitlRec.PayloadJSON, wsUser) || strings.Contains(hitlRec.PayloadJSON, wsPass) ||
+		strings.Contains(hitlRec.PayloadJSON, "ws_pass_leakcheck_665544") {
+		t.Fatalf("plaintext residential credentials leaked into SQLite HITL payload_json: %s", hitlRec.PayloadJSON)
+	}
+	var parsedPayload map[string]any
+	_ = json.Unmarshal([]byte(hitlRec.PayloadJSON), &parsedPayload)
+	stashRefs := stringSliceArg(parsedPayload, "stashVaultRefs")
+	if len(stashRefs) != 2 {
+		t.Fatalf("expected 2 stashVaultRefs in upsert_nodes payload, got %+v", stashRefs)
+	}
+	prepNodes := extractMapSlice(parsedPayload, "nodes")
+	if len(prepNodes) != 2 || prepNodes[0]["detourNodeId"] != "__relay_group__" || prepNodes[1]["detourNodeId"] != "__relay_group__" || prepNodes[1]["protocol"] != "socks" {
+		t.Fatalf("expected automatic __relay_group__ detour & socks5->socks normalization, got %+v", prepNodes)
+	}
+	// Rejecting HITL MUST delete all stashed vault://node/* secrets!
+	if _, err := mgr.RejectHITL(ctx, rejectProposal.PendingHITL.ApprovalID, "cancelled"); err != nil {
+		t.Fatalf("RejectHITL(upsert_nodes): %v", err)
+	}
+	for _, ref := range stashRefs {
+		if _, _, rerr := v.Resolve(ctx, ref); rerr == nil {
+			t.Fatalf("expected stashed vault://node/* ref %q deleted on HITL reject", ref)
+		}
+	}
+
+	// 3. Approved Webshare batch import + http:// URI import + set_detour + set_enabled(status)!
+	approveProposal, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action":        "upsert_nodes",
+		"confirmStrict": true,
+		"nodes": []any{
+			map[string]any{
+				"id":               "n-ws-156",
+				"name":             "美家·156",
+				"protocol":         "http",
+				"server":           "198.51.100.156",
+				"port":             8080,
+				"username":         wsUser,
+				"password":         wsPass,
+				"tier":             "strict",
+				"ipQualitySummary": "Comcast Static · Fraud 1",
+			},
+		},
+	})
+	if err != nil || approveProposal.PendingHITL == nil {
+		t.Fatalf("upsert_nodes #2 failed: err=%v", err)
+	}
+	stDone, err := mgr.ApproveHITL(ctx, approveProposal.PendingHITL.ApprovalID, "", "", "")
+	if err != nil || stDone.Status != "completed" {
+		t.Fatalf("ApproveHITL(upsert_nodes): err=%v status=%q", err, stDone.Status)
+	}
+	approvedRec, _ := st.GetHITLRequest(ctx, approveProposal.PendingHITL.ApprovalID)
+	if strings.Contains(approvedRec.ResultJSON, wsUser) || strings.Contains(approvedRec.ResultJSON, wsPass) {
+		t.Fatalf("ApproveHITL result leaked credentials: %s", approvedRec.ResultJSON)
+	}
+	if len(subPort.savedNodes) != 1 || subPort.savedNodes[0]["detourNodeId"] != "__relay_group__" || subPort.savedNodes[0]["ipQualitySummary"] != "Comcast Static · Fraud 1" {
+		t.Fatalf("unexpected saved node from upsert_nodes: %+v", subPort.savedNodes)
+	}
+	savedSecRef := stringArg(subPort.savedNodes[0], "secretRef")
+	if sp, _, rerr := v.Resolve(ctx, savedSecRef); rerr != nil || !strings.Contains(sp.Secret, wsPass) {
+		t.Fatalf("expected persisted node secretRef %q to remain resolvable after approval: err=%v", savedSecRef, rerr)
+	}
+
+	// Webshare-style http:// URI import -> zero leak + __relay_group__ + stash deleted on approve
+	httpURI := "http://ws_uri_u77:ws_uri_p8899@198.51.100.200:8080#US-Webshare-URI"
+	uriOut, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action":           "import_uri",
+		"rawText":          httpURI,
+		"defaultTier":      "quality",
+		"ipQualitySummary": "Verizon Static · Fraud 2",
+	})
+	if err != nil || uriOut.PendingHITL == nil {
+		t.Fatalf("import_uri(http://) failed: err=%v", err)
+	}
+	uriRec, _ := st.GetHITLRequest(ctx, uriOut.PendingHITL.ApprovalID)
+	if strings.Contains(uriRec.PayloadJSON, "ws_uri_p8899") || strings.Contains(uriRec.Summary, "ws_uri_p8899") {
+		t.Fatalf("http:// URI credentials leaked into HITL record: %s", uriRec.PayloadJSON)
+	}
+	if _, err := mgr.ApproveHITL(ctx, uriOut.PendingHITL.ApprovalID, "", "", ""); err != nil {
+		t.Fatalf("ApproveHITL(import_uri http://): %v", err)
+	}
+
+	// Seed residential HTTP node in overview to test set_detour guard & set_enabled(status)
+	subPort.mu.Lock()
+	subPort.overview = map[string]any{
+		"nodes": []map[string]any{
+			{"id": "n-ws-156", "name": "美家·156", "protocol": "http", "server": "198.51.100.156", "port": 8080, "detourNodeId": "__relay_group__", "tier": "strict", "status": "active", "secretRef": savedSecRef},
+			{"id": "n-jp-iij", "name": "日·IIJ", "protocol": "anytls", "server": "203.0.113.10", "port": 443, "tier": "proxy", "status": "active"},
+		},
+	}
+	subPort.mu.Unlock()
+
+	if _, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action":       "set_detour",
+		"nodeId":       "n-ws-156",
+		"detourNodeId": "none",
+	}); err == nil || !strings.Contains(err.Error(), "EXIT_RELAY_GUARD") {
+		t.Fatalf("expected set_detour(none) blocked on active http node, got %v", err)
+	}
+
+	detOut, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action":       "set_detour",
+		"nodeId":       "n-ws-156",
+		"detourNodeId": "n-jp-iij",
+	})
+	if err != nil || detOut.PendingHITL == nil {
+		t.Fatalf("set_detour(n-jp-iij) failed: err=%v", err)
+	}
+	if _, err := mgr.ApproveHITL(ctx, detOut.PendingHITL.ApprovalID, "", "", ""); err != nil {
+		t.Fatalf("ApproveHITL(set_detour): %v", err)
+	}
+	lastSaved := subPort.savedNodes[len(subPort.savedNodes)-1]
+	if lastSaved["detourNodeId"] != "n-jp-iij" || lastSaved["secretRef"] != savedSecRef {
+		t.Fatalf("expected set_detour to update detourNodeId and preserve secretRef, got %+v", lastSaved)
+	}
+
+	enOut, err := mustExecTool(t, mgr, sess.ID, "sub_node_manage", map[string]any{
+		"action": "set_enabled",
+		"nodeId": "n-jp-iij",
+		"status": "disabled",
+	})
+	if err != nil || enOut.PendingHITL == nil {
+		t.Fatalf("set_enabled(status=disabled) failed: err=%v", err)
+	}
+	if _, err := mgr.ApproveHITL(ctx, enOut.PendingHITL.ApprovalID, "", "", ""); err != nil {
+		t.Fatalf("ApproveHITL(set_enabled): %v", err)
+	}
+}
+
+func TestWave21RoutingIncrementalPatchAndDiagnostics(t *testing.T) {
+	mgr, _, _, _, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	ctx := context.Background()
+	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Routing Patch & Sim"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	// Seed existing routing profile with pre-existing custom rule so we prove non-destructive patch!
+	subPort.mu.Lock()
+	subPort.overview = map[string]any{
+		"nodes": []map[string]any{
+			{"id": "n-sg-hd", "name": "新·HD", "protocol": "vless", "tier": "quality", "status": "active", "password": subPort.secretTokenToTestScrub},
+			{"id": "n-jp-iij", "name": "日·IIJ", "protocol": "anytls", "tier": "proxy", "status": "active"},
+		},
+		"routingProfiles": []map[string]any{
+			{
+				"id":        "rp_official_tiered",
+				"name":      "官方四层分流",
+				"finalSlot": "proxy",
+				"l0Baseline": map[string]any{
+					"blockAAAA":      true,
+					"blockHttpsSvcb": true,
+					"dnsSplitBySlot": true,
+					"mobileMtu":      1400,
+				},
+				"l1CustomRules": []map[string]any{
+					{
+						"id":        "r_existing_lan",
+						"enabled":   true,
+						"matchType": "ip_cidr",
+						"values":    []string{"192.168.0.0/16"},
+						"slot":      "direct",
+						"comment":   "Home LAN",
+					},
+				},
+			},
+		},
+		"subscriptionProfiles": []map[string]any{
+			{"id": "sp_mobile_main", "name": "Mobile Main", "token": subPort.secretTokenToTestScrub},
+		},
+	}
+	subPort.mu.Unlock()
+
+	// 1. Removing built-in policy group MUST be rejected
+	if _, err := mustExecTool(t, mgr, sess.ID, "sub_routing_save", map[string]any{
+		"action":         "patch",
+		"removeGroupIds": []string{"Claude"},
+	}); err == nil {
+		t.Fatalf("expected removing built-in Claude group to be rejected")
+	}
+
+	// 2. Incremental patch: add ToDesk + 10.20.0.0/16 direct, upsert custom 流媒体 -> 新·HD, switch 中转 -> 日·IIJ, toggle sc_remote_desktop, patch DNS baseline!
+	patchOut, err := mustExecTool(t, mgr, sess.ID, "sub_routing_save", map[string]any{
+		"action": "patch",
+		"id":     "rp_official_tiered",
+		"upsertGroups": []any{
+			map[string]any{
+				"id":            "grp_streaming",
+				"name":          "流媒体",
+				"nameEn":        "Streaming",
+				"role":          "custom",
+				"defaultNodeId": "新·HD",
+			},
+		},
+		"setGroupDefault": map[string]any{
+			"中转": "日·IIJ",
+		},
+		"addRules": []any{
+			map[string]any{
+				"matchType": "process_name",
+				"values":    []string{"ToDesk.exe"},
+				"slot":      "direct",
+			},
+			map[string]any{
+				"matchType": "ip_cidr",
+				"values":    []string{"10.20.0.0/16"},
+				"slot":      "direct",
+			},
+			map[string]any{
+				"matchType": "domain_suffix",
+				"values":    []string{"netflix.com"},
+				"slot":      "流媒体",
+			},
+		},
+		"toggleScenarios": map[string]any{
+			"sc_remote_desktop": true,
+			"sc_ai_split":       true,
+		},
+		"dnsBaselinePatch": map[string]any{
+			"enableFakeIp": true,
+			"ecsEvaluate":  true,
+			"rejectQuic":   true,
+		},
+	})
+	if err != nil || patchOut.PendingHITL == nil || patchOut.PendingHITL.Kind != "sub_routing_save" {
+		t.Fatalf("expected pending HITL for sub_routing_save(patch), got err=%v", err)
+	}
+	if _, err := mgr.ApproveHITL(ctx, patchOut.PendingHITL.ApprovalID, "", "", ""); err != nil {
+		t.Fatalf("ApproveHITL(sub_routing_save patch): %v", err)
+	}
+	if len(subPort.savedRoutingProfiles) != 1 {
+		t.Fatalf("expected 1 saved routing profile, got %d", len(subPort.savedRoutingProfiles))
+	}
+	merged := subPort.savedRoutingProfiles[0]
+	l1Rules := extractMapSlice(merged, "l1CustomRules")
+	if len(l1Rules) != 4 {
+		t.Fatalf("expected existing rule preserved + 3 added rules (total 4), got %d: %+v", len(l1Rules), l1Rules)
+	}
+	if stringArg(l1Rules[0], "id") != "r_existing_lan" {
+		t.Fatalf("expected existing r_existing_lan preserved at index 0, got %+v", l1Rules[0])
+	}
+	if stringArg(l1Rules[3], "slot") != "grp_streaming" {
+		t.Fatalf("expected netflix.com rule slot resolved to custom grp_streaming, got %+v", l1Rules[3])
+	}
+
+	groups := extractMapSlice(merged, "policyGroups")
+	if len(groups) != 6 {
+		t.Fatalf("expected 5 official groups + 1 custom 流媒体 group = 6, got %d: %+v", len(groups), groups)
+	}
+	foundStream, foundRelay := false, false
+	for _, g := range groups {
+		if stringArg(g, "id") == "grp_streaming" && stringArg(g, "defaultNodeId") == "n-sg-hd" {
+			foundStream = true
+		}
+		if stringArg(g, "id") == "relay" && stringArg(g, "defaultNodeId") == "n-jp-iij" {
+			foundRelay = true
+		}
+	}
+	if !foundStream || !foundRelay {
+		t.Fatalf("expected node name->id resolution on 流媒体(n-sg-hd) and 中转(n-jp-iij), got %+v", groups)
+	}
+	l0, _ := merged["l0Baseline"].(map[string]any)
+	if !boolArg(l0, "dnsSplitBySlot") || !boolArg(l0, "enableFakeIp") || !boolArg(l0, "ecsEvaluate") || !boolArg(l0, "rejectQuic") {
+		t.Fatalf("expected l0Baseline to preserve dnsSplitBySlot and apply DNS patches, got %+v", l0)
+	}
+
+	// 3. Rich read-only sub_overview_read with simulateTarget + on-demand test_connectivity (zero secret leak!)
+	simOv, err := mustExecTool(t, mgr, sess.ID, "sub_overview_read", map[string]any{
+		"simulateTarget":            "ToDesk.exe",
+		"simulateQueryType":         "QUIC",
+		"testConnectivityProfileId": "sp_mobile_main",
+	})
+	if err != nil || !simOv.ReadOnly || simOv.PendingHITL != nil {
+		t.Fatalf("sub_overview_read(simulateTarget+connectivity) failed: err=%v readOnly=%v", err, simOv.ReadOnly)
+	}
+	simOvMap, _ := simOv.Result.(map[string]any)
+	if simOvMap["routeSimulation"] == nil || simOvMap["connectivity"] == nil {
+		t.Fatalf("expected routeSimulation and connectivity in overview result, got %+v", simOvMap)
+	}
+	simOvBytes, _ := json.Marshal(simOv.Result)
+	if strings.Contains(string(simOvBytes), subPort.secretTokenToTestScrub) {
+		t.Fatalf("sub_overview_read leaked secret token: %s", string(simOvBytes))
+	}
+	if len(subPort.routeCalls) != 1 || subPort.routeCalls[0]["queryType"] != "QUIC" || len(subPort.connectivityCalls) != 1 {
+		t.Fatalf("unexpected SimulateRoute/TestProfileConnectivity calls: routes=%+v conn=%+v", subPort.routeCalls, subPort.connectivityCalls)
 	}
 }

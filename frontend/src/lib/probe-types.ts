@@ -321,7 +321,28 @@ export interface ProbeTelemetryEvent {
   status: ProbeHubStatus;
   frames: HostTelemetryFrame[];
   deltaHostId?: string;
-  eventType: 'snapshot_init' | 'telemetry_delta' | 'host_offline' | 'status_change' | string;
+  eventType:
+    | 'snapshot_init'
+    | 'telemetry_delta'
+    | 'history_backfill'
+    | 'host_offline'
+    | 'status_change'
+    | string;
+  seq?: number;
+  panelServers?: CFPanelServerDTO[];
+  panelServersUpdatedAt?: string;
+  prunedHostIds?: string[];
+}
+
+export interface MonitorSnapshotDTO {
+  status: ProbeHubStatus;
+  frames: HostTelemetryFrame[];
+  panelServers: CFPanelServerDTO[];
+  panelServersUpdatedAt?: string;
+  panelServersStale: boolean;
+  syncing: boolean;
+  activeThemeName?: string;
+  seq: number;
 }
 
 export interface DeployCloudflareHubRequest {
@@ -546,11 +567,43 @@ export function normalizeCFSMThemeState(raw: CFSMThemeState): CFSMThemeState {
 }
 
 export function normalizeProbeTelemetryEvent(raw: ProbeTelemetryEvent): ProbeTelemetryEvent {
+  const seq = typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : undefined;
+  const panelServers = Array.isArray(raw.panelServers)
+    ? raw.panelServers.map(normalizeCFPanelServerDTO)
+    : undefined;
+  const prunedHostIds = Array.isArray(raw.prunedHostIds)
+    ? raw.prunedHostIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : undefined;
   return {
     status: normalizeProbeHubStatus(raw.status),
     frames: Array.isArray(raw.frames) ? raw.frames.map(normalizeHostTelemetryFrame) : [],
     ...(raw.deltaHostId ? { deltaHostId: raw.deltaHostId } : {}),
     eventType: raw.eventType || 'telemetry_delta',
+    ...(seq !== undefined ? { seq } : {}),
+    ...(panelServers !== undefined ? { panelServers } : {}),
+    ...(typeof raw.panelServersUpdatedAt === 'string' && raw.panelServersUpdatedAt
+      ? { panelServersUpdatedAt: raw.panelServersUpdatedAt }
+      : {}),
+    ...(prunedHostIds && prunedHostIds.length > 0 ? { prunedHostIds } : {}),
+  };
+}
+
+export function normalizeMonitorSnapshot(raw: MonitorSnapshotDTO): MonitorSnapshotDTO {
+  return {
+    status: normalizeProbeHubStatus(raw.status),
+    frames: Array.isArray(raw.frames) ? raw.frames.map(normalizeHostTelemetryFrame) : [],
+    panelServers: Array.isArray(raw.panelServers)
+      ? raw.panelServers.map(normalizeCFPanelServerDTO)
+      : [],
+    ...(typeof raw.panelServersUpdatedAt === 'string' && raw.panelServersUpdatedAt
+      ? { panelServersUpdatedAt: raw.panelServersUpdatedAt }
+      : {}),
+    panelServersStale: Boolean(raw.panelServersStale),
+    syncing: Boolean(raw.syncing),
+    ...(typeof raw.activeThemeName === 'string' && raw.activeThemeName
+      ? { activeThemeName: raw.activeThemeName }
+      : {}),
+    seq: typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : 0,
   };
 }
 

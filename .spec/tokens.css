@@ -1,6 +1,6 @@
-/* RouteHelm v1 Design Tokens — Single Source of Truth (.spec/tokens.css)
- * Aligned with Figma v2 (Emiu6US9OLUr1oeDoVMa2n):
- *   - Light: 航舵晨光 (default :root / [data-theme="light"])
+/* RouteHelm Design Tokens — Single Source of Truth (.spec/tokens.css)
+ * Perceptual Low-Chroma Warm-Stone Neutral Palette + Integer CJK Typography:
+ *   - Light: routehelm-daylight (:root / [data-theme="light"])
  *   - Dark:  obsidian-charcoal-v2 ([data-theme="dark"])
  * WCAG 2.1 AA verified: normal text >= 4.5:1, large text >= 3.0:1 across all surfaces.
  */
@@ -9,75 +9,75 @@
 [data-theme="light"] {
   color-scheme: light;
 
-  /* Surfaces */
-  --rh-bg-canvas: #f7f8fa;
+  /* Surfaces (Warm Stone Neutral Ramp) */
+  --rh-bg-canvas: #f8f8f6;
   --rh-bg-surface: #ffffff;
-  --rh-bg-subtle: #f2f4f8;
-  --rh-bg-muted: #e9eef4;
+  --rh-bg-subtle: #f1f1ee;
+  --rh-bg-muted: #e8e8e3;
   --rh-bg-input: #ffffff;
-  --rh-bg-terminal: #0b1220;
+  --rh-bg-terminal: #161614;
 
-  /* Borders */
-  --rh-border-subtle: #e5eaf0;
-  --rh-border-default: #d5dde7;
-  --rh-border-strong: #b5c2d3;
+  /* Hairline Borders */
+  --rh-border-subtle: #e5e5e0;
+  --rh-border-default: #d6d6cf;
+  --rh-border-strong: #b8b8ae;
 
   /* Typography Colors */
-  --rh-text-primary: #0f172a;
-  --rh-text-secondary: #334155;
-  --rh-text-muted: #57657a;
+  --rh-text-primary: #1d1d1b;
+  --rh-text-secondary: #52524d;
+  --rh-text-muted: #666660;
   --rh-text-on-primary: #ffffff;
 
-  /* Brand / Primary */
-  --rh-primary: #0369a1;
-  --rh-brand-text: #075985;
-  --rh-primary-soft: rgba(3, 105, 161, 0.10);
-  --rh-primary-border: rgba(3, 105, 161, 0.28);
+  /* Primary Action (Soft Graphite — zero harsh neon saturation) */
+  --rh-primary: #2b2b28;
+  --rh-brand-text: #1f4e5f;
+  --rh-primary-soft: rgba(43, 43, 40, 0.07);
+  --rh-primary-border: rgba(43, 43, 40, 0.22);
 
   /* Status: Success */
-  --rh-success: #065f46;
-  --rh-success-soft: rgba(5, 150, 105, 0.10);
-  --rh-success-border: rgba(5, 150, 105, 0.28);
+  --rh-success: #166534;
+  --rh-success-soft: rgba(22, 101, 52, 0.09);
+  --rh-success-border: rgba(22, 101, 52, 0.26);
 
   /* Status: Warning / HITL Attention */
   --rh-warning: #92400e;
-  --rh-warning-soft: rgba(217, 119, 6, 0.08);
-  --rh-warning-border: rgba(217, 119, 6, 0.28);
+  --rh-warning-soft: rgba(180, 83, 9, 0.08);
+  --rh-warning-border: rgba(180, 83, 9, 0.26);
 
   /* Status: Danger */
   --rh-danger: #9f1239;
-  --rh-danger-soft: rgba(225, 29, 72, 0.09);
-  --rh-danger-border: rgba(225, 29, 72, 0.28);
+  --rh-danger-soft: rgba(190, 18, 60, 0.08);
+  --rh-danger-border: rgba(190, 18, 60, 0.26);
 
-  /* Agent Brand Accent */
-  --rh-agent: #7c3aed;
-  --rh-agent-text: #6d28d9;
-  --rh-agent-soft: rgba(124, 58, 237, 0.10);
-  --rh-agent-border: rgba(124, 58, 237, 0.28);
+  /* Agent Accent (Neutral Warm Graphite — replaces loud purple) */
+  --rh-agent: #3a3a36;
+  --rh-agent-text: #33332f;
+  --rh-agent-soft: rgba(58, 58, 54, 0.07);
+  --rh-agent-border: rgba(58, 58, 54, 0.20);
 
-  /* Workflow 6-Category Node Accents */
-  --rh-node-trigger: #4f46e5;
-  --rh-node-scope: #0d9488;
-  --rh-node-inspect: #0369a1;
-  --rh-node-gate: #b45309;
-  --rh-node-action: #047857;
-  --rh-node-agent: #7c3aed;
+  /* Workflow Category Accents */
+  --rh-node-trigger: #3f4e68;
+  --rh-node-scope: #1f5e59;
+  --rh-node-inspect: #1f4e5f;
+  --rh-node-gate: #9a4a12;
+  --rh-node-action: #166534;
+  --rh-node-agent: #3a3a36;
 
-  /* Terminal Palette (High-Contrast Dark Well in Light Mode) */
-  --rh-term-fg: #e2e8f0;
-  --rh-term-muted: #94a3b8;
-  --rh-term-green: #34d399;
-  --rh-term-cyan: #38bdf8;
+  /* Terminal Palette */
+  --rh-term-fg: #e6e6e1;
+  --rh-term-muted: #9c9c94;
+  --rh-term-green: #4ade80;
+  --rh-term-cyan: #7dd3fc;
   --rh-term-amber: #fbbf24;
   --rh-term-red: #f87171;
 
   /* Shadows */
-  --rh-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.043);
-  --rh-shadow-drawer: -6px 0 24px rgba(15, 23, 42, 0.16);
-  --rh-shadow-modal: 0 18px 44px rgba(15, 23, 42, 0.18);
+  --rh-shadow-card: 0 1px 2px rgba(24, 24, 22, 0.04);
+  --rh-shadow-drawer: -6px 0 24px rgba(24, 24, 22, 0.12);
+  --rh-shadow-modal: 0 18px 44px rgba(24, 24, 22, 0.15);
 
-  /* Shared Typography, Radii & Layout Dimensions */
-  --rh-font-sans: "Inter", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Windows-Safe CJK Font Stack (drops compressed Microsoft YaHei UI) & Monospace */
+  --rh-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
   --rh-font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   --rh-radius-sm: 6px;
@@ -88,8 +88,8 @@
   --rh-titlebar-h: 30px;
   --rh-rail-collapsed: 52px;
   --rh-rail-expanded: 172px;
-  --rh-drawer-w: 376px;
-  --rh-tree-w: 232px;
+  --rh-drawer-w: 400px;
+  --rh-tree-w: 236px;
   --rh-log-collapsed-h: 32px;
   --rh-log-expanded-h: 186px;
   --rh-inspector-w: 334px;
@@ -99,70 +99,70 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  /* Surfaces (obsidian-charcoal-v2) */
-  --rh-bg-canvas: #0a0b0e;
-  --rh-bg-surface: #111317;
-  --rh-bg-subtle: #181b21;
-  --rh-bg-muted: #22262f;
-  --rh-bg-input: #0d0f13;
-  --rh-bg-terminal: #080a0d;
+  /* Surfaces (Warm Obsidian Charcoal) */
+  --rh-bg-canvas: #141413;
+  --rh-bg-surface: #1b1b19;
+  --rh-bg-subtle: #22221f;
+  --rh-bg-muted: #2b2b27;
+  --rh-bg-input: #161615;
+  --rh-bg-terminal: #10100f;
 
   /* Borders */
-  --rh-border-subtle: #1f232b;
-  --rh-border-default: #2c313c;
-  --rh-border-strong: #404756;
+  --rh-border-subtle: #2a2a26;
+  --rh-border-default: #383833;
+  --rh-border-strong: #4f4f48;
 
   /* Typography Colors */
-  --rh-text-primary: #f1f3f5;
-  --rh-text-secondary: #b4bcc8;
-  --rh-text-muted: #8891a0;
+  --rh-text-primary: #ecece8;
+  --rh-text-secondary: #b8b8b0;
+  --rh-text-muted: #92928a;
   --rh-text-on-primary: #ffffff;
 
   /* Brand / Primary */
-  --rh-primary: #0277b5;
-  --rh-brand-text: #38bdf8;
-  --rh-primary-soft: rgba(14, 165, 233, 0.14);
-  --rh-primary-border: rgba(56, 189, 248, 0.30);
+  --rh-primary: #2c586e;
+  --rh-brand-text: #9ec5d6;
+  --rh-primary-soft: rgba(158, 197, 214, 0.12);
+  --rh-primary-border: rgba(158, 197, 214, 0.26);
 
   /* Status: Success */
-  --rh-success: #34d399;
-  --rh-success-soft: rgba(16, 185, 129, 0.14);
-  --rh-success-border: rgba(52, 211, 153, 0.28);
+  --rh-success: #4ade80;
+  --rh-success-soft: rgba(74, 222, 128, 0.12);
+  --rh-success-border: rgba(74, 222, 128, 0.26);
 
   /* Status: Warning / HITL Attention */
-  --rh-warning: #f59e0b;
-  --rh-warning-soft: rgba(245, 158, 11, 0.14);
-  --rh-warning-border: rgba(245, 158, 11, 0.30);
+  --rh-warning: #fbbf24;
+  --rh-warning-soft: rgba(251, 191, 36, 0.12);
+  --rh-warning-border: rgba(251, 191, 36, 0.28);
 
   /* Status: Danger */
   --rh-danger: #f87171;
-  --rh-danger-soft: rgba(248, 113, 113, 0.14);
-  --rh-danger-border: rgba(248, 113, 113, 0.30);
+  --rh-danger-soft: rgba(248, 113, 113, 0.12);
+  --rh-danger-border: rgba(248, 113, 113, 0.28);
 
-  /* Agent Brand Accent */
-  --rh-agent: #7c3aed;
-  --rh-agent-text: #a78bfa;
-  --rh-agent-soft: rgba(139, 92, 246, 0.16);
-  --rh-agent-border: rgba(139, 92, 246, 0.34);
+  /* Agent Accent (Neutral Warm Charcoal) */
+  --rh-agent: #3a3a36;
+  --rh-agent-text: #d4d4cc;
+  --rh-agent-soft: rgba(212, 212, 204, 0.10);
+  --rh-agent-border: rgba(212, 212, 204, 0.24);
 
-  /* Workflow 6-Category Node Accents */
-  --rh-node-trigger: #6366f1;
-  --rh-node-scope: #14b8a6;
-  --rh-node-inspect: #38bdf8;
-  --rh-node-gate: #f59e0b;
-  --rh-node-action: #34d399;
-  --rh-node-agent: #a78bfa;
+  /* Workflow Category Accents */
+  --rh-node-trigger: #93a8c7;
+  --rh-node-scope: #5eead4;
+  --rh-node-inspect: #9ec5d6;
+  --rh-node-gate: #fbbf24;
+  --rh-node-action: #4ade80;
+  --rh-node-agent: #d4d4cc;
 
   /* Terminal Palette */
-  --rh-term-fg: #e2e8f0;
-  --rh-term-muted: #94a3b8;
-  --rh-term-green: #34d399;
-  --rh-term-cyan: #38bdf8;
+  --rh-term-fg: #e6e6e1;
+  --rh-term-muted: #9c9c94;
+  --rh-term-green: #4ade80;
+  --rh-term-cyan: #7dd3fc;
   --rh-term-amber: #fbbf24;
   --rh-term-red: #f87171;
 
   /* Shadows */
   --rh-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.35);
-  --rh-shadow-drawer: -6px 0 24px rgba(0, 0, 0, 0.55);
-  --rh-shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.65);
+  --rh-shadow-drawer: -6px 0 24px rgba(0, 0, 0, 0.50);
+  --rh-shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.62);
 }

@@ -84,7 +84,7 @@ describe('Theme Engine, Slice Sanitizer & WCAG Audit', () => {
       density: 'balanced',
       radius: 8,
     });
-    expect(darkTokens['--rh-bg-canvas']).toBe('#0a0b0e');
+    expect(darkTokens['--rh-bg-canvas']).toBe('#141413');
   });
 
   it('passes WCAG 2.1 AA for Teal accent override in both Light and Dark modes', () => {

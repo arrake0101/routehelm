@@ -1,0 +1,11 @@
+{
+  "magpie-redact-upstream-sync": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "go run ../scripts/check_magpie_redact_upstream.go",
+        "timeout": 8
+      }
+    ]
+  }
+}

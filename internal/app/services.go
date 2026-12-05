@@ -388,17 +388,6 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			"migrated": rep.Migrated,
 		})
 	}
-	// On real desktop launches (non-test/non-override), auto-seed default official Flow v2 templates
-	// once on a fresh <DataDir>/flows/ directory (even if legacy user workflows were just migrated)
-	// so both migrated user flows and official templates are immediately ready to click.
-	if paths.Mode != "explicit" && paths.Mode != "env" && paths.Mode != "flag" {
-		seedMarker := filepath.Join(flowRepo.FlowsDir(), ".defaults_seeded")
-		if _, serr := os.Stat(seedMarker); os.IsNotExist(serr) {
-			_, _ = flowRepo.MaterializeTemplate(flow.TemplateVPS5StepOnboarding, "vps-5step-onboarding", "", false)
-			_, _ = flowRepo.MaterializeTemplate(flow.TemplateReadOnlyInspect, "read-only-inspect", "", false)
-			_ = os.WriteFile(seedMarker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-		}
-	}
 	flowStorePort := flowStoreAdapter{store: st, vault: v}
 	d.FlowRunner = flow.NewRunner(flow.RunnerDeps{
 		Repo:       flowRepo,
@@ -411,8 +400,39 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		AgentJudge: flowAgentJudgeAdapter{deps: d},
 		Connectors: flowConnectorAdapter{deps: d, rt: agent.NewConnectorRuntimeWithCacheDir(paths.CacheDir)},
 		Emit:       makeFlowEventEmitter(d),
+		ResolvePhysicalLocalIPFn: func(targetHost string) net.IP {
+			_, localIP, err := ssh.ResolvePhysicalNICIP("", targetHost)
+			if err != nil {
+				return nil
+			}
+			return localIP
+		},
 	})
 	d.FlowSched = flow.NewScheduler(d.FlowRunner, flowStorePort)
+
+	// On real desktop launches (non-test/non-override), auto-seed default official Flow v2 templates
+	// once on a fresh <DataDir>/flows/ directory and pre-sign them as builtin_template so users
+	// get 0-modal first-run UX while Agent mutating dispatch still passes through PolicyEngine.
+	if paths.Mode != "explicit" && paths.Mode != "env" && paths.Mode != "flag" {
+		seedMarker := filepath.Join(flowRepo.FlowsDir(), ".defaults_seeded")
+		if _, serr := os.Stat(seedMarker); os.IsNotExist(serr) {
+			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPSOnboarding, "vps-onboarding", "", false); merr == nil {
+				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+			}
+			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPS5StepOnboarding, "vps-5step-onboarding", "", false); merr == nil {
+				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+			}
+			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateReadOnlyInspect, "read-only-inspect", "", false); merr == nil {
+				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+			}
+			_ = os.WriteFile(seedMarker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+		} else if _, gerr := flowRepo.GetFlow("vps-onboarding"); errors.Is(gerr, flow.ErrFlowNotFound) {
+			// Upgrade path for existing workspaces created before vps-onboarding existed.
+			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPSOnboarding, "vps-onboarding", "", false); merr == nil {
+				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+			}
+		}
+	}
 
 	d.Shell = NewShellService(d)
 	d.Settings = NewSettingsService(d)
@@ -656,6 +676,9 @@ func (d *Deps) Close() error {
 		d.Updater.StopBackground()
 		_ = d.Updater.ApplyStagedOnQuit(context.Background())
 		_ = d.Updater.Close()
+	}
+	if d.Vault != nil {
+		_ = d.Vault.Close()
 	}
 	if d.Store == nil {
 		return nil
@@ -1006,12 +1029,13 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	var items []PaletteItem
 	if isZh {
 		items = []PaletteItem{
+			{ID: "nav-agent", Group: "navigation", Title: "AI 运维台", Subtitle: "打开对话式 AI 运维工作台，执行主机建档、流程运行与智能排障", Action: "route:agent"},
 			{ID: "nav-hosts", Group: "navigation", Title: "主机与运维工作台", Subtitle: "切换至主机列表、SSH 终端与 SFTP 文件工作区", Action: "route:hosts"},
 			{ID: "act-add-host", Group: "action", Title: "添加主机", Subtitle: "添加新主机并在凭据保险箱中加密绑定 SSH 凭据", Action: "action:add-host"},
-			{ID: "nav-workflows", Group: "navigation", Title: "可视化流程中心", Subtitle: "打开内置流程模板与可视化编排画布", Action: "route:workflows"},
+			{ID: "nav-workflows", Group: "navigation", Title: "运维流程", Subtitle: "打开内置标准化上线 Runbook、自建脚本流程与定时调度", Action: "route:workflows"},
 			{ID: "nav-subscriptions", Group: "navigation", Title: "节点与订阅", Subtitle: "管理自建与外部节点池、分级路由与订阅发布", Action: "route:subscriptions"},
 			{ID: "nav-proxy", Group: "navigation", Title: "本机代理", Subtitle: "控制本机 sing-box 代理内核、切换节点、查看连接与路由规则", Action: "route:proxy"},
-			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成流程草案", Subtitle: "打开 AI 助手面板并开始生成可视化流程", Action: "workflow:generate"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成运维流程", Subtitle: "打开 AI 运维台并开始生成标准化脚本流程草案", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题风格、界面密度、圆角与对比度检查", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 AI 助手", Subtitle: "模型服务商、权限开关与默认模型路由", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理本地加密凭据与安全句柄引用", Action: "settings:vault"},
@@ -1027,12 +1051,13 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 		}
 	} else {
 		items = []PaletteItem{
+			{ID: "nav-agent", Group: "navigation", Title: "Agent Ops", Subtitle: "Open the conversational AI Operations Workbench for host onboarding, runbooks, and troubleshooting", Action: "route:agent"},
 			{ID: "nav-hosts", Group: "navigation", Title: "Hosts Workbench", Subtitle: "Switch to hosts list, SSH terminal & SFTP workspace", Action: "route:hosts"},
 			{ID: "act-add-host", Group: "action", Title: "Add Host", Subtitle: "Add a new host and bind encrypted SSH credentials in Credential Vault", Action: "action:add-host"},
-			{ID: "nav-workflows", Group: "navigation", Title: "Workflow Center", Subtitle: "Open built-in templates & visual workflow canvas", Action: "route:workflows"},
+			{ID: "nav-workflows", Group: "navigation", Title: "Flow Runbooks", Subtitle: "Open built-in onboarding runbooks, custom script flows & schedules", Action: "route:workflows"},
 			{ID: "nav-subscriptions", Group: "navigation", Title: "Nodes & Subscriptions", Subtitle: "Manage proxy node pools, tiered routing & subscription publishing", Action: "route:subscriptions"},
 			{ID: "nav-proxy", Group: "navigation", Title: "Local Proxy", Subtitle: "Control local sing-box proxy runtime, switch nodes, inspect connections & rules", Action: "route:proxy"},
-			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Workflow with AI", Subtitle: "Open AI Assistant drawer with workflow authoring context", Action: "workflow:generate"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Flow Runbook with AI", Subtitle: "Open Agent Ops with runbook authoring context", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, corner radius & contrast checks", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & AI", Subtitle: "Model providers, permissions & default routing", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage locally encrypted vault:// credentials", Action: "settings:vault"},
@@ -1183,6 +1208,11 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 
 func localizeFlowTemplatePaletteItem(tpl flow.TemplateMeta, isZh bool) (string, string) {
 	switch tpl.ID {
+	case flow.TemplateVPSOnboarding:
+		if isZh {
+			return "主机四步标准上线（采集环境 · 评估 IP · 状态调谐 sing-box · 本机测速）", "幂等状态调谐的四步标准上线流程：采集主机环境与端口池、评估 IP 风险与流媒体解锁、自动探测并调谐存量 sing-box、本机直连测速入池"
+		}
+		return "4-Step Host Onboarding (Inspect · IP Check · Reconcile sing-box · Speedtest)", "Idempotent 4-step host onboarding playbook: inspect environment, evaluate IP quality & unlock, reconcile existing sing-box, and run local direct speedtest"
 	case flow.TemplateVPS5StepOnboarding:
 		if isZh {
 			return "主机五步上线（巡检 · 验 IP · sing-box · 测速入池 · 装探针）", "可自由编辑的标准五步上线流程：环境巡检、隐私验 IP、部署 sing-box 双协议、本地直连测速入池与实时探针核验"
@@ -1820,6 +1850,11 @@ func (s *SettingsService) MigrateDataDir(targetDir string) (config.MigrateDataDi
 	if dst == "" {
 		return config.MigrateDataDirResult{}, fmt.Errorf("%w: targetDir is required", ErrInvalidInput)
 	}
+	if s.deps != nil {
+		if guard := s.deps.inspectActiveTasks(context.Background(), true); !guard.Allowed {
+			return config.MigrateDataDirResult{}, fmt.Errorf("%w: cannot migrate data directory while active tasks are running (%s)", updater.ErrGuardBlocked, strings.Join(guard.Reasons, "; "))
+		}
+	}
 	if s.deps.Store != nil {
 		_ = s.deps.Store.CheckpointWAL(context.Background())
 	}
@@ -2031,6 +2066,9 @@ func (v *VaultService) ImportLegacyFromDataDir(dataDir string) (store.LegacyImpo
 		return rep, v.deps.scrubErr(err)
 	}
 	v.deps.Emit("vault:updated", rep)
+	if rep.HostsImported > 0 {
+		v.deps.Emit("vps:updated", map[string]any{"action": "legacy_imported", "count": rep.HostsImported})
+	}
 	v.deps.Logs.Publish(CategoryVault, "info", "vault.legacy_import", "Completed read-only legacy import", map[string]any{
 		"hosts":       rep.HostsImported,
 		"credentials": rep.CredentialsImported,

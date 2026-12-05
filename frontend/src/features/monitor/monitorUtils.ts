@@ -102,24 +102,63 @@ export async function openExternalUrl(rawUrl: string): Promise<void> {
   }
 }
 
+const parsedHostFactsCache = new WeakMap<HostRecord, Partial<HostFacts>>();
+
 function parseHostFactsSafe(host: HostRecord): Partial<HostFacts> {
+  const cached = parsedHostFactsCache.get(host);
+  if (cached) return cached;
+  let parsed: Partial<HostFacts> = {};
   try {
     if (host.probeJson && host.probeJson !== '{}') {
       const snap = JSON.parse(host.probeJson) as Partial<ProbeSnapshot>;
-      if (snap.hostfacts?.os || snap.hostfacts?.cpuCores) return snap.hostfacts;
-      if (snap.facts?.os || snap.facts?.cpuCores) return snap.facts;
+      if (snap.hostfacts?.os || snap.hostfacts?.cpuCores) {
+        parsed = snap.hostfacts;
+        parsedHostFactsCache.set(host, parsed);
+        return parsed;
+      }
+      if (snap.facts?.os || snap.facts?.cpuCores) {
+        parsed = snap.facts;
+        parsedHostFactsCache.set(host, parsed);
+        return parsed;
+      }
     }
   } catch {
     // ignore malformed json
   }
   try {
     if (host.factsJson && host.factsJson !== '{}') {
-      return JSON.parse(host.factsJson) as Partial<HostFacts>;
+      parsed = JSON.parse(host.factsJson) as Partial<HostFacts>;
+      parsedHostFactsCache.set(host, parsed);
+      return parsed;
     }
   } catch {
     // ignore malformed json
   }
-  return {};
+  parsedHostFactsCache.set(host, parsed);
+  return parsed;
+}
+
+export interface HostStaticMeta {
+  facts: Partial<HostFacts>;
+  displayTags: string[];
+}
+
+/**
+ * Precompute static host facts & display tags (memoizable by `[hosts, locale]`)
+ * so 2-second WebSocket telemetry ticks perform zero JSON.parse calls.
+ */
+export function buildHostStaticMetaMap(
+  hosts: HostRecord[],
+  locale: string,
+): Map<string, HostStaticMeta> {
+  const out = new Map<string, HostStaticMeta>();
+  for (const h of hosts) {
+    out.set(h.id, {
+      facts: parseHostFactsSafe(h),
+      displayTags: getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale).map((t) => t.label),
+    });
+  }
+  return out;
 }
 
 const BOGUS_MONITOR_KEYS = new Set([
@@ -223,6 +262,7 @@ export function buildMonitorFleet(params: {
   nodes: ProxyNode[];
   locale: string;
   monthlyQuotaWarnPct?: number;
+  staticMetaByHost?: Map<string, HostStaticMeta>;
 }): {
   managedItems: MonitorItem[];
   unboundServers: CFPanelServerDTO[];
@@ -237,6 +277,7 @@ export function buildMonitorFleet(params: {
     nodes,
     locale,
     monthlyQuotaWarnPct = DEFAULT_MONTHLY_QUOTA_WARN_PCT,
+    staticMetaByHost,
   } = params;
   const warnQuotaThreshold = Math.min(100, Math.max(50, monthlyQuotaWarnPct || DEFAULT_MONTHLY_QUOTA_WARN_PCT));
 
@@ -289,7 +330,8 @@ export function buildMonitorFleet(params: {
       continue;
     }
 
-    const facts = parseHostFactsSafe(h);
+    const staticMeta = staticMetaByHost?.get(h.id);
+    const facts = staticMeta ? staticMeta.facts : parseHostFactsSafe(h);
     const hostNodes = nodesByHost.get(h.id) ?? [];
     const online = tele ? Boolean(tele.online) : Boolean(srv?.online);
 
@@ -388,7 +430,9 @@ export function buildMonitorFleet(params: {
           ? srv.uptimeSec
           : tele?.uptimeSec ?? srv?.uptimeSec ?? 0;
 
-    const displayTags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale).map((t) => t.label);
+    const displayTags = staticMeta
+      ? staticMeta.displayTags
+      : getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale).map((t) => t.label);
     const extraSrvTags = (srv?.tags ?? []).filter(
       (tag) => tag && !tag.startsWith('cfsm:') && !displayTags.includes(tag),
     );
@@ -565,7 +609,91 @@ export function buildMonitorFleet(params: {
     };
   });
 
-  const allItems = [...managedItems, ...unboundItems];
+  // Synthesize fallback items for any cached/live telemetry frames whose hostId is not yet in
+  // `hosts` or `panelServers` (e.g., cold-boot upgrade before panel_servers_cache is populated),
+  // guaranteeing cached telemetry renders immediately with zero false empty state.
+  const consumedTelemetryIds = new Set<string>();
+  for (const item of managedItems) {
+    if (item.hostId) consumedTelemetryIds.add(item.hostId);
+    if (item.serverId) consumedTelemetryIds.add(item.serverId);
+  }
+  for (const srv of unboundServers) {
+    if (srv.serverId) consumedTelemetryIds.add(srv.serverId);
+    if (srv.boundHostId) consumedTelemetryIds.add(srv.boundHostId);
+  }
+
+  const telemetryOnlyItems: MonitorItem[] = [];
+  for (const [hostId, tele] of Object.entries(telemetryByHost)) {
+    if (!tele || isBogusMonitorKey(hostId) || consumedTelemetryIds.has(hostId)) continue;
+    const carrierRttMs: CarrierRttMs = tele.carrierRttMs ?? { CT: 0, CU: 0, CM: 0 };
+    const avgRttMs = computeAvgRtt(carrierRttMs);
+    const memPct =
+      tele.memTotalMb > 0 ? Math.min(100, (tele.memUsedMb / tele.memTotalMb) * 100) : 0;
+    const highLoad =
+      Boolean(tele.online) &&
+      (tele.cpuPct >= 85 || memPct >= 88 || tele.diskUsedPct >= 90 || tele.lossPct >= 5);
+    const sparkline: TelemetrySparklinePoint[] =
+      tele.sparkline && tele.sparkline.length > 0
+        ? tele.sparkline
+        : tele.online || tele.cpuPct > 0 || tele.netRxBps > 0 || tele.netTxBps > 0 || avgRttMs > 0
+          ? [
+              {
+                ts: tele.reportedAt || '',
+                CT: carrierRttMs.CT,
+                CU: carrierRttMs.CU,
+                CM: carrierRttMs.CM,
+                cpuPct: tele.cpuPct,
+                rxBps: tele.netRxBps,
+                txBps: tele.netTxBps,
+              },
+            ]
+          : [];
+    telemetryOnlyItems.push({
+      key: `server:${hostId}`,
+      bound: false,
+      serverId: hostId,
+      telemetry: tele,
+      nodes: [],
+      name: hostId,
+      ip: '',
+      region: '',
+      provider: '',
+      os: '',
+      arch: '',
+      virt: '',
+      isSharedContainer: false,
+      cpuCores: 0,
+      agentVersion: tele.agentVersion || '',
+      lastReportAt: tele.reportedAt || '',
+      online: Boolean(tele.online),
+      hasTelemetry: true,
+      cpuPct: tele.cpuPct,
+      memPct,
+      memUsedMb: tele.memUsedMb,
+      memTotalMb: tele.memTotalMb,
+      diskUsedPct: tele.diskUsedPct,
+      diskUsedGb: 0,
+      diskTotalGb: 0,
+      netRxBps: tele.netRxBps,
+      netTxBps: tele.netTxBps,
+      monthRxBytes: tele.monthRxBytes ?? 0,
+      monthTxBytes: tele.monthTxBytes ?? 0,
+      monthlyQuotaGb: 0,
+      quotaPct: 0,
+      quotaWarn: false,
+      highLoad,
+      hasWarning: !tele.online || highLoad,
+      uptimeSec: tele.uptimeSec ?? 0,
+      lossPct: tele.lossPct ?? 0,
+      carrierRttMs,
+      avgRttMs,
+      sparkline,
+      tags: [],
+      searchHaystack: hostId.toLowerCase(),
+    });
+  }
+
+  const allItems = [...managedItems, ...unboundItems, ...telemetryOnlyItems];
 
   const onlineItems = allItems.filter((it) => it.online);
   const offlineCount = allItems.filter((it) => !it.online).length;

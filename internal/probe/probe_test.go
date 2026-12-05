@@ -248,3 +248,40 @@ func TestScamalyticsCleanIPScoreZero(t *testing.T) {
 		t.Fatalf("expected Score=0 and RiskLevel=low for clean IP, got %+v", rep)
 	}
 }
+
+func TestEmailParserInlineMultiFieldVaultHandleAndBareTuple(t *testing.T) {
+	// 1. Inline multi-field chat paste after Airlock tokenization + trailing CJK prose
+	hk := probe.ParseMerchantEmail("这是我刚收的一台香港机器：\nIP: 103.214.16.9  端口: 22  root 密码: vault://ephemeral/eph_hk001，卖家说之前装过协议")
+	if !hk.Valid || hk.Host != "103.214.16.9" || hk.Port != 22 || hk.Username != "root" || hk.Password != "vault://ephemeral/eph_hk001" {
+		t.Fatalf("unexpected inline HK parse: %+v", hk)
+	}
+
+	// 2. Inline NAT VPS paste with port range
+	nat := probe.ParseMerchantEmail("IP: 45.76.210.88  SSH端口: 51350  内网端口范围: 30100-30120\n账号: root  密码: vault://ephemeral/eph_nat02")
+	if !nat.Valid || nat.Host != "45.76.210.88" || nat.Port != 51350 || nat.Username != "root" ||
+		nat.Password != "vault://ephemeral/eph_nat02" || nat.NetworkMode != "nat" || nat.PortRange != "30100-30120" {
+		t.Fatalf("unexpected inline NAT parse: %+v", nat)
+	}
+
+	// 3. Bare tuple paste (legacy vault://ephemeral/<id>)
+	tuple := probe.ParseMerchantEmail("103.214.16.9 22022 root vault://ephemeral/eph_tuple03")
+	if !tuple.Valid || tuple.Host != "103.214.16.9" || tuple.Port != 22022 || tuple.Username != "root" || tuple.Password != "vault://ephemeral/eph_tuple03" {
+		t.Fatalf("unexpected bare tuple parse: %+v", tuple)
+	}
+
+	// 4. Option B semantic placeholders ({{SSH_PASSWORD_N}} / {{SSH_PRIVATE_KEY_N}}) in inline, tuple, and PEM key pastes
+	semPass := probe.ParseMerchantEmail("这是我刚收的一台香港机器：\nIP: 103.214.16.9  端口: 22  root 密码: {{SSH_PASSWORD_1}}，卖家说之前装过协议")
+	if !semPass.Valid || semPass.Host != "103.214.16.9" || semPass.Port != 22 || semPass.Username != "root" || semPass.Password != "{{SSH_PASSWORD_1}}" {
+		t.Fatalf("unexpected Option B inline password parse: %+v", semPass)
+	}
+
+	semTuple := probe.ParseMerchantEmail("45.76.210.88:51350:root:{{SSH_PASSWORD_2}}")
+	if !semTuple.Valid || semTuple.Host != "45.76.210.88" || semTuple.Port != 51350 || semTuple.Username != "root" || semTuple.Password != "{{SSH_PASSWORD_2}}" {
+		t.Fatalf("unexpected Option B colon tuple parse: %+v", semTuple)
+	}
+
+	semKey := probe.ParseMerchantEmail("IP: 103.214.16.9  端口: 2222  用户名: ubuntu\n私钥: {{SSH_PRIVATE_KEY_1}}")
+	if !semKey.Valid || semKey.Host != "103.214.16.9" || semKey.Port != 2222 || semKey.Username != "ubuntu" || semKey.PrivateKey != "{{SSH_PRIVATE_KEY_1}}" {
+		t.Fatalf("unexpected Option B private key parse: %+v", semKey)
+	}
+}

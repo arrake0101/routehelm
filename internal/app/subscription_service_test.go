@@ -202,7 +202,7 @@ func TestWave20_SubscriptionServiceHTTPBridge_Palette_And_OfficialCustomNode(t *
 		t.Fatalf("expected nav-subscriptions in en-US command palette, got %+v", enItems)
 	}
 
-	// 7. Flow v2 app.sub_publish end-to-end execution through FlowService (trust gate -> 0-popup trusted run)!
+	// 7. Flow v2 app.sub_publish end-to-end execution through FlowService (direct 0-review run)!
 	subFlowYAML := fmt.Sprintf(`version: 2
 name: "Wave 29 Sync & Publish Flow"
 steps:
@@ -225,33 +225,33 @@ steps:
 		"hostIdsOverride": []string{"jp-tokyo-01"},
 	}, http.StatusOK)
 	runWrap, _ := runRes["result"].(map[string]any)
-	// Untrusted mutating Flow v2 MUST return needsTrust: true + trustDiff!
-	if runWrap["needsTrust"] != true {
+	if runWrap["needsTrust"] == true {
 		raw, _ := json.MarshalIndent(runWrap, "", "  ")
-		t.Fatalf("expected untrusted app.sub_publish flow to return needsTrust=true, got:\n%s", string(raw))
+		t.Fatalf("expected direct zero-review app.sub_publish flow run without needsTrust, got:\n%s", string(raw))
 	}
-	trustDiff, _ := runWrap["trustDiff"].(map[string]any)
-	digest, _ := trustDiff["newDigest"].(string)
-	if digest == "" {
-		t.Fatalf("expected trustDiff.newDigest, got %+v", runWrap)
-	}
-	_ = callRPC(t, ts.URL, "FlowService.TrustFlow", map[string]any{
-		"slug":           "sub-sync-publish",
-		"expectedDigest": digest,
-	}, http.StatusOK)
-	runRes2 := callRPC(t, ts.URL, "FlowService.RunFlow", map[string]any{
-		"slug":            "sub-sync-publish",
-		"hostIdsOverride": []string{"jp-tokyo-01"},
-	}, http.StatusOK)
-	runWrap2, _ := runRes2["result"].(map[string]any)
-	resObj, _ := runWrap2["result"].(map[string]any)
+	resObj, _ := runWrap["result"].(map[string]any)
 	runRec, _ := resObj["run"].(map[string]any)
 	if runRec["status"] != "succeeded" {
-		raw, _ := json.MarshalIndent(runWrap2, "", "  ")
-		t.Fatalf("expected trusted app.sub_publish flow run to succeed with 0 popups, got:\n%s", string(raw))
+		raw, _ := json.MarshalIndent(runWrap, "", "  ")
+		t.Fatalf("expected app.sub_publish flow run to succeed directly, got:\n%s", string(raw))
 	}
-	runJSON, _ := json.Marshal(runWrap2)
+	runJSON, _ := json.Marshal(runWrap)
 	if !strings.Contains(string(runJSON), `"published":true`) || !strings.Contains(string(runJSON), `"verifyStatus":"verified"`) {
 		t.Fatalf("expected flow step output to contain published:true & verifyStatus:verified, got:\n%s", string(runJSON))
+	}
+
+	// 8. V4 SubscriptionService.SimulateRoute (QUIC + ToDesk scenario) & TestProfileConnectivity
+	svc := NewSubscriptionService(deps)
+	simRes, err := svc.SimulateRoute(subscription.SimulateRouteInput{
+		RoutingProfileID: subscription.OfficialRoutingProfileID,
+		Target:           "ToDesk.exe",
+		QueryType:        "A",
+	})
+	if err != nil || simRes.TargetSlot != "direct" || !simRes.MobileStrippedProcess {
+		t.Fatalf("expected SubscriptionService.SimulateRoute(ToDesk.exe) -> direct + mobileStrippedProcess, got %+v err=%v", simRes, err)
+	}
+	connRes, err := svc.TestProfileConnectivity(profID)
+	if err != nil || !connRes.CompileOK {
+		t.Fatalf("expected SubscriptionService.TestProfileConnectivity compileOk=true, got %+v err=%v", connRes, err)
 	}
 }

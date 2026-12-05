@@ -84,8 +84,9 @@
 - **承载需求**：2.1、7.1、7.2、6.5、9.4、9.5
 
 ### S11 节点与订阅四标签工作台（节点池 / 订阅源 / 分流策略 / 发布与二维码） `[S_SUBSCRIPTION_HUB]`
-- **界面职责**：一级导航「节点与订阅」100vh 四标签工作台：节点池（筛选、主协议星标、自建主机跳转、链式出站、手动 URI 导入、探针联动降级与严选二次确认）、外部订阅源（密钥输入框与普通/下载安全锁定、差分同步）、分流策略（L0/L1 含 process_name/L2、折叠 JSONC 与四层分流命中测试器）及发布与二维码（sing-box/Clash Mihomo 双格式、clash:// 直导与离线 SVG 二维码）
-- **空间布局**：顶部四标签栏（节点池 | 外部订阅源 | 分流策略 | 发布与二维码）+ 100vh 独立滚动内容区（左右分栏策略/发布工作区 + 右侧脱敏交付卡、离线 SVG 二维码与发布历史）
+- **界面职责**：一级导航「节点与订阅」100vh 纯净四标签工作台：节点池（零连接器按钮干扰，支持 HTTP/SOCKS5 静态住宅导入、共用「中转」策略组跳板、明文直连防泄漏守卫、主协议星标、自建主机跳转与严选二次确认）、外部订阅源（密钥输入框与普通/下载安全锁定、差分同步）、五卡分流策略（双轨 DNS+出口命中测试器、可配置策略组含共用「中转」组、V4 DNS/IP 解析策略、可折叠 ToDesk/会议/镜像/AI 权重剥离场景优化、L1 自定义规则与折叠 JSONC）及发布与二维码（双格式 SFTP 发布、非阻塞按需「实测连通性」、clash:// 直导与离线 SVG 二维码）
+- **空间布局**：顶部纯净四标签栏（节点池 | 外部订阅源 | 分流策略 | 发布与二维码，无顶栏浮空跳板框）+ 100vh 独立滚动内容区（左右分栏五卡分流策略/发布工作区 + 右侧脱敏交付卡、按需实测连通性、离线 SVG 二维码与发布历史）
+- **参考原型**：`.spec/prototypes/subscription-v2/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
 - **承载需求**：4.4、9.1、9.2、9.3
 
@@ -612,45 +613,49 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 
 ### 9. 节点与订阅中台 `[M_SUBSCRIPTION]`
 
-一级导航「节点与订阅」工作台：纯 Go 三格式解析与差分同步、SQLite 与三域密钥强隔离防删、外部源硬锁普通/下载与严选二次确认、sing-box 1.12+/1.14+ 与 Clash/Mihomo (.yaml) 双格式分级编译（CSV/环路校验、L1 process_name、四层分流命中测试器、clash:// 直导）、公网主机 SFTP 原子发布与源站验活、探针联动与离线 SVG 二维码
+一级导航「节点与订阅」纯净四标签工作台：纯 Go 三格式解析（含 HTTP/SOCKS5 住宅代理）与差分同步、共用「中转」跳板组（__relay_group__）与明文住宅防泄漏门禁、可配置策略组与 V4 DNS/场景专项分流编译（sing-box 1.12+/1.14+ 与 Clash/Mihomo 双格式、ToDesk 远控直连、增量 Agent 补丁与同源双轨命中测试器）、公网主机 SFTP 原子发布、按需实测连通性与离线 SVG 二维码
 
-#### 9.1 纯 Go 三格式订阅解析、SQLite v10 节点池、差分同步与严选安全守卫
+#### 9.1 纯 Go 三格式订阅解析（含 HTTP/SOCKS 住宅代理）、共用「中转」跳板组与严选安全守卫
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：6.2、5.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_SUB_STORE_PARSER`
 
-内置零外部 Sub-Store 依赖的纯 Go（`gopkg.in/yaml.v3`）三格式订阅解析引擎与 SQLite 节点池，统一纳管自建主机协议节点（支持探针中枢离线/超月流量自动健康降级联动与 Agent 只读/受控写工具操作）、外部订阅源与手动导入节点，实施密钥分域加密、指纹差分同步与严格的「严选」安全准入防线。
+内置零外部 Sub-Store 依赖的纯 Go（`gopkg.in/yaml.v3`）三格式订阅解析引擎与加密节点池，完整纳管自建主机协议节点、外部订阅源以及手动或经 AI 连接器导入的 `HTTP`/`SOCKS5` 静态住宅节点，实施共用「中转」跳板间接寻址（`__relay_group__`）、明文住宅防直连泄漏守卫、指纹差分同步与「严选」安全准入防线。
 
 ### 业务场景与交互流程
-- 用户在「节点与订阅 · 外部订阅源」通过共享密钥输入框添加加密订阅链接（强制存入 `vault://sub/*`），可配置正则包含/排除过滤、名称前缀与默认安全档位（下拉界面与数据库约束均硬锁为仅允许「普通」或「下载」，绝不提供「严选」），并展示流量配额进度条、到期时间与一键「立即同步」后的增删改差分摘要。
-- 在「节点与订阅 · 节点池」统一浏览全部自建、订阅与手动节点，支持按来源/档位/协议/关键词筛选、切换同主机主协议星标（`aria-pressed`）、配置链式出站（`detourNodeId`）、点击自建主机标签直跳对应主机工作台，以及通过弹窗批量粘贴导入多协议 URI；将任意节点手动晋升至「严选」档位时强制弹出 `<ConfirmDialog>` 二次安全确认。
+- 用户在「节点与订阅 · 外部订阅源」通过共享密钥输入框录入加密订阅链接（存入 `vault://sub/*`），配置正则过滤、名称前缀与默认安全档位（硬锁仅允许「普通」或「下载」，绝不提供「严选」），并查看流量配额进度、到期时间与一键差分同步摘要。
+- 「节点与订阅 · 节点池」保持纯净单表（不设连接器同步按钮）：支持按来源/档位/协议（含 `HTTP`/`SOCKS5`）/关键词筛选、切换同主机主协议星标（`aria-pressed`）、点击自建主机标签跳转单机工作台，并在行内「前置拨号」下拉中提供 `直连（无跳板）`、**`跟随「中转」策略组`（`__relay_group__`）** 及具体中转节点三档选择；对 `http`/`socks` 明文住宅节点自动禁用直连选项防止凭据裸奔。
+- 用户可通过「+ 手动导入」粘贴加密协议或 `http://`/`socks5://` 住宅 URI（自动默认绑定 `__relay_group__`），或由 AI 运维助手调用外部连接器后经人工确认（`sub_node_manage` 支持 `import_uri`、`upsert_nodes` 批量导入、`set_detour` 与 `set_enabled`）零明文导入住宅节点并标记 `ipQualitySummary`；手动晋升「严选」强制弹出 `<ConfirmDialog>` 二次确认。
 
 ### 核心设计机制
-- **纯 Go 三格式解析与凭据分离**：自动识别 Base64/明文 URI（完整支持 `vless`/`anytls`/`hysteria2`/`hy2`/`trojan`/`ss`/`vmess`/`tuic` 7 类协议及大小写协议头）、Clash/Mihomo YAML（保护 VLESS+REALITY 安全类型不被 `cipher` 覆盖）与 `sing-box` JSON，强制拆分公开结构（`PublicConfig`）与加密载荷（`SecretPayload` -> `vault://node/*`），解析 `Subscription-Userinfo` 流量与到期头，并对畸形 URI/VMess 报错全量脱敏杜绝回显凭据；外部同步复用 `netsec` SSRF 防护与 16 MiB 响应体积上限。
-- **指纹差分同步、跨作用域隔离与防绕过守卫**：基于稳定指纹执行差分同步，完整保留用户手动调整的 `tier`/`tierLocked`/`tags`/`status` 并自动清理已消失节点或失败写入遗留的孤儿密钥；数据库层硬约束外部源默认档位仅限 `proxy`/`download`（`ErrStrictTierForbidden`），后端在 `UpdateNodeTier` 与 `SaveNode` 双入口阻断伪造自建来源绕过 `confirmStrict` 直接晋升严选（`ErrConfirmRequired`）；强制校验 `vault://sub/*`（`KindSubscriptionURL`/`KindPublishToken`）与 `vault://node/*`（`KindNodeSecret`）跨作用域及类型隔离，并注册 `SubscriptionVaultRefScanner` 扫描全部三张订阅表阻断误删在用密钥。
+- **全协议三格式解析与零信任凭据隔离**：自动识别 Base64/明文 URI（完整覆盖 `vless`/`anytls`/`hysteria2`/`hy2`/`trojan`/`ss`/`vmess`/`tuic` 及 `http`/`https`/`socks5`/`socks`，其中 `socks5` 统一规范化为 `socks`）、Clash/Mihomo YAML 与 `sing-box` JSON，将公开连接参数与敏感凭据（UUID/密码/`username`/`password`）彻底分离并加密存入 `vault://node/*`（黏性会话用户名参与哈希盐值防指纹碰撞，预览与历史及拒绝审批时零明文残留且自动回收暂存句柄）。
+- **共用「中转」跳板组（`M+N` 间接寻址）与明文住宅防泄漏守卫（`exit_relay_guard`）**：定义哨兵值 `DetourRelayGroupSentinel = "__relay_group__"`（兼容规范化 `relay_group`/`中转`），并在保存、文本/源导入、AI 工具与编译全入口强制拦截活跃 `http`/`socks` 节点使用空前置跳板（`ErrExitRelayGuard`），杜绝明文代理账号密码直接暴露于本地宽带 ISP。
+- **指纹差分同步与跨作用域密钥防删**：基于稳定指纹差分同步保留用户手工调整的档位、标签与启停状态并清理孤儿密钥；硬锁外部源默认档位与 `confirmStrict` 双入口校验，并通过引用扫描器阻断误删在用订阅或节点凭据。
 
 ### 确定性验收规则与异常边界
-1. 对接本地测试夹具验证三格式解析（7 类协议全覆盖）、指纹差分同步保留手动档位与标签、自建节点入池（`UpsertSelfHostedNodes` / `SetHostPrimaryNode` / `SyncSpeedtestMetricsToNodes`）、探针离线或超配额自动健康降级联动及孤儿密钥回收，SQLite 全表与报错告警中明文链接/UUID/密码泄露数为 `0`。
-2. 企图将外部源设为默认严选、绕过 `confirmStrict` 晋升严选、向节点或订阅绑定跨作用域 `vault://ssh/*` 句柄、同步回环/私网 SSRF 地址或超 16 MiB 响应、或在密钥库删除仍在引用的订阅/节点密钥时，后端全部硬拒绝并返回明确错误。
+1. 三格式解析完整覆盖加密代理与 `http`/`socks` 住宅协议，导入住宅节点自动默认 `detourNodeId: "__relay_group__"`，AI 批量导入拒绝审批后暂存 `vault://node/*` 句柄 100% 清理，全链路日志、配置预览与对话历史中明文账号密码泄露数为 `0`。
+2. 企图将活跃 `http`/`socks` 节点设为直连无跳板、将外部源设为默认严选、绕过 `confirmStrict` 晋升严选、跨作用域混用凭据句柄或同步私网 SSRF 地址时，后端全部硬拒绝并返回结构化错误。
 
-#### 9.2 sing-box 与 Clash/Mihomo 双格式分级编译器、四层命中测试器与三重门禁
+#### 9.2 sing-box 与 Clash/Mihomo 双格式编译器、可配置策略组、V4 DNS/场景优化与增量 Agent 补丁
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：9.1 ｜ 验收命令：`go test -race -count=1 ./cmd/... ./internal/...` ｜ ID：`F_SUB_ROUTING_COMPILER`
 
-提供可扩展的多格式分级分流编译器（支持 `singbox_mobile`、`singbox_desktop`、`clash_mihomo` YAML 与 `uri_list`）、确定性四层分流命中测试器（`SimulateRoute`）及可视化三层策略工作台，让 `sing-box 1.12+/1.14+` 与 `Clash/Mihomo` 共享同一套节点池与 L0/L1/L2 分级策略并在发布前强制执行三重门禁。
+提供支持 `singbox_mobile`、`singbox_desktop`、`clash_mihomo` YAML 与 `uri_list` 的双引擎 V4 分流编译器、同源双轨 DNS+路由命中测试器（`SimulateRoute`）、五卡可视化分流工作台及抗幻觉增量 Agent 路由补丁能力，在保持旧版配置 100% 向后兼容的同时交付可配置策略组、共用「中转」组、深度 DNS/IP 优化与 ToDesk 等场景专项规则。
 
 ### 业务场景与交互流程
-- 用户在「节点与订阅 · 分流策略」管理内置「官方分级推荐方案」（`rp_official_tiered`）及克隆/自定义方案（删除方案时事务自动将关联发布配置安全切回官方内置方案），按三层结构直观调配：
-  - **L0 基线层**：移动端 TUN `mtu`（默认 `1400`，允许范围 `1280..1500`）、屏蔽 AAAA、屏蔽 HTTPS/SVCB 与按槽位分流 DNS 开关；
-  - **L1 自定义规则层**：可视化增删改、启停与上下排序自定义域名/IP/规则集与进程名（`process_name`）条目（编辑逗号分隔域名时保留输入草稿不吞末尾逗号）；
-  - **交互式分流命中测试器**：在分流策略页输入域名、IPv4/IPv6、进程名或 `AAAA`/`HTTPS` 查询类型并回车，即时呈现命中层级（`L0`/`L1`/`L2`/`FINAL`）、命中规则、目标槽位徽章、DNS 路由说明与候选节点数；
-  - **L2 业务规则集层**：开箱即用的 `.srs` 业务卡片（`Claude -> 严选`、`OpenAI/Gemini/Google/X/Telegram -> 优质`、`GitHub/Docker/HuggingFace/PyPI/npm -> 下载`、`CN -> 直连`、`Final -> 普通`），以及默认折叠的本地 `.jsonc` 模板路径高级逃生舱。
-- 点击「预检编译 & 预览」即时输出三重门禁结果、各槽位节点分布统计及 100% 脱敏后的配置预览。
+- 用户在「节点与订阅 · 分流策略」管理内置「官方分级推荐方案」（`rp_official_tiered`）与自定义方案，右侧按五张高信噪比卡片精细掌控：
+  1. **分流与 IP 解析命中测试器**：支持输入域名、IP 或进程名，选择 `A`/`AAAA`/`HTTPS`/`QUIC` 查询类型或点击快捷胶囊（`ToDesk.exe`、`claude.ai`、`cdn-lfs-us-1.hf.co`、`oa.newcorp.cn`），并排展示 **① DNS / IP 解析路径**（`dnsRouteNote` 与仅桌面端生效提示）与 **② 流量转发出口与跳板链**（目标组/档位徽章、`hopChain` 含「跟随中转组」跳板及命中规则）；
+  2. **策略组配置**：默认提供 `日常`、`Claude`（禁外部订阅混入）、`AI`、`下载` 与 **`中转`（共用前置跳板组）**，支持每个策略组指定默认节点，并可自由 `+ 新增策略组` 或删除自定义业务组；编译产物自动生成顶层 `全局`（`Global`）总控选择器；
+  3. **DNS 与 IP 解析策略**：提供 `FakeIP 极速响应 (198.19.0.0/16)`、`按策略组隔离远端 DoH`、`未知国内域名智能识别 (ECS + geoip-cn)`、`海外 QUIC/STUN 主动拒绝回退 TCP`、`屏蔽 AAAA / HTTPS 空记录防卡死` 与移动端 `TUN MTU (1280..1500)` 独立开关；
+  4. **场景专项优化（内置规则包）**：支持独立启停与展开查看域名/进程明细的 7 项内置场景（`远程桌面强制直连 ToDesk / 向日葵 / RustDesk`、`国内即时通讯与会议直连 微信 / 腾讯会议 / 飞书`、`国内开发镜像源直连`、`Claude 独立防风控通道`、`主流 AI 自动剥离模型权重 *.hf.co 转交下载组`、`代码仓库与大体积下载`、`中国大陆域名与 IP 兜底直连`）；
+  5. **自定义优先规则与逃生舱**：可视化编排 L1 规则（选中 `process_name` 时自动提示「仅桌面端生效 · 手机端订阅自动剥离」）及底部折叠 `.jsonc` 模板路径。
+- AI 运维助手支持通过 `sub_routing_save` 的增量 `patch` 模式（人工确认门控）无损增删 L1 规则、新增/切换策略组默认节点、启停场景规则包与修改 DNS 基线开关，绝不因全量覆写误丢既有规则；在「发布与二维码」与 `sub_overview_read` 提供非阻塞按需「实测连通性」（`TestProfileConnectivity`），不影响常规秒级发布。
 
 ### 核心设计机制
-- **`sing-box 1.12+/1.14+` 严格合规与防环编译**：编译器生成 `Strict`/`Quality`/`Proxy`/`Download` 独立选择器与分流 DNS，并将 L1 自定义 `geosite`/`geoip` 规则自动注册至 `route.rule_set` 及对应分流 DNS 规则；严格杜绝空直连出站 `"detour": "direct"` 与已废弃 `block`/`dns` 出站，移动端 `tun-in` 锁定安全 MTU 边界，支持链式出站并执行环路检测（`ErrDetourCycle`）与节点标签自动去重；同步提供纯 Go `clash_mihomo` 编译器（复用现有 YAML 引擎安全序列化防注入），在入库保存与 Mihomo 组装双层拦截 L1/L2 逗号 `,` 及换行控制字符消除 CSV 规则注入，并在 `ValidateMihomoConfig` 中检查 `dialer-proxy` 自环/多跳环路与 `proxies`/`proxy-groups` 跨表重名碰撞；`SimulateRoute` 严格按 `L0 -> L1 -> L2 -> FINAL` 确定性求值，拒止空 `process:` 并在 `process_name` 匹配时排除 IPv4/IPv6 目标；读取本地 `.jsonc` 自定义模板时剥离注释并硬拦截 UNC 网络路径、非安全扩展名及 RouteHelm 内部状态文件（`vault.key`、数据库、配置文件与备份目录）。
-- **发布前三重预检门禁**：1）`strict_guard` 严选隔离门禁——硬拦截任何非严选节点或直连出站混入 `Strict` 槽位；2）真实本机 `sing-box check -c` 门禁——以 `0600` 权限写入临时校验文件并及时清理，本机未安装二进制时无缝启用内置 `1.12+` 结构校验器兜底；3）100% 脱敏预览门禁——全部 UUID、密码、私钥与订阅令牌替换为 `[REDACTED]`，且非 ASCII 节点标题/地区分离展示绝不出现 `[non-ascii-redacted]`。
+- **共用「中转」选择器与防环编译**：当节点 `detourNodeId == "__relay_group__"` 时，编译器在 `sing-box` 输出 `detour: "中转"`、在 `Clash/Mihomo` 输出 `dialer-proxy: "中转"`，并自动从活跃直连加密节点构建 `中转` 选择器（严格排除 `http`/`socks` 明文节点与已挂跳板的链式节点，彻底杜绝多跳环路）；`PolicyGroups` 为空时无损回退传统四槽位以保证历史方案与单测 100% 兼容。
+- **V4 DNS/IP 深度优化与移动端进程剥离**：开启对应基线开关后生成 `FakeIP`（`198.19.0.0/16` + `fc00::/18`、`store_fakeip: true` 及 STUN/NTP/局域网/远控/国内域名豁免）、`sing-box 1.14` `ECS evaluate`（`223.5.5.0/24` 试探命中 `geoip-cn` 自动切 `dns_direct`；Mihomo 对应 `respect-rules` + `nameserver-policy`）、`NOERROR` 空记录响应、海外 `QUIC`/STUN/853 及住宅 HTTP 组非 TCP 流量 `no_drop` 快速拒绝回退 TCP，以及内置场景零网络 `inline` 规则集与 CDN `.srs` 免 `download_detour` 死锁引导；编译 `singbox_mobile` 时自动剥离全部自定义与场景中的 `process_name`/`process_path` 规则，确保手机端 `sing-box` 100% 启动通过。
+- **三重预检门禁与 Sidecar 兼容**：完整保持 `strict_guard` 严选隔离、真实本机 `sing-box check -c`（与 `ValidateMihomoConfig` 环路/重名/CSV 注入校验）及 100% 脱敏预览三重门禁，且本机代理 `CompileForSidecar` 与防自环直连规则在 `__relay_group__` 及 `inline` 规则集下严密合规。
 
 ### 确定性验收规则与异常边界
-1. 编译 `singbox_mobile` 产出严格包含 `mtu: 1400`、零 `"detour": "direct"`、零废弃出站、完整 L1 `rule_set` 与分流 DNS；链式出站环路触发 `ErrDetourCycle`；开启 `strict_guard` 且严选槽位混入非严选节点或无合法严选节点时阻断发布。
-2. 真实本机 `sing-box check -c`、内置回退校验与 `ValidateMihomoConfig`（拦截 `dialer-proxy` 环路、跨表重名与 CSV 规则注入）均通过；`SimulateRoute` 准确命中 `L0`/`L1`/`L2`/`FINAL` 且拦截异常空进程目标；`.jsonc` 逃生舱指向 UNC 路径或 RouteHelm 内部敏感文件时被硬拒绝；预检预览中明文密钥数与 `[non-ascii-redacted]` 计数严格为 `0`。
+1. 编译含 `http`/`socks` + `__relay_group__`、自定义策略组、V4 DNS 开关与 7 项场景预设的 `singbox_mobile`、`singbox_desktop` 及 `clash_mihomo` 配置均一次通过真实 `sing-box check -c` 与 `ValidateMihomoConfig`；`singbox_mobile` 产物中 `process_name`/`process_path` 残留数为 `0`；`*.hf.co` 稳定优先命中下载组，`ToDesk.exe`/`todesk.com` 稳定命中本机直连。
+2. `SimulateRoute` 在 `A`/`AAAA`/`HTTPS`/`QUIC` 下与真实编译规则同源一致并返回准确 `hopChain`；Agent `sub_routing_save(action: "patch")` 增量修改后原自定义规则与策略组零丢失；按需 `TestProfileConnectivity` 不阻塞快速发布且预检预览零明文泄露。
 
 #### 9.3 纳管公网主机 SFTP 原子发布、源站验活、令牌轮换撤销与离线二维码交付
 > 状态：已落地 ｜ 波次计划：`active` ｜ 前置依赖：4.1、9.2、8.2 ｜ 验收命令：`npm --prefix frontend run lint:ui-boundary && npm --prefix frontend run lint && npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && spec ui-check --entry frontend/dist` ｜ ID：`F_SUB_PUBLISH_DELIVERY`

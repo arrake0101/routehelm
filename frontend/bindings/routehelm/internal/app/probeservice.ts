@@ -65,6 +65,10 @@ export function GetHubStatus(): $CancellablePromise<probe$0.ProbeHubStatus> {
     return $Call.ByID(138603472);
 }
 
+export function GetMonitorSnapshot(): $CancellablePromise<probe$0.MonitorSnapshotDTO> {
+    return $Call.ByID(1937087887);
+}
+
 export function ListCFSMThemes(): $CancellablePromise<probe$0.CFSMThemeState> {
     return $Call.ByID(2481164926);
 }
@@ -79,6 +83,10 @@ export function PreviewCFSMTheme(themeURL: string): $CancellablePromise<probe$0.
 
 export function ReconnectHub(): $CancellablePromise<probe$0.ProbeHubStatus> {
     return $Call.ByID(3119555149);
+}
+
+export function RefreshMonitor(): $CancellablePromise<probe$0.MonitorSnapshotDTO> {
+    return $Call.ByID(2925985658);
 }
 
 export function RotateHubTokens(confirm: boolean): $CancellablePromise<probe$0.RotateHubTokensResult> {

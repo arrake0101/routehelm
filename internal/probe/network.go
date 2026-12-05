@@ -678,9 +678,19 @@ func normalizeRiskLevel(raw string, score int) string {
 	}
 }
 
+// ProbeStageCallback receives progressive stage snapshots during multi-phase host probes
+// (e.g. "direct_and_facts" -> "ip_quality") without waiting for slow unlock/IPQuality checks.
+type ProbeStageCallback func(stage string, partial ProbeSnapshot)
+
 // RunHostProbe performs a strictly zero-write probe of RTT, HostFacts, unlock matrix, and fraud score,
 // preserving cached probe data with Stale=true if refresh fails.
 func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hostID string) (ProbeSnapshot, error) {
+	return RunHostProbeWithProgress(ctx, sshMgr, st, hostID, nil)
+}
+
+// RunHostProbeWithProgress performs RunHostProbe while incrementally persisting and reporting Stage 1
+// (DirectProbe + HostFacts) immediately (~1-2s) before waiting on slower Unlock/Fraud checks.
+func RunHostProbeWithProgress(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hostID string, onStage ProbeStageCallback) (ProbeSnapshot, error) {
 	host, err := st.GetHost(ctx, hostID)
 	if err != nil {
 		return ProbeSnapshot{}, err
@@ -753,6 +763,35 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		stale    bool
 		errMsg   string
 	)
+	var v *vault.Vault
+	if sshMgr != nil {
+		v = sshMgr.Vault()
+	}
+	normalizeFacts := func(f *HostFacts) {
+		if f.MonthlyBwGB == 0 {
+			f.MonthlyBwGB = host.MonthlyBwGB
+		}
+		if f.UsedBwGB == 0 {
+			f.UsedBwGB = host.UsedBwGB
+		}
+		if f.PortRange == "" && host.PortRange != "" {
+			f.PortRange = host.PortRange
+		}
+		// Preserve explicit user-configured networkMode (e.g. "nat" or "ipv6_only") rather than
+		// overwriting it with default "public_ip" when portRange is empty.
+		if hostMode := strings.TrimSpace(host.NetworkMode); hostMode != "" && hostMode != "public_ip" {
+			f.NetworkMode = hostMode
+		} else if f.NetworkMode == "" {
+			if hostMode != "" {
+				f.NetworkMode = hostMode
+			} else if f.PortRange != "" {
+				f.NetworkMode = "nat"
+			} else {
+				f.NetworkMode = "public_ip"
+			}
+		}
+	}
+
 	if sshMgr != nil {
 		sshStart := time.Now()
 		client, _, derr := sshMgr.GetOrDialClient(ctx, host.ID)
@@ -793,6 +832,42 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 			stale = true
 			errMsg = ferr.Error()
 		}
+		normalizeFacts(&facts)
+
+		// Stage 1 progressive commit: persist & emit DirectProbe + HostFacts immediately (~1-2s)
+		// so HostOverviewTab hydrates without waiting on slower Unlock/Fraud network checks.
+		if onStage != nil && ctx.Err() == nil {
+			stage1FactsCopy := facts
+			stage1Snap := ProbeSnapshot{
+				HostID:         host.ID,
+				Facts:          facts,
+				HostFacts:      &stage1FactsCopy,
+				Network:        netMetrics,
+				DirectProbe:    &directRes,
+				IPQuality:      prev.IPQuality,
+				ProtocolDeploy: prev.ProtocolDeploy,
+				Speedtest:      prev.Speedtest,
+				Unlock:         prev.Unlock,
+				Fraud:          prev.Fraud,
+				ProbedAt:       now,
+				Stale:          stale,
+				Error:          errMsg,
+			}
+			stage1FactsBytes, _ := json.Marshal(facts)
+			_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, "online", netMetrics.AvgRTTMs, string(stage1FactsBytes), map[string]any{
+				"hostId":      host.ID,
+				"facts":       facts,
+				"hostfacts":   facts,
+				"network":     netMetrics,
+				"directProbe": directRes,
+				"probedAt":    now,
+				"stale":       stale,
+				"error":       errMsg,
+			}, facts.UsedBwGB)
+			onStage("direct_and_facts", stage1Snap)
+			onStage("ip_quality", stage1Snap)
+		}
+
 		pubIP := resolvePublicIPForFraud(ctx, facts.PublicIP, host.Host)
 		var wg sync.WaitGroup
 		wg.Add(2)
@@ -805,29 +880,8 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 			fraud = ProbeFraudScore(ctx, client, pubIP)
 		}()
 		wg.Wait()
-	}
-
-	if facts.MonthlyBwGB == 0 {
-		facts.MonthlyBwGB = host.MonthlyBwGB
-	}
-	if facts.UsedBwGB == 0 {
-		facts.UsedBwGB = host.UsedBwGB
-	}
-	if facts.PortRange == "" && host.PortRange != "" {
-		facts.PortRange = host.PortRange
-	}
-	// Preserve explicit user-configured networkMode (e.g. "nat" or "ipv6_only") rather than
-	// overwriting it with default "public_ip" when portRange is empty.
-	if hostMode := strings.TrimSpace(host.NetworkMode); hostMode != "" && hostMode != "public_ip" {
-		facts.NetworkMode = hostMode
-	} else if facts.NetworkMode == "" {
-		if hostMode != "" {
-			facts.NetworkMode = hostMode
-		} else if facts.PortRange != "" {
-			facts.NetworkMode = "nat"
-		} else {
-			facts.NetworkMode = "public_ip"
-		}
+	} else {
+		normalizeFacts(&facts)
 	}
 
 	factsCopy := facts
@@ -845,10 +899,6 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 		ProbedAt:       now,
 		Stale:          stale,
 		Error:          errMsg,
-	}
-	var v *vault.Vault
-	if sshMgr != nil {
-		v = sshMgr.Vault()
 	}
 	factsBytes, _ := json.Marshal(facts)
 	_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, "online", netMetrics.AvgRTTMs, string(factsBytes), map[string]any{
@@ -870,6 +920,12 @@ func RunHostProbe(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hos
 // and ② (xykt/IPQuality privacy-mode audit with graceful degradation) and incrementally merges
 // ONLY the updated dimensions into hosts.probe_json without touching protocolDeploy or speedtest!
 func RunReadOnlyAudit(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hostID string, preferredNIC string) (ProbeSnapshot, error) {
+	return RunReadOnlyAuditWithProgress(ctx, sshMgr, st, hostID, preferredNIC, nil)
+}
+
+// RunReadOnlyAuditWithProgress runs RunReadOnlyAudit while committing and notifying Stage 1
+// (DirectProbe + HostFacts) immediately before starting the slower privacy-mode IPQuality step.
+func RunReadOnlyAuditWithProgress(ctx context.Context, sshMgr *ssh.Manager, st *store.Store, hostID string, preferredNIC string, onStage ProbeStageCallback) (ProbeSnapshot, error) {
 	host, err := st.GetHost(ctx, hostID)
 	if err != nil {
 		return ProbeSnapshot{}, err
@@ -946,6 +1002,42 @@ func RunReadOnlyAudit(ctx context.Context, sshMgr *ssh.Manager, st *store.Store,
 		facts.NetworkMode = hostMode
 	}
 
+	var v *vault.Vault
+	if sshMgr != nil {
+		v = sshMgr.Vault()
+	}
+	if onStage != nil && ctx.Err() == nil {
+		stage1FactsCopy := facts
+		stage1Snap := ProbeSnapshot{
+			HostID:         host.ID,
+			Facts:          facts,
+			HostFacts:      &stage1FactsCopy,
+			Network:        netMetrics,
+			DirectProbe:    &directRes,
+			IPQuality:      prev.IPQuality,
+			ProtocolDeploy: prev.ProtocolDeploy,
+			Speedtest:      prev.Speedtest,
+			Unlock:         prev.Unlock,
+			Fraud:          prev.Fraud,
+			ProbedAt:       now,
+			Stale:          stale,
+			Error:          errMsg,
+		}
+		stage1FactsBytes, _ := json.Marshal(facts)
+		_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, "online", netMetrics.AvgRTTMs, string(stage1FactsBytes), map[string]any{
+			"hostId":      host.ID,
+			"facts":       facts,
+			"hostfacts":   facts,
+			"network":     netMetrics,
+			"directProbe": directRes,
+			"probedAt":    now,
+			"stale":       stale,
+			"error":       errMsg,
+		}, facts.UsedBwGB)
+		onStage("direct_and_facts", stage1Snap)
+		onStage("ip_quality", stage1Snap)
+	}
+
 	// Step ②: Privacy-mode xykt/IPQuality with graceful degradation (NEVER aborts on single-source rate limits!)
 	pubIPHint := facts.PublicIPv4
 	if pubIPHint == "" {
@@ -994,10 +1086,6 @@ func RunReadOnlyAudit(ctx context.Context, sshMgr *ssh.Manager, st *store.Store,
 		ProbedAt:       now,
 		Stale:          stale,
 		Error:          errMsg,
-	}
-	var v *vault.Vault
-	if sshMgr != nil {
-		v = sshMgr.Vault()
 	}
 	factsBytes, _ := json.Marshal(facts)
 	_, _ = st.MergeHostProbeDimensions(ctx, v, host.ID, "online", netMetrics.AvgRTTMs, string(factsBytes), map[string]any{

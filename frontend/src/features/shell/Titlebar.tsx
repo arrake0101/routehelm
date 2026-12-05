@@ -115,7 +115,7 @@ function TitlebarImpl({
             title={flowDirBadge.title || flowDirBadge.label}
             aria-label={flowDirBadge.title || flowDirBadge.label}
             data-testid="titlebar-flow-dir-pill"
-            className="ml-1.5 inline-flex h-[20px] max-w-[340px] cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/80 px-1.5 text-[10.5px] text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-primary)]/45 hover:text-[var(--rh-text-primary)]"
+            className="ml-1.5 inline-flex h-[20px] max-w-[340px] cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/80 px-1.5 text-[11px] text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-primary)]/45 hover:text-[var(--rh-text-primary)]"
           >
             <FolderOpenIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
             <span className={hasCjk(flowDirBadge.label) ? 'truncate' : 'mono truncate'}>

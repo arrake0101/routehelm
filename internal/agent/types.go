@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"routehelm/internal/config"
+	"routehelm/internal/vault"
 )
 
 var (
@@ -34,7 +35,8 @@ type UIMessagePart struct {
 	Type string `json:"type"` // "text" | "reasoning" | "tool-call" | "tool-result" | "approval-request" | "secret-input-request" | "data-progress"
 
 	// text / reasoning
-	Text string `json:"text,omitempty"`
+	Text        string             `json:"text,omitempty"`
+	AirlockHits []vault.AirlockHit `json:"airlockHits,omitempty"`
 
 	// tool-call / tool-result
 	ToolCallID string         `json:"toolCallId,omitempty"`
@@ -203,6 +205,7 @@ type SendMessageInput struct {
 	Scenario           string       `json:"scenario,omitempty"` // "chat" | "patrol"
 	RetryFromMessageID string       `json:"retryFromMessageId,omitempty"`
 	Interrupt          bool         `json:"interrupt,omitempty"`
+	SealSuspicious     bool         `json:"sealSuspicious,omitempty"`
 }
 
 type SendMessageAck struct {

@@ -44,6 +44,7 @@ func init() {
 	application.RegisterEvent[any]("flow:step")
 	application.RegisterEvent[any]("flow:step_log")
 	application.RegisterEvent[any]("flow:artifact")
+	application.RegisterEvent[any]("flow:cron_skipped")
 	application.RegisterEvent[any]("proxy:status")
 	application.RegisterEvent[any]("proxy:traffic")
 	application.RegisterEvent[any]("proxy:memory")
@@ -99,7 +100,7 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		ModeGlobal:     "Mode: Global",
 		ModeDirect:     "Mode: Direct",
 		Subscriptions:  "Nodes & Subscriptions",
-		Workflows:      "Workflow Center",
+		Workflows:      "Flow Runbooks",
 		Quit:           "Quit RouteHelm",
 	}
 	if isZh {
@@ -114,7 +115,7 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 			ModeGlobal:     "全局模式 (Global)",
 			ModeDirect:     "直连模式 (Direct)",
 			Subscriptions:  "节点与订阅",
-			Workflows:      "流程中心",
+			Workflows:      "运维流程",
 			Quit:           "退出 RouteHelm",
 		}
 	}
@@ -179,13 +180,8 @@ func buildTrayTooltip(deps *Deps) string {
 		hubLabel = "未启用"
 	}
 	if deps != nil && deps.ProbeHub != nil {
-		frames := deps.ProbeHub.GetAllTelemetry()
-		for _, f := range frames {
-			if f.Online {
-				onlineHosts++
-			}
-		}
 		st := deps.ProbeHub.GetHubStatus()
+		onlineHosts = st.OnlineHosts
 		switch {
 		case st.ConnectionState == "connected" || st.ConnectionState == "fallback_http":
 			if st.ActiveBackend == "cloudflare" {
@@ -241,7 +237,7 @@ func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
 	}
 	wailsApp := application.New(application.Options{
 		Name:        "RouteHelm",
-		Description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator",
+		Description: "RouteHelm Desktop Host Operations Workbench & Flow Runbook Orchestrator",
 		Services: []application.Service{
 			application.NewService(deps.Shell),
 			application.NewService(deps.Settings),

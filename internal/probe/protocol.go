@@ -89,10 +89,27 @@ type ProbeHubStatus struct {
 
 // ProbeTelemetryEvent is emitted on Wails & SSE event "probe:telemetry".
 type ProbeTelemetryEvent struct {
-	Status      ProbeHubStatus       `json:"status"`
-	Frames      []HostTelemetryFrame `json:"frames"`
-	DeltaHostID string               `json:"deltaHostId,omitempty"`
-	EventType   string               `json:"eventType"` // "snapshot_init" | "telemetry_delta" | "host_offline" | "status_change"
+	Status                ProbeHubStatus       `json:"status"`
+	Frames                []HostTelemetryFrame `json:"frames"`
+	DeltaHostID           string               `json:"deltaHostId,omitempty"`
+	EventType             string               `json:"eventType"` // "snapshot_init" | "telemetry_delta" | "history_backfill" | "host_offline" | "status_change"
+	Seq                   uint64               `json:"seq,omitempty"`
+	PanelServers          []CFPanelServerDTO   `json:"panelServers,omitempty"`
+	PanelServersUpdatedAt string               `json:"panelServersUpdatedAt,omitempty"`
+	PrunedHostIDs         []string             `json:"prunedHostIds,omitempty"`
+}
+
+// MonitorSnapshotDTO is returned purely from local Go memory + SQLite host enrichment (0 remote network calls)
+// for <50ms instant Monitor Wall first paint and SSE reconnect reconciliation.
+type MonitorSnapshotDTO struct {
+	Status                ProbeHubStatus       `json:"status"`
+	Frames                []HostTelemetryFrame `json:"frames"`
+	PanelServers          []CFPanelServerDTO   `json:"panelServers"`
+	PanelServersUpdatedAt string               `json:"panelServersUpdatedAt,omitempty"`
+	PanelServersStale     bool                 `json:"panelServersStale"`
+	Syncing               bool                 `json:"syncing"`
+	ActiveThemeName       string               `json:"activeThemeName,omitempty"`
+	Seq                   uint64               `json:"seq"`
 }
 
 // HubWireMessage is the canonical JSON envelope pushed over /v1/ws/client.

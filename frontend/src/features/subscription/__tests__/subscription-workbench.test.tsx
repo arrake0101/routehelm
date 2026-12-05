@@ -5,7 +5,11 @@ import { HostsApi, type HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { enUS } from '@/lib/locales/en-US';
 import { zhCN } from '@/lib/locales/zh-CN';
-import { resetStandaloneSubscriptionState } from '@/lib/subscription-standalone';
+import {
+  resetStandaloneSubscriptionState,
+  standaloneSaveNode,
+} from '@/lib/subscription-standalone';
+import { DETOUR_RELAY_GROUP_SENTINEL } from '@/lib/subscription-types';
 import { SubscriptionWorkbench } from '../SubscriptionWorkbench';
 
 const MOCK_HOSTS: HostRecord[] = [
@@ -98,7 +102,7 @@ function assertNoCjkInMono(root: ParentNode): void {
   }
 }
 
-describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards, Offline SVG QR, Nav & i18n)', () => {
+describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scenario Routing, Offline QR & i18n)', () => {
   const prevGetAnimations = Element.prototype.getAnimations;
 
   beforeEach(() => {
@@ -113,7 +117,7 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     Element.prototype.getAnimations = prevGetAnimations;
   });
 
-  it('NodesPoolTab: enforces Strict promotion ConfirmDialog guard, toggles primary protocol star, jumps to self-hosted host, and imports manual URI nodes', async () => {
+  it('NodesPoolTab: enforces Strict promotion ConfirmDialog guard, imports HTTP residential node defaulting to __relay_group__, and blocks plaintext direct dial', async () => {
     const onJumpToHost = vi.fn();
     const { container, baseElement } = render(
       <div style={{ width: 1200, height: 760, display: 'flex' }}>
@@ -130,6 +134,9 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     expect(await screen.findByTestId('sub-node-row-node-jp-vless')).toBeInTheDocument();
     expect(screen.getByTestId('sub-node-row-node-us-vless')).toBeInTheDocument();
     expect(screen.getByTestId('sub-node-row-node-sub-sg')).toBeInTheDocument();
+
+    // Pure node pool: zero connector sync buttons in NodesPoolTab or floating relay bar
+    expect(container.textContent).not.toContain('Webshare');
 
     // Clickable self-hosted host jump badge navigates to the owning host
     fireEvent.click(screen.getByTestId('sub-node-host-jump-node-jp-vless'));
@@ -160,13 +167,15 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
       expect(screen.getByTestId('sub-node-tier-node-us-vless').textContent).toContain('严选');
     });
 
-    // Manual URI paste import adds node cleanly
+    // Manual URI paste import supports both VLESS and HTTP/SOCKS5 static residential URIs
     fireEvent.click(screen.getByTestId('sub-open-import-uri-btn'));
     expect(await screen.findByTestId('sub-import-uri-dialog')).toBeInTheDocument();
     fireEvent.change(screen.getByTestId('sub-import-uri-textarea'), {
       target: {
-        value:
+        value: [
           'vless://11111111-2222-3333-4444-555555555555@198.51.100.77:443?security=reality#Manual-SG-Node',
+          'http://resuser:supersecretpass@154.12.88.9:8080#US-Static-Home',
+        ].join('\n'),
       },
     });
     fireEvent.click(screen.getByTestId('sub-import-uri-submit'));
@@ -175,6 +184,72 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
       expect(screen.getByTestId('sub-nodes-success')).toBeInTheDocument();
     });
     expect(container.textContent).toContain('Manual-SG-Node');
+    expect(container.textContent).toContain('US-Static-Home');
+    // Plaintext residential password must NEVER appear in DOM
+    expect(baseElement.textContent).not.toContain('supersecretpass');
+
+    // Imported HTTP node automatically defaults its detour to Follow "Relay" Group (__relay_group__)
+    const resRow = Array.from(
+      container.querySelectorAll('[data-testid^="sub-node-row-node-man-"]'),
+    ).find((el) => (el.textContent ?? '').includes('US-Static-Home')) as HTMLElement;
+    expect(resRow).toBeTruthy();
+    expect(resRow.textContent).toContain('HTTP');
+    expect(resRow.textContent).toContain('跟随「中转」策略组');
+
+    // Selecting __relay_group__ on a regular encrypted node works cleanly
+    const sgDetourTrigger = screen.getByTestId('sub-node-detour-node-sub-sg');
+    await selectBaseUiOption(sgDetourTrigger, /跟随「中转」策略组/);
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-node-detour-node-sub-sg').textContent).toContain(
+        '跟随「中转」策略组',
+      );
+    });
+    expect(DETOUR_RELAY_GROUP_SENTINEL).toBe('__relay_group__');
+
+    // Open Detour select on the HTTP residential node: Direct option is disabled (plaintext leak guard)
+    const resDetourTrigger = within(resRow).getByLabelText('前置拨号');
+    fireEvent.pointerDown(resDetourTrigger);
+    fireEvent.mouseDown(resDetourTrigger);
+    fireEvent.pointerUp(resDetourTrigger);
+    fireEvent.mouseUp(resDetourTrigger);
+    fireEvent.click(resDetourTrigger);
+    const detourOptions = await screen.findAllByRole('option');
+    const directOpt = detourOptions.find((el) => (el.textContent ?? '').includes('禁直连'));
+    expect(directOpt).toBeTruthy();
+    expect(directOpt).toHaveAttribute('aria-disabled', 'true');
+    const relayOpt = detourOptions.find((el) =>
+      (el.textContent ?? '').includes('跟随「中转」策略组'),
+    );
+    expect(relayOpt).toBeTruthy();
+    fireEvent.pointerDown(relayOpt!);
+    fireEvent.mouseDown(relayOpt!);
+    fireEvent.pointerUp(relayOpt!);
+    fireEvent.mouseUp(relayOpt!);
+    fireEvent.click(relayOpt!);
+
+    // Plaintext residential direct-dial guard also blocks saving active HTTP node with empty detourNodeId
+    expect(() =>
+      standaloneSaveNode({
+        id: 'node-bad-plain',
+        name: 'Bad-Plain-HTTP',
+        sourceType: 'manual',
+        stableFingerprint: 'fp-bad-plain',
+        protocol: 'http',
+        server: '154.12.0.1',
+        port: 8080,
+        configJson: '{}',
+        secretRef: 'vault://node/bad_plain',
+        detourNodeId: '',
+        tier: 'proxy',
+        tierLocked: false,
+        isPrimary: false,
+        tags: [],
+        rttMs: 0,
+        throughputMbps: 0,
+        status: 'active',
+      }),
+    ).toThrow(/detour relay/i);
+
     assertNoCjkInMono(baseElement);
   });
 
@@ -236,19 +311,101 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     assertNoCjkInMono(baseElement);
   });
 
-  it('RoutingTab: renders L0 baseline (MTU 1400), L1 custom rules builder, L2 business rule cards, and default-collapsed .jsonc escape hatch', async () => {
+  it('RoutingTab: manages custom Policy Groups, toggles DNS/IP strategy & ToDesk scenario with Dual DNS+Route Simulator, and renders L1 process badge + .jsonc escape hatch', async () => {
     const { container } = render(
-      <div style={{ width: 1200, height: 760, display: 'flex' }}>
+      <div style={{ width: 1200, height: 820, display: 'flex' }}>
         <SubscriptionWorkbench locale="zh-CN" hosts={MOCK_HOSTS} initialTab="routing" />
       </div>,
     );
 
     expect(await screen.findByTestId('sub-routing-l1')).toBeInTheDocument();
+    // DNS & IP Resolution switches
+    expect(screen.getByTestId('sub-routing-fakeip')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-dns-split')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-ecs-evaluate')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-reject-quic')).toBeInTheDocument();
     expect(screen.getByTestId('sub-routing-block-aaaa')).toBeInTheDocument();
     expect(screen.getByTestId('sub-routing-block-svcb')).toBeInTheDocument();
-    expect(screen.getByTestId('sub-routing-dns-split')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-mtu-input')).toBeInTheDocument();
 
-    // L1 custom rules: add new rule row cleanly and preserve trailing comma while typing multiple domains
+    // Policy Groups Card: shows Daily, Claude, AI, Download, and Relay Hub + supports custom group add/delete
+    expect(screen.getByTestId('sub-routing-group-proxy')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-group-strict')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-group-quality')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-group-download')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-group-relay')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-group-relay').textContent).toContain('共用前置跳板组');
+
+    fireEvent.click(screen.getByTestId('sub-routing-add-group-btn'));
+    expect(await screen.findByTestId('sub-routing-new-group-form')).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId('sub-routing-new-group-name'), {
+      target: { value: 'Streaming' },
+    });
+    fireEvent.change(screen.getByTestId('sub-routing-new-group-desc'), {
+      target: { value: 'Netflix / Disney+' },
+    });
+    fireEvent.click(screen.getByTestId('sub-routing-new-group-confirm'));
+    expect(await screen.findByTestId('sub-routing-group-grp_streaming')).toBeInTheDocument();
+
+    // Delete custom group cleanly
+    fireEvent.click(screen.getByTestId('sub-routing-group-delete-grp_streaming'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('sub-routing-group-grp_streaming')).toBeNull();
+    });
+
+    // Scenario Optimizations: expand ToDesk scenario & verify simulator
+    expect(screen.getByTestId('sub-routing-scenario-sc_remote_desktop')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-scenario-sc_wechat_meeting')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-scenario-sc_cn_mirrors')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-scenario-sc_ai_split')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('sub-routing-scenario-toggle-sc_remote_desktop'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-routing-scenario-sc_remote_desktop').textContent).toContain(
+        'todesk.com',
+      );
+      expect(screen.getByTestId('sub-routing-scenario-sc_remote_desktop').textContent).toContain(
+        'ToDesk.exe',
+      );
+    });
+
+    // Quick test pill ToDesk.exe -> Direct + desktop-only process strip note
+    fireEvent.click(screen.getByTestId('sub-routing-quick-todesk'));
+    expect(await screen.findByTestId('sub-routing-tester-result')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-tester-dns-card')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-tester-route-card')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-routing-tester-slot').textContent).toContain('直连');
+    expect(screen.getByTestId('sub-routing-tester-mobile-note')).toBeInTheDocument();
+
+    // Toggling ToDesk scenario OFF updates simulator to fallback slot immediately
+    fireEvent.click(screen.getByTestId('sub-routing-scenario-switch-sc_remote_desktop'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-routing-tester-layer').textContent).toBe('FINAL');
+    });
+    // Re-enable ToDesk scenario
+    fireEvent.click(screen.getByTestId('sub-routing-scenario-switch-sc_remote_desktop'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-routing-tester-slot').textContent).toContain('直连');
+    });
+
+    // Quick test HF model weights -> offloaded to Download group instead of AI
+    fireEvent.click(screen.getByTestId('sub-routing-quick-hf'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-routing-tester-slot').textContent).toContain('下载');
+    });
+
+    // Quick test unknown domestic .cn domain -> ECS + geoip-cn Direct when ON, fallback when OFF
+    fireEvent.click(screen.getByTestId('sub-routing-quick-cn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-routing-tester-slot').textContent).toContain('直连');
+      expect(screen.getByTestId('sub-routing-tester-dns').textContent).toContain('ECS');
+    });
+    fireEvent.click(screen.getByTestId('sub-routing-ecs-evaluate'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-routing-tester-layer').textContent).toBe('FINAL');
+    });
+
+    // L1 custom rules: add new rule row, preserve trailing comma, and show desktop-only badge on process_name
     const beforeRules = container.querySelectorAll('[data-testid^="sub-routing-rule-values-"]').length;
     fireEvent.click(screen.getByTestId('sub-routing-add-rule-btn'));
     await waitFor(() => {
@@ -261,10 +418,14 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     ) as HTMLInputElement;
     fireEvent.change(addedRuleInput, { target: { value: 'claude.ai, ' } });
     expect(addedRuleInput.value).toBe('claude.ai, ');
-    fireEvent.change(addedRuleInput, { target: { value: 'claude.ai, anthropic.com' } });
-    expect(addedRuleInput.value).toBe('claude.ai, anthropic.com');
+    fireEvent.change(addedRuleInput, { target: { value: 'AnyDesk.exe' } });
 
-    // L2 business rule-set cards
+    await selectBaseUiOption(screen.getByTestId(`sub-routing-rule-match-${beforeRules}`), /进程名/);
+    expect(
+      await screen.findByTestId(`sub-routing-rule-process-badge-${beforeRules}`),
+    ).toBeInTheDocument();
+
+    // L2 business rule-set cards remain intact
     expect(screen.getByTestId('sub-routing-l2-l2-claude-strict')).toBeInTheDocument();
     expect(screen.getByTestId('sub-routing-l2-l2-ai-social-quality')).toBeInTheDocument();
     expect(screen.getByTestId('sub-routing-l2-l2-dev-download')).toBeInTheDocument();
@@ -281,7 +442,7 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     assertNoCjkInMono(container);
   });
 
-  it('PublishTab: runs Pre-Flight Compile preview (redacted), renders pure-JS offline SVG QR (0 CDN), and enforces ConfirmDialogs on Init Host, Rotate Token, and Revoke', async () => {
+  it('PublishTab: runs Pre-Flight Compile preview, on-demand Connectivity Test, pure-JS offline SVG QR, and ConfirmDialogs on Init Host, Rotate, and Revoke', async () => {
     const { container, baseElement } = render(
       <div style={{ width: 1200, height: 760, display: 'flex' }}>
         <SubscriptionWorkbench locale="zh-CN" hosts={MOCK_HOSTS} initialTab="publish" />
@@ -292,6 +453,12 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     expect(await screen.findByTestId('sub-profile-item-sp-mobile-main')).toBeInTheDocument();
     expect(screen.getByTestId('sub-profile-primary-only')).toBeInTheDocument();
     expect(screen.getByTestId('sub-profile-strict-guard')).toBeInTheDocument();
+
+    // On-Demand Connectivity Test surfaces structured per-group result without blocking publish
+    fireEvent.click(screen.getByTestId('sub-test-connectivity-btn'));
+    expect(await screen.findByTestId('sub-connectivity-result-card')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-connectivity-status-badge').textContent).toContain('连通正常');
+    expect(screen.getByTestId('sub-connectivity-group-strict')).toBeInTheDocument();
 
     // Pre-Flight Compile & Preview renders status + Strict Guard badge + redacted preview
     fireEvent.click(screen.getByTestId('sub-preview-compile-btn'));
@@ -346,7 +513,7 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     assertNoCjkInMono(container);
   });
 
-  it('App Integration, en-US Zero-CJK & Wave 9 Copy Hygiene: navigates via NavRail & CommandPalette, jumps back to Host, and keeps all 4 tabs & 198 locale keys clean', async () => {
+  it('App Integration, en-US Zero-CJK & Wave 9 Copy Hygiene: navigates via NavRail & CommandPalette, jumps back to Host, and keeps all 4 tabs & locale keys clean', async () => {
     vi.spyOn(HostsApi, 'list').mockResolvedValue(MOCK_HOSTS);
 
     const appView = render(<App initialRoute="hosts" />);
@@ -355,7 +522,9 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
     // NavRail click opens Subscriptions workbench + updates topbar breadcrumb
     fireEvent.click(screen.getByTestId('nav-subscriptions'));
     expect(await screen.findByTestId('subscription-workbench')).toBeInTheDocument();
-    expect(appView.container.querySelector('.rh-titlebar-crumb')?.textContent).toContain('节点与订阅');
+    expect(appView.container.querySelector('.rh-titlebar-crumb')?.textContent).toContain(
+      '节点与订阅',
+    );
 
     // Clicking a self-hosted node's host badge jumps cleanly back to Hosts workbench
     fireEvent.click(await screen.findByTestId('sub-node-host-jump-node-jp-vless'));
@@ -380,7 +549,6 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
       await waitFor(() => {
         expect(screen.getByTestId(`sub-tab-${tab}`)).toHaveAttribute('aria-selected', 'true');
       });
-      // Allow async initial load to settle
       if (tab === 'nodes') {
         await screen.findByTestId('sub-node-row-node-jp-vless');
       } else if (tab === 'sources') {
@@ -391,26 +559,43 @@ describe('Wave 20 Nodes & Subscriptions Workbench (4 Tabs, Hard Security Guards,
         await screen.findByTestId('sub-profile-item-sp-mobile-main');
       }
       assertNoCjkInMono(view.container);
-      // Built-in labels/headers/tabs/routing cards in en-US must not leak CJK (excluding user-named demo fixture names like '亚太高速多线订阅' / '手机主力')
       const tabBarText = screen.getByTestId('sub-workbench-tabs').textContent ?? '';
       expect(hasCjk(tabBarText)).toBe(false);
       if (tab === 'routing') {
+        expect(hasCjk(screen.getByTestId('sub-routing-tester-card').textContent ?? '')).toBe(
+          false,
+        );
+        expect(hasCjk(screen.getByTestId('sub-routing-groups-card').textContent ?? '')).toBe(
+          false,
+        );
+        expect(hasCjk(screen.getByTestId('sub-routing-l0').textContent ?? '')).toBe(false);
+        expect(hasCjk(screen.getByTestId('sub-routing-scenarios-card').textContent ?? '')).toBe(
+          false,
+        );
         expect(hasCjk(screen.getByTestId('sub-routing-l2').textContent ?? '')).toBe(false);
       }
       view.unmount();
     }
 
-    // Verify Wave 9 banned jargon does NOT appear in any Wave 20 locale value (zh-CN / en-US)
-    const bannedPatterns = [/\bVPS\b/i, /\bHostFacts\b/i, /\bHITL\b/i, /物理网卡/, /积木/, /金丝雀/, /硬熔断/];
-    const wave20Keys = Object.keys(zhCN).filter(
+    // Verify Wave 9 banned jargon does NOT appear in any subscription locale value (zh-CN / en-US)
+    const bannedPatterns = [
+      /\bVPS\b/i,
+      /\bHostFacts\b/i,
+      /\bHITL\b/i,
+      /物理网卡/,
+      /积木/,
+      /金丝雀/,
+      /硬熔断/,
+    ];
+    const subKeys = Object.keys(zhCN).filter(
       (k) =>
         k.startsWith('sub.') ||
         k === 'core.shell.nav.subscriptions' ||
         k.startsWith('core.shell.palette.subscriptions') ||
         k === 'core.shell.palette.group.subscription',
     );
-    expect(wave20Keys.length).toBeGreaterThanOrEqual(190);
-    for (const k of wave20Keys) {
+    expect(subKeys.length).toBeGreaterThanOrEqual(235);
+    for (const k of subKeys) {
       expect(enUS[k], `Missing en-US key ${k}`).toBeTruthy();
       expect(hasCjk(enUS[k]), `CJK leaked in en-US key ${k}: ${enUS[k]}`).toBe(false);
       for (const pat of bannedPatterns) {

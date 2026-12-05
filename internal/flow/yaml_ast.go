@@ -162,7 +162,7 @@ func ValidateFlowSpec(spec FlowSpec) error {
 			}
 		case KindApp:
 			switch strings.TrimSpace(st.Uses) {
-			case AppSpeedtestAndRegister, AppSubPublish, AppAPICall:
+			case AppSpeedtestAndRegister, AppSingBoxReconcile, AppSubPublish, AppAPICall:
 			default:
 				return fmt.Errorf("%w: step %q unsupported app uses %q", ErrFlowInvalid, id, st.Uses)
 			}

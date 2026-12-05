@@ -133,6 +133,26 @@ export function translate(
   return val;
 }
 
+export function translateWithFallback(
+  locale: string,
+  key: string,
+  zhFallback: string,
+  enFallback: string,
+  vars?: Record<string, string | number>,
+): string {
+  const resolved = translate(locale, key, vars);
+  if (resolved !== key) return resolved;
+  let out = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh')
+    ? zhFallback
+    : enFallback;
+  if (vars) {
+    for (const [k, v] of Object.entries(vars)) {
+      out = out.replaceAll(`{{${k}}}`, String(v)).replaceAll(`{${k}}`, String(v));
+    }
+  }
+  return out;
+}
+
 export function hasCjk(text: string): boolean {
   return CJK_RE.test(text);
 }

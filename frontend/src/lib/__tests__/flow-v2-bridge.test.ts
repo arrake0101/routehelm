@@ -37,7 +37,15 @@ describe('Wave 29 Flow v2 Bridge, Host Tags & DataDir Contracts', () => {
 
   it('FlowApi standalone runtime supports templates, CRUD, file edit, trust diff, binding, schedule, and run', async () => {
     const templates = await FlowApi.listTemplates();
-    expect(templates.map((t) => t.id)).toEqual(['vps-5step-onboarding', 'read-only-inspect']);
+    expect(templates.map((t) => t.id)).toEqual([
+      'vps-onboarding',
+      'vps-5step-onboarding',
+      'read-only-inspect',
+      'blank',
+    ]);
+
+    const seededFlows = await FlowApi.listFlows();
+    expect(seededFlows[0]?.slug).toBe('vps-onboarding');
 
     const preflight = await FlowApi.checkLocalPreflight();
     expect(preflight.available).toBe(true);
@@ -76,9 +84,28 @@ describe('Wave 29 Flow v2 Bridge, Host Tags & DataDir Contracts', () => {
     });
     expect(sched.id).toBeTruthy();
 
+    const managedTrust = await FlowApi.setFlowTrustMode('w29-test-inspect', 'agent_managed');
+    expect(managedTrust.trustMode).toBe('agent_managed');
+    const digestTrust = await FlowApi.setFlowTrustMode('w29-test-inspect', 'digest');
+    expect(digestTrust.trustMode).toBe('digest');
+
     const runRes = await FlowApi.runFlow({ slug: 'w29-test-inspect', onlyStepId: '01-inspect' });
-    expect(runRes.result?.run.status).toBe('passed');
+    expect(runRes.result?.run.status).toBe('succeeded');
     expect(runRes.result?.reusedPrior).toBe(true);
+    expect(runRes.result?.hosts['jp-tokyo-01']?.status).toBe('succeeded');
+
+    // Canonical Go priorSteps record objects on multi-step onboarding run
+    const onboardRes = await FlowApi.runFlow({
+      slug: 'vps-onboarding',
+      onlyStepId: '03-reconcile-singbox',
+      hostIdsOverride: ['jp-tokyo-01'],
+    });
+    expect(onboardRes.result?.run.status).toBe('succeeded');
+    const prior = onboardRes.result?.hosts['jp-tokyo-01']?.priorSteps ?? [];
+    expect(prior).toHaveLength(2);
+    expect(typeof prior[0]).toBe('object');
+    expect((prior[0] as { stepId?: string; status?: string }).stepId).toBe('01-inspect');
+    expect((prior[0] as { stepId?: string; status?: string }).status).toBe('succeeded');
 
     const hostRuns = await FlowApi.listHostRuns('jp-tokyo-01', 10);
     expect(hostRuns.some((r) => r.slug === 'w29-test-inspect')).toBe(true);

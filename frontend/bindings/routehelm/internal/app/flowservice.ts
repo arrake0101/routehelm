@@ -18,6 +18,10 @@ import * as flow$0 from "../flow/models.js";
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+export function ActiveCount(): $CancellablePromise<number> {
+    return $Call.ByID(4210000368);
+}
+
 export function ActiveRunsCount(): $CancellablePromise<number> {
     return $Call.ByID(2929369318);
 }
@@ -90,12 +94,28 @@ export function ReadFlowFile(slug: string, relPath: string): $CancellablePromise
     return $Call.ByID(686617225, slug, relPath);
 }
 
+/**
+ * ResolveFlowChoice resumes a waiting_choice Runbook from the waiting reconcile step
+ * using the user's selected strategy ("reuse" or "reinstall") and optionally updates
+ * the inline Agent chat tool-result card with redacted artifacts (zero plaintext URIs).
+ */
+export function ResolveFlowChoice(req: $models.ResolveFlowChoiceRequest): $CancellablePromise<$models.RunFlowResponse> {
+    return $Call.ByID(1158103586, req);
+}
+
 export function ResumeCanary(runID: string, approve: boolean): $CancellablePromise<void> {
     return $Call.ByID(1489015436, runID, approve);
 }
 
 export function RunFlow(req: $models.RunFlowRequest): $CancellablePromise<$models.RunFlowResponse> {
     return $Call.ByID(4058063800, req);
+}
+
+/**
+ * SetFlowTrustMode toggles persistent per-flow trust governance ("digest" | "agent_managed").
+ */
+export function SetFlowTrustMode(slug: string, mode: string): $CancellablePromise<flow$0.FlowTrust> {
+    return $Call.ByID(3952042698, slug, mode);
 }
 
 export function TrustFlow(slug: string, expectedDigest: string): $CancellablePromise<flow$0.FlowTrust> {

@@ -31,6 +31,13 @@ export function BuildSingBoxClientBundle(req: probe$0.SingBoxClientBundleRequest
     return $Call.ByID(3581401210, req);
 }
 
+/**
+ * CancelAsyncProbe cancels any in-flight background host probe for hostID.
+ */
+export function CancelAsyncProbe(hostID: string): $CancellablePromise<void> {
+    return $Call.ByID(2030140385, hostID);
+}
+
 export function DeleteHost(id: string): $CancellablePromise<void> {
     return $Call.ByID(3946145532, id);
 }

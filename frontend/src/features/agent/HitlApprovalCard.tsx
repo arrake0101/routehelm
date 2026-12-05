@@ -38,6 +38,7 @@ import type {
   MultiHostFailPolicy,
   UIMessagePart,
 } from '@/lib/agent-types';
+import { formatEscalationReasonLabel } from '@/features/flow/flowUtils';
 import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
 export type HitlRiskTier = AgentRiskTier;
@@ -77,6 +78,7 @@ interface FlowTrustDiffView {
   oldDigest: string;
   newDigest: string;
   declaredEffects: string[];
+  escalationReasons: string[];
   changedFiles: FlowFileDiffView[];
   summary: string;
 }
@@ -113,6 +115,9 @@ function parseFlowTrustDiff(raw: unknown, fallbackSlug: string): FlowTrustDiffVi
   const declaredEffects = Array.isArray(rec.declaredEffects)
     ? rec.declaredEffects.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
     : [];
+  const escalationReasons = Array.isArray(rec.escalationReasons)
+    ? rec.escalationReasons.filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+    : [];
   const rawFiles = Array.isArray(rec.changedFiles) ? rec.changedFiles : [];
   const changedFiles: FlowFileDiffView[] = [];
   for (const rf of rawFiles) {
@@ -142,6 +147,7 @@ function parseFlowTrustDiff(raw: unknown, fallbackSlug: string): FlowTrustDiffVi
     oldDigest,
     newDigest,
     declaredEffects,
+    escalationReasons,
     changedFiles,
     summary,
   };
@@ -488,6 +494,24 @@ export function HitlApprovalCard({
               </Badge>
             )}
           </div>
+
+          {flowTrustDiff && flowTrustDiff.escalationReasons.length > 0 && (
+            <div
+              className="flex min-w-0 flex-wrap gap-1"
+              data-testid={`agent-hitl-flow-escalation-${approvalId}`}
+            >
+              {flowTrustDiff.escalationReasons.map((code) => (
+                <Badge
+                  key={code}
+                  variant="danger"
+                  className="max-w-full whitespace-normal break-words text-[10px]"
+                  style={{ fontFamily: 'var(--rh-font-sans)' }}
+                >
+                  {formatEscalationReasonLabel(code, locale)}
+                </Badge>
+              ))}
+            </div>
+          )}
 
           {flowTrustDiff && flowTrustDiff.declaredEffects.length > 0 && (
             <div
@@ -996,13 +1020,31 @@ export function HitlApprovalCard({
                 size="xs"
                 variant="primary"
                 disabled={busy}
-                aria-label={t('core.agent.hitl.grantSessionHostPrimary')}
+                aria-label={
+                  isFlowRunKind
+                    ? tFallback(
+                        locale,
+                        'agent.flow.hitlGrantFlowSessionPrimary',
+                        '批准并本会话自动执行此流程',
+                        'Approve & Auto-Run This Flow',
+                      )
+                    : t('core.agent.hitl.grantSessionHostPrimary')
+                }
                 data-testid={`agent-hitl-grant-session-btn-${approvalId}`}
                 data-cta-tier="primary"
                 onClick={() => void handleApproveClick(true)}
               >
                 <ShieldCheckIcon className="h-3 w-3" />
-                <span>{t('core.agent.hitl.grantSessionHostPrimary')}</span>
+                <span>
+                  {isFlowRunKind
+                    ? tFallback(
+                        locale,
+                        'agent.flow.hitlGrantFlowSessionPrimary',
+                        '批准并本会话自动执行此流程',
+                        'Approve & Auto-Run This Flow',
+                      )
+                    : t('core.agent.hitl.grantSessionHostPrimary')}
+                </span>
               </Button>
             </>
           ) : (

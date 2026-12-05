@@ -543,6 +543,58 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
 	})
 
+	// Nodes & Subscriptions convenience REST routes (/api/subscriptions/*)
+	mux.HandleFunc("/api/subscriptions/test-connectivity", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.TestProfileConnectivity(pid)
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
+	mux.HandleFunc("/api/subscriptions/simulate-route", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		var in subscription.SimulateRouteInput
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		res, err := deps.SubscriptionSvc.SimulateRoute(in)
+		if err != nil {
+			_, code, rErr := wrapRes(deps, nil, err)
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
+	})
+
 	if assets != nil {
 		subFS := assets
 		if sub, err := fs.Sub(assets, "frontend/dist"); err == nil {
@@ -1324,6 +1376,14 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 	// AgentService
 	case "AgentService.ProbeMagpie":
 		return deps.AgentSvc.ProbeMagpie(), http.StatusOK, nil
+	case "AgentService.PreviewPromptSecrets":
+		var in struct {
+			Raw string `json:"raw"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		return deps.AgentSvc.PreviewPromptSecrets(in.Raw), http.StatusOK, nil
 	case "AgentService.SyncModelsDev":
 		return deps.AgentSvc.SyncModelsDev(), http.StatusOK, nil
 	case "AgentService.ListCatalogProviders":
@@ -1703,12 +1763,29 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.FlowSvc.TrustFlow(in.Slug, in.ExpectedDigest)
 		return wrapRes(res, err)
+	case "FlowService.SetFlowTrustMode":
+		var in struct {
+			Slug string `json:"slug"`
+			Mode string `json:"mode"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.FlowSvc.SetFlowTrustMode(in.Slug, in.Mode)
+		return wrapRes(res, err)
 	case "FlowService.RunFlow":
 		var in RunFlowRequest
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.FlowSvc.RunFlow(in)
+		return wrapRes(res, err)
+	case "FlowService.ResolveFlowChoice":
+		var in ResolveFlowChoiceRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.FlowSvc.ResolveFlowChoice(in)
 		return wrapRes(res, err)
 	case "FlowService.ResumeCanary":
 		var in struct {
@@ -2006,6 +2083,22 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.SubscriptionSvc.SimulateRoute(in)
 		return wrapRes(res, err)
+	case "SubscriptionService.TestProfileConnectivity":
+		var in struct {
+			ProfileID string `json:"profileId"`
+			ID        string `json:"id"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		pid := strings.TrimSpace(in.ProfileID)
+		if pid == "" {
+			pid = strings.TrimSpace(in.ID)
+		}
+		res, err := deps.SubscriptionSvc.TestProfileConnectivity(pid)
+		return wrapRes(res, err)
 
 	// ProbeService (Wave 21: Dual-Mode Probe Hub & Real-Time Telemetry)
 	case "ProbeService.GetHubStatus":
@@ -2025,6 +2118,10 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			hid = strings.TrimSpace(in.ID)
 		}
 		return deps.ProbeSvc.GetHostTelemetry(hid), http.StatusOK, nil
+	case "ProbeService.GetMonitorSnapshot":
+		return deps.ProbeSvc.GetMonitorSnapshot(), http.StatusOK, nil
+	case "ProbeService.RefreshMonitor":
+		return deps.ProbeSvc.RefreshMonitor(), http.StatusOK, nil
 	case "ProbeService.DeployCloudflareHub":
 		var in probe.DeployCloudflareHubRequest
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
@@ -2465,7 +2562,8 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		errors.Is(err, flow.ErrInvalidCron) || errors.Is(err, flow.ErrInvalidWhen) || errors.Is(err, flow.ErrBundleTooLarge) ||
 		errors.Is(err, flow.ErrUndoEmpty) || errors.Is(err, flow.ErrBashNotFound) ||
 		errors.Is(err, subscription.ErrInvalidInput) || errors.Is(err, subscription.ErrStrictTierForbidden) ||
-		errors.Is(err, subscription.ErrStrictGuardBlocked) || errors.Is(err, subscription.ErrDetourCycle) ||
+		errors.Is(err, subscription.ErrStrictGuardBlocked) || errors.Is(err, subscription.ErrExitRelayGuard) ||
+		errors.Is(err, subscription.ErrDetourCycle) ||
 		errors.Is(err, subscription.ErrConfirmRequired) || errors.Is(err, subscription.ErrHostNotBound) ||
 		errors.Is(err, subscription.ErrPublishVerifyFailed) ||
 		errors.Is(err, probe.ErrInvalidProbeInput) || errors.Is(err, probe.ErrProbeHubDisabled) || errors.Is(err, probe.ErrManagedSingBoxMissing) ||
@@ -2477,7 +2575,10 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return nil, http.StatusRequestTimeout, &rpcError{Code: "request_timeout", Message: scrub(err.Error())}
 	}
-	if errors.Is(err, updater.ErrGuardBlocked) || errors.Is(err, updater.ErrDownloadCanceled) || errors.Is(err, flow.ErrFlowExists) {
+	if errors.Is(err, flow.ErrFlowExists) {
+		return nil, http.StatusConflict, &rpcError{Code: "flow_exists", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, updater.ErrGuardBlocked) || errors.Is(err, updater.ErrDownloadCanceled) {
 		return nil, http.StatusConflict, &rpcError{Code: "updater_conflict", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, ErrDuplicateHost) {

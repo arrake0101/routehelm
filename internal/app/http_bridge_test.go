@@ -1200,3 +1200,123 @@ func TestHTTPBridgeAgentRewindEndpoint(t *testing.T) {
 		t.Fatalf("expected 404 for unknown session subpath, got %d", badRouteResp.StatusCode)
 	}
 }
+
+func TestHTTPBridgeSubscriptionV4AndAgentIntegration(t *testing.T) {
+	ctx := context.Background()
+	paths, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	srv, _ := newTestBridgeServer(t, deps, nil)
+
+	// 1. Import encrypted transit node + Webshare HTTP residential node via RPC
+	wsSecret := "ws_bridge_secret_778899"
+	impRes := callRPC(t, srv.URL, "SubscriptionService.ImportNodesFromText", map[string]any{
+		"rawText": strings.Join([]string{
+			"trojan://transit_relay_pw_123@203.0.113.10:443?sni=sub.example.com#JP-Transit-01",
+			"http://ws_bridge_u88:" + wsSecret + "@198.51.100.88:8080#US-Static-88",
+		}, "\n"),
+		"defaultTier": "proxy",
+	}, http.StatusOK)
+	impBytes, _ := json.Marshal(impRes)
+	if strings.Contains(string(impBytes), wsSecret) {
+		t.Fatalf("ImportNodesFromText RPC leaked residential password: %s", string(impBytes))
+	}
+	impObj := impRes["result"].(map[string]any)
+	nodesList := impObj["nodes"].([]any)
+	if len(nodesList) != 2 {
+		t.Fatalf("expected 2 imported nodes, got %+v", nodesList)
+	}
+	var httpNode map[string]any
+	for _, rawN := range nodesList {
+		nm := rawN.(map[string]any)
+		if nm["protocol"] == "http" {
+			httpNode = nm
+		}
+	}
+	if httpNode == nil || httpNode["detourNodeId"] != "__relay_group__" {
+		t.Fatalf("expected imported HTTP residential node auto-defaulted to __relay_group__, got %+v", httpNode)
+	}
+
+	// 2. Attempting SaveNode with empty detourNodeId on active HTTP residential node -> 400 invalid_request (ErrExitRelayGuard)
+	badNode := make(map[string]any, len(httpNode))
+	for k, v := range httpNode {
+		badNode[k] = v
+	}
+	badNode["detourNodeId"] = ""
+	_ = callRPC(t, srv.URL, "SubscriptionService.SaveNode", badNode, http.StatusBadRequest)
+
+	// 3. Create a subscription profile first, then test connectivity over RPC, REST, and Agent adapter!
+	savedProfRPC := callRPC(t, srv.URL, "SubscriptionService.SaveSubscriptionProfile", map[string]any{
+		"name":             "Mobile Main",
+		"targetFormat":     "singbox_mobile",
+		"routingProfileId": "rp_official_tiered",
+		"publishMode":      "local_export",
+		"fileSlug":         "mobile",
+	}, http.StatusOK)
+	savedProf := savedProfRPC["result"].(map[string]any)
+	profID := savedProf["id"].(string)
+
+	unauthResp, err := http.Post(srv.URL+"/api/subscriptions/test-connectivity", "application/json", strings.NewReader(`{"profileId":"`+profID+`"}`))
+	if err != nil {
+		t.Fatalf("unauth POST /api/subscriptions/test-connectivity: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated /api/subscriptions/test-connectivity, got %d", unauthResp.StatusCode)
+	}
+
+	// Missing profile -> 404 not_found
+	_ = callRPC(t, srv.URL, "SubscriptionService.TestProfileConnectivity", map[string]any{
+		"profileId": "sp_nonexistent_404",
+	}, http.StatusNotFound)
+
+	connRPC := callRPC(t, srv.URL, "SubscriptionService.TestProfileConnectivity", map[string]any{
+		"profileId": profID,
+	}, http.StatusOK)
+	connRes := connRPC["result"].(map[string]any)
+	if connRes["compileOk"] != true {
+		t.Fatalf("expected compileOk=true from SubscriptionService.TestProfileConnectivity, got %+v", connRes)
+	}
+
+	restConnResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/subscriptions/test-connectivity", []byte(`{"profileId":"`+profID+`"}`))
+	if err != nil {
+		t.Fatalf("POST /api/subscriptions/test-connectivity: %v", err)
+	}
+	defer restConnResp.Body.Close()
+	if restConnResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(restConnResp.Body)
+		t.Fatalf("expected 200 from /api/subscriptions/test-connectivity, got %d (%s)", restConnResp.StatusCode, string(raw))
+	}
+
+	// 4. REST /api/subscriptions/simulate-route -> 200 direct on ToDesk.exe
+	simResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/subscriptions/simulate-route", []byte(`{"routingProfileId":"rp_official_tiered","target":"ToDesk.exe","queryType":"A"}`))
+	if err != nil {
+		t.Fatalf("POST /api/subscriptions/simulate-route: %v", err)
+	}
+	defer simResp.Body.Close()
+	if simResp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(simResp.Body)
+		t.Fatalf("expected 200 from /api/subscriptions/simulate-route, got %d (%s)", simResp.StatusCode, string(raw))
+	}
+	var simPayload map[string]any
+	if err := json.NewDecoder(simResp.Body).Decode(&simPayload); err != nil {
+		t.Fatalf("decode simulate-route: %v", err)
+	}
+	simResult := simPayload["result"].(map[string]any)
+	if simResult["targetSlot"] != "direct" {
+		t.Fatalf("expected ToDesk.exe to hit direct slot, got %+v", simResult)
+	}
+
+	// 5. Verify agentSubscriptionPortBridge.TestProfileConnectivity adapter
+	adapterOut, err := (agentSubscriptionPortBridge{deps: deps}).TestProfileConnectivity(ctx, profID)
+	if err != nil || adapterOut["compileOk"] != true {
+		t.Fatalf("agentSubscriptionPortBridge.TestProfileConnectivity failed: err=%v out=%+v", err, adapterOut)
+	}
+}

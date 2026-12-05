@@ -74,12 +74,13 @@ func (m *HubManager) DeployCFServerMonitor(ctx context.Context, req DeployCFServ
 		Status:    st,
 		Frames:    []HostTelemetryFrame{},
 		EventType: "status_change",
+		Seq:       m.telemetrySeq.Add(1),
 	})
 	return res, nil
 }
 
 func (m *HubManager) ConnectCFServerMonitor(ctx context.Context, req ConnectCFServerMonitorRequest) (ConnectCFServerMonitorResult, error) {
-	res, err := ConnectCFServerMonitor(ctx, m.deployDeps(), req)
+	res, servers, authMode, jwtTok, err := connectCFServerMonitorWithServers(ctx, m.deployDeps(), req)
 	if err != nil {
 		return ConnectCFServerMonitorResult{}, err
 	}
@@ -87,11 +88,26 @@ func (m *HubManager) ConnectCFServerMonitor(ctx context.Context, req ConnectCFSe
 		m.emit("settings:updated", m.cfgMgr.Get())
 	}
 	st := m.Reconnect()
+	cacheEP := RedactEndpointForDisplay(normalizeCFSMPanelBaseURL(res.PanelURL))
+	if cacheEP != "" {
+		now := time.Now().UTC()
+		m.mu.Lock()
+		m.panelServers = clonePanelServers(servers)
+		m.panelServersAt = now
+		m.panelServersEP = cacheEP
+		m.panelServersSynced = true
+		m.mu.Unlock()
+		m.updateCachedCFSMAuth(cacheEP, authMode, jwtTok, false)
+		m.persistPanelServersCache(ctx, cacheEP, servers)
+	}
 	res.Status = &st
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
-		Status:    st,
-		Frames:    []HostTelemetryFrame{},
-		EventType: "status_change",
+		Status:                st,
+		Frames:                []HostTelemetryFrame{},
+		EventType:             "status_change",
+		Seq:                   m.telemetrySeq.Add(1),
+		PanelServers:          enrichPanelServersWithLocalStore(ctx, m.store, servers),
+		PanelServersUpdatedAt: time.Now().UTC().Format(time.RFC3339),
 	})
 	return res, nil
 }
@@ -109,12 +125,65 @@ func (m *HubManager) ClearDeployCFToken(ctx context.Context) (ClearDeployCFToken
 		Status:    st,
 		Frames:    []HostTelemetryFrame{},
 		EventType: "status_change",
+		Seq:       m.telemetrySeq.Add(1),
 	})
 	return res, nil
 }
 
 func (m *HubManager) ListPanelServers(ctx context.Context) ([]CFPanelServerDTO, error) {
-	return ListPanelServers(ctx, m.deployDeps())
+	if m == nil {
+		return []CFPanelServerDTO{}, ErrProbeHubDisabled
+	}
+	cfg, backend, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	if backend == "none" || rawEndpoint == "" {
+		return []CFPanelServerDTO{}, ErrProbeHubDisabled
+	}
+
+	m.mu.RLock()
+	var cached []CFPanelServerDTO
+	isFresh := false
+	if cacheEP != "" && m.panelServersEP == cacheEP && len(m.panelServers) > 0 {
+		cached = clonePanelServers(m.panelServers)
+		isFresh = m.panelServersSynced && !m.panelServersAt.IsZero() && time.Since(m.panelServersAt) < 15*time.Second
+	}
+	m.mu.RUnlock()
+
+	if len(cached) > 0 {
+		if !isFresh {
+			m.triggerPanelServersRefreshAsync(IsNativeCFSMHub(cfg))
+		}
+		return enrichPanelServersWithLocalStore(ctx, m.store, cached), nil
+	}
+
+	// Cold cache miss: perform live fetch once, seed in-memory + SQLite cache, and return enriched list.
+	apiSecret, appPass := m.resolveCFSMSecrets(ctx, cfg)
+	defer func() { apiSecret = ""; appPass = "" }()
+	authHint, cachedJWT := m.getCachedCFSMAuth(cacheEP)
+	liveItems, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveDetailedWithAuthHint(
+		ctx, m.deployDeps().httpClient(), rawEndpoint, apiSecret, appPass, authHint, cachedJWT,
+	)
+	if err != nil {
+		if authInvalidated {
+			m.updateCachedCFSMAuth(cacheEP, "", "", true)
+		}
+		return []CFPanelServerDTO{}, fmt.Errorf("list panel servers: %s", scrubCFSMVerifyErr(m.vault, err.Error(), apiSecret))
+	}
+	m.updateCachedCFSMAuth(cacheEP, authMode, jwtTok, authInvalidated)
+
+	rawDTOs := make([]CFPanelServerDTO, 0, len(liveItems))
+	for _, it := range liveItems {
+		rawDTOs = append(rawDTOs, it.DTO)
+	}
+	if cacheEP != "" {
+		m.mu.Lock()
+		m.panelServers = clonePanelServers(rawDTOs)
+		m.panelServersAt = time.Now().UTC()
+		m.panelServersEP = cacheEP
+		m.panelServersSynced = true
+		m.mu.Unlock()
+		m.persistPanelServersCache(ctx, cacheEP, rawDTOs)
+	}
+	return enrichPanelServersWithLocalStore(ctx, m.store, rawDTOs), nil
 }
 
 func (m *HubManager) resolveCFSMSecrets(ctx context.Context, cfg config.ProbeHubSettings) (apiSecret, appPassword string) {
@@ -175,9 +244,31 @@ func (m *HubManager) fetchCFSMSnapshotFrames(
 	apiSecret string,
 	appPass string,
 ) ([]HostTelemetryFrame, map[string]string, []string, string, error) {
-	liveItems, _, jwtTok, err := fetchCFSMServersLiveDetailed(ctx, client, endpoint, apiSecret, appPass)
+	cacheEP := RedactEndpointForDisplay(normalizeCFSMPanelBaseURL(endpoint))
+	authHint, cachedJWT := m.getCachedCFSMAuth(cacheEP)
+	liveItems, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveDetailedWithAuthHint(
+		ctx, client, endpoint, apiSecret, appPass, authHint, cachedJWT,
+	)
 	if err != nil {
+		if authInvalidated {
+			m.updateCachedCFSMAuth(cacheEP, "", "", true)
+		}
 		return nil, nil, nil, "", err
+	}
+	m.updateCachedCFSMAuth(cacheEP, authMode, jwtTok, authInvalidated)
+
+	rawDTOs := make([]CFPanelServerDTO, 0, len(liveItems))
+	for _, item := range liveItems {
+		rawDTOs = append(rawDTOs, item.DTO)
+	}
+	if cacheEP != "" {
+		m.mu.Lock()
+		m.panelServers = clonePanelServers(rawDTOs)
+		m.panelServersAt = time.Now().UTC()
+		m.panelServersEP = cacheEP
+		m.panelServersSynced = true
+		m.mu.Unlock()
+		m.persistPanelServersCache(ctx, cacheEP, rawDTOs)
 	}
 
 	var hosts []store.HostRecord
@@ -275,16 +366,23 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 	}
 
 	hc := m.deployDeps().httpClient()
-	// 1. Initial REST snapshot via GET /api/servers (handles public / X-App-Password / admin JWT login)
+	// 1. Initial REST snapshot via GET /api/servers (handles public / X-App-Password / cached admin JWT)
 	frames, srvIDMap, subIDs, jwtTok, err := m.fetchCFSMSnapshotFrames(ctx, hc, cleanBase, apiSecret, appPass)
 	if err != nil {
 		return err
 	}
 
-	var mapMu sync.RWMutex
-	serverToHost := srvIDMap
+	// Publish authoritative REST frames + serverId->hostId map IMMEDIATELY before dialing WS so
+	// slow/hanging WS upgrades never stall Monitor Wall data!
+	m.mu.Lock()
+	m.serverToHost = srvIDMap
+	m.mu.Unlock()
+	prunedInit := m.pruneStaleFrames(ctx, frames)
+	if len(frames) > 0 || len(prunedInit) > 0 {
+		m.applySnapshotFramesWithPrune(ctx, frames, "snapshot_init", prunedInit)
+	}
 
-	// 2. Dial upstream /api/ws?subscribe=all
+	// 2. Dial upstream /api/ws?subscribe=all (tight 6s handshake budget; REST snapshot is already live)
 	wsPath := "/api/ws?subscribe=all"
 	if jwtTok != "" {
 		wsPath += "&token=" + url.QueryEscape(jwtTok)
@@ -294,7 +392,7 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 		return err
 	}
 
-	dialCtx, dialCancel := context.WithTimeout(ctx, 15*time.Second)
+	dialCtx, dialCancel := context.WithTimeout(ctx, 6*time.Second)
 	defer dialCancel()
 	hdr := http.Header{}
 	if jwtTok != "" {
@@ -302,15 +400,13 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 	} else if appPass != "" {
 		hdr.Set("X-App-Password", appPass)
 	}
-	conn, _, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
+	conn, resp, err := websocket.Dial(dialCtx, wsURL, &websocket.DialOptions{
 		HTTPClient: hc,
 		HTTPHeader: hdr,
 	})
 	if err != nil {
-		// Even if WS Durable Object is unavailable (e.g. 503), we already got authoritative REST data!
-		pruned := m.pruneStaleFrames(ctx, frames)
-		if len(frames) > 0 || pruned > 0 {
-			m.applySnapshotFrames(ctx, frames, "snapshot_init")
+		if resp != nil && resp.StatusCode > 0 {
+			return fmt.Errorf("cfsm ws HTTP %d: %w", resp.StatusCode, err)
 		}
 		return err
 	}
@@ -321,12 +417,6 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 	m.connectedEndpoint = cleanBase
 	m.mu.Unlock()
 	m.setConnState("connected", "")
-
-	// Prune stale/phantom cached frames and apply initial authoritative snapshot right after marking connected
-	prunedInit := m.pruneStaleFrames(ctx, frames)
-	if len(frames) > 0 || prunedInit > 0 {
-		m.applySnapshotFrames(ctx, frames, "snapshot_init")
-	}
 
 	connCtx, connCancel := context.WithCancel(ctx)
 	defer connCancel()
@@ -381,13 +471,13 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 			case <-reconcileTicker.C:
 				newFrames, newMap, newIDs, _, rerr := m.fetchCFSMSnapshotFrames(connCtx, hc, cleanBase, apiSecret, appPass)
 				if rerr == nil {
-					mapMu.Lock()
-					serverToHost = newMap
-					mapMu.Unlock()
+					m.mu.Lock()
+					m.serverToHost = newMap
+					m.mu.Unlock()
 					pruned := m.pruneStaleFrames(connCtx, newFrames)
-					if len(newFrames) > 0 || pruned > 0 {
+					if len(newFrames) > 0 || len(pruned) > 0 {
 						// Emit telemetry_delta (not snapshot_init) so 45s REST reconciliation never resets live WSS sparklines!
-						m.applySnapshotFrames(connCtx, newFrames, "telemetry_delta")
+						m.applySnapshotFramesWithPrune(connCtx, newFrames, "telemetry_delta", pruned)
 					}
 					if len(newIDs) > 0 {
 						sendSubscribe(newIDs)
@@ -424,6 +514,7 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 			continue
 		case "batchupdate":
 			updates, _ := parsed["updates"].([]any)
+			batchFrames := make([]HostTelemetryFrame, 0, len(updates))
 			for _, rawUpd := range updates {
 				u, ok := rawUpd.(map[string]any)
 				if !ok {
@@ -433,15 +524,18 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 				if sid == "" {
 					continue
 				}
-				mapMu.RLock()
-				hostID := serverToHost[strings.ToLower(sid)]
-				mapMu.RUnlock()
+				m.mu.RLock()
+				hostID := m.serverToHost[strings.ToLower(sid)]
+				m.mu.RUnlock()
 				if hostID == "" {
 					hostID = sid
 				}
 				if frame, ok := m.mergeCFSMBatchUpdateIntoFrame(hostID, u); ok {
-					m.applyDeltaFrame(ctx, frame, "telemetry_delta")
+					batchFrames = append(batchFrames, frame)
 				}
+			}
+			if len(batchFrames) > 0 {
+				m.applyDeltaFramesBatch(ctx, batchFrames, "telemetry_delta")
 			}
 		case "reportupdate", "update":
 			u := parsed
@@ -457,9 +551,9 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 				}
 			}
 			if sid != "" {
-				mapMu.RLock()
-				hostID := serverToHost[strings.ToLower(sid)]
-				mapMu.RUnlock()
+				m.mu.RLock()
+				hostID := m.serverToHost[strings.ToLower(sid)]
+				m.mu.RUnlock()
 				if hostID == "" {
 					hostID = sid
 				}
@@ -725,6 +819,7 @@ func (m *HubManager) mergeHistorySparklines(ctx context.Context, histByHost map[
 		return
 	}
 	var updated []HostTelemetryFrame
+	var seq uint64
 	m.mu.Lock()
 	for hid, pts := range histByHost {
 		cur, exists := m.frames[hid]
@@ -740,6 +835,9 @@ func (m *HubManager) mergeHistorySparklines(ctx context.Context, histByHost map[
 		}
 		updated = append(updated, cp)
 	}
+	if len(updated) > 0 {
+		seq = m.telemetrySeq.Add(1)
+	}
 	m.mu.Unlock()
 
 	if len(updated) == 0 {
@@ -748,7 +846,8 @@ func (m *HubManager) mergeHistorySparklines(ctx context.Context, histByHost map[
 	m.persistFramesBatch(ctx, updated)
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:    m.getHubStatus(true),
-		Frames:    m.GetAllTelemetry(),
-		EventType: "snapshot_init",
+		Frames:    updated,
+		EventType: "history_backfill",
+		Seq:       seq,
 	})
 }

@@ -362,6 +362,7 @@ func detectSingBoxBinaryVersion(binPath string) string {
 
 func detectSingBoxBinaryVersionCtx(ctx context.Context, binPath string) (string, error) {
 	cmd := exec.CommandContext(ctx, binPath, "version")
+	cmd.WaitDelay = 3 * time.Second
 	applyHideWindow(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

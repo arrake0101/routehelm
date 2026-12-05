@@ -96,14 +96,14 @@ if [ -z "$PUBIP" ]; then
 fi
 echo "IP=$PUBIP"
 if command -v curl >/dev/null 2>&1; then
-  E4=$(curl -4 -fsSL --connect-timeout 2 -m 3 https://api4.ipify.org 2>/dev/null || true)
-  E6=$(curl -6 -fsSL --connect-timeout 2 -m 3 https://api6.ipify.org 2>/dev/null || true)
+  (v=$(curl -4 -fsSL --connect-timeout 2 -m 3 https://api4.ipify.org 2>/dev/null || true); printf 'EGRESS_V4=%s\n' "$v") &
+  (v=$(curl -6 -fsSL --connect-timeout 2 -m 3 https://api6.ipify.org 2>/dev/null || true); printf 'EGRESS_V6=%s\n' "$v") &
+  wait
 elif command -v wget >/dev/null 2>&1; then
-  E4=$(wget -4 -qO- -T 3 https://api4.ipify.org 2>/dev/null || true)
-  E6=$(wget -6 -qO- -T 3 https://api6.ipify.org 2>/dev/null || true)
+  (v=$(wget -4 -qO- -T 3 https://api4.ipify.org 2>/dev/null || true); printf 'EGRESS_V4=%s\n' "$v") &
+  (v=$(wget -6 -qO- -T 3 https://api6.ipify.org 2>/dev/null || true); printf 'EGRESS_V6=%s\n' "$v") &
+  wait
 fi
-echo "EGRESS_V4=${E4:-}"
-echo "EGRESS_V6=${E6:-}"
 if [ -r /etc/resolv.conf ]; then
   DNS=$(awk "/^[[:space:]]*nameserver[[:space:]]+/{printf \"%s%s\", sep, \$2; sep=\",\"}" /etc/resolv.conf 2>/dev/null || true)
   echo "DNS=$DNS"

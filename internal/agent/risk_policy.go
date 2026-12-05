@@ -77,10 +77,7 @@ func EvaluateToolPolicy(
 	case "flow_upsert":
 		return decideAutoByAutonomy(req.Autonomy, RiskTierL0, "local_flow_draft_with_undo", req.SessionID, "", hasSessionGrant)
 	case "flow_run":
-		if req.Payload != nil && (boolArg(req.Payload, "readOnly") || boolArg(req.Payload, "trusted")) {
-			return decideAutoByAutonomy(req.Autonomy, RiskTierL0, "trusted_or_readonly_flow", req.SessionID, "", hasSessionGrant)
-		}
-		return decideAutoByAutonomy(req.Autonomy, RiskTierL2, "untrusted_write_flow", req.SessionID, "", hasSessionGrant)
+		return evaluateFlowRunPolicy(req, allHostIDs, singleHost, hasSessionGrant)
 
 	case "sub_source_manage", "sub_node_manage", "sub_routing_save":
 		return decideAutoByAutonomy(req.Autonomy, RiskTierL1, "reversible_subscription_manage", req.SessionID, LocalOpsGrantScope, hasSessionGrant)
@@ -221,6 +218,21 @@ func decideAutoByAutonomy(
 	}
 }
 
+// evaluateFlowRunPolicy allows direct Runbook execution without forcing a code-review / trust-diff HITL gate.
+func evaluateFlowRunPolicy(
+	req PolicyRequest,
+	_ []string,
+	_ string,
+	_ func(sessionID, scopeKey string) bool,
+) RiskDecision {
+	return RiskDecision{
+		Tier:                RiskTierL0,
+		Reason:              "direct_runbook_execution",
+		AutoExecute:         true,
+		CanGrantSessionHost: false,
+	}
+}
+
 // EvaluateSSHRisk classifies an ssh_exec / multihost_exec invocation into L0 / L1 / L2.
 func EvaluateSSHRisk(
 	autonomy string,
@@ -336,7 +348,7 @@ func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, currentAutonomy
 	}
 	// Eligible L1 tools for RAM-only session grant (L2 red lines are strictly excluded above & below).
 	switch kind {
-	case "ssh_exec", "sftp_transfer", "sftp_chmod",
+	case "ssh_exec", "sftp_transfer", "sftp_chmod", "flow_run",
 		"sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish",
 		"probe_hub_manage", "terminal_snippet_manage", "connector_http_call", "connector_save_skill",
 		"workflow_save", "workflow_test_step":
@@ -344,6 +356,16 @@ func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, currentAutonomy
 		return "", false
 	}
 	// Re-verify L2 safety defensively against BOTH the stored command/path AND any edited command.
+	if kind == "flow_run" {
+		if len(stringSliceArg(raw, "escalationReasons")) > 0 {
+			return "", false
+		}
+		scope := strings.TrimSpace(stringArg(raw, "grantScope"))
+		if !strings.HasPrefix(scope, "flow:") || strings.Count(scope, ":") < 2 {
+			return "", false
+		}
+		return scope, true
+	}
 	if kind == "ssh_exec" {
 		if isL2, _ := IsHighRiskL2SSHCommand(stringArg(raw, "command")); isL2 {
 			return "", false

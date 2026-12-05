@@ -11,7 +11,7 @@ import {
   SparklesIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -42,6 +42,7 @@ export interface CloudThemeStoreDialogProps {
   locale: string;
   onOpenChange: (open: boolean) => void;
   onThemeApplied?: (result: ApplyCFSMThemeResult) => void;
+  onThemeLoaded?: (state: CFSMThemeState) => void;
 }
 
 type ThemeVisualPreset = 'official' | 'lumina' | 'atlas' | 'crt' | 'horizon' | 'community';
@@ -206,8 +207,11 @@ export function CloudThemeStoreDialog({
   locale,
   onOpenChange,
   onThemeApplied,
+  onThemeLoaded,
 }: CloudThemeStoreDialogProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const onThemeLoadedRef = useRef(onThemeLoaded);
+  onThemeLoadedRef.current = onThemeLoaded;
 
   const [themeState, setThemeState] = useState<CFSMThemeState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -227,6 +231,7 @@ export function CloudThemeStoreDialog({
     try {
       const st = await ProbeApi.listCFSMThemes();
       setThemeState(st);
+      onThemeLoadedRef.current?.(st);
       setSelectedUrl(st.activeThemeUrl || '');
       setSiteTitle(st.siteTitle || '');
       if (st.themeOptions && Object.keys(st.themeOptions).length > 0) {

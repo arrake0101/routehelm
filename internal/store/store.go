@@ -934,6 +934,20 @@ CREATE TABLE IF NOT EXISTS flow_run_steps (
 CREATE INDEX IF NOT EXISTS idx_flow_run_steps_run_host_step ON flow_run_steps(run_id, host_id, step_index);
 CREATE INDEX IF NOT EXISTS idx_flow_run_steps_backfill ON flow_run_steps(slug, host_id, step_id, status, id DESC);`,
 	},
+	{
+		version: 16,
+		sql: `
+CREATE TABLE IF NOT EXISTS panel_servers_cache (
+	endpoint TEXT PRIMARY KEY,
+	servers_json TEXT NOT NULL DEFAULT '[]',
+	updated_at TEXT NOT NULL
+);
+ALTER TABLE flow_trust ADD COLUMN trust_mode TEXT NOT NULL DEFAULT 'digest';
+ALTER TABLE flow_trust ADD COLUMN trusted_by TEXT NOT NULL DEFAULT 'user';
+ALTER TABLE flow_trust ADD COLUMN last_app_digest TEXT NOT NULL DEFAULT '';
+ALTER TABLE flow_trust ADD COLUMN last_app_actor TEXT NOT NULL DEFAULT '';
+ALTER TABLE flow_trust ADD COLUMN import_reviewed INTEGER NOT NULL DEFAULT 1;`,
+	},
 }
 
 // RetentionStats summarizes rows pruned by PruneRetention across bounded append-only tables.
@@ -1032,10 +1046,10 @@ WHERE run_id NOT IN (SELECT id FROM workflow_runs)`); err != nil {
 	// (cascading flow_run_steps via ON DELETE CASCADE).
 	if res, err := tx.ExecContext(ctx, `
 DELETE FROM flow_runs
-WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_canary', 'waiting_trust', 'waiting_approval', 'paused', 'awaiting_secret_input', 'pending')
+WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_canary', 'waiting_choice', 'waiting_trust', 'waiting_approval', 'paused', 'awaiting_secret_input', 'pending')
   AND id NOT IN (
 	SELECT id FROM flow_runs
-	WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_canary', 'waiting_trust', 'waiting_approval', 'paused', 'awaiting_secret_input', 'pending')
+	WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_gate', 'waiting_canary', 'waiting_choice', 'waiting_trust', 'waiting_approval', 'paused', 'awaiting_secret_input', 'pending')
 	ORDER BY created_at DESC LIMIT 500
 )`); err != nil {
 		return stats, fmt.Errorf("prune flow_runs: %w", err)
@@ -1390,7 +1404,14 @@ func (s *Store) DeleteHost(ctx context.Context, id string) error {
 	if s.db == nil {
 		return errStoreClosed
 	}
-	res, err := s.db.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, strings.TrimSpace(id))
+	cleanID := strings.TrimSpace(id)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM hosts WHERE id = ?`, cleanID)
 	if err != nil {
 		return err
 	}
@@ -1398,7 +1419,91 @@ func (s *Store) DeleteHost(ctx context.Context, id string) error {
 	if affected == 0 {
 		return fmt.Errorf("%w: %s", ErrHostNotFound, id)
 	}
-	return nil
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM proxy_nodes WHERE host_id = ? AND source_type = 'self_hosted'`, cleanID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM host_telemetry_cache WHERE host_id = ?`, cleanID); err != nil {
+		return err
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+
+	type bindingPatch struct {
+		slug string
+		next string
+	}
+	var bindPatches []bindingPatch
+	if rows, qerr := tx.QueryContext(ctx, `SELECT slug, host_ids_json FROM flow_bindings WHERE instr(host_ids_json, ?) > 0`, cleanID); qerr == nil {
+		for rows.Next() {
+			var slug, raw string
+			if rows.Scan(&slug, &raw) == nil {
+				var ids []string
+				if json.Unmarshal([]byte(raw), &ids) == nil {
+					filtered := make([]string, 0, len(ids))
+					removed := false
+					for _, hid := range ids {
+						if strings.TrimSpace(hid) == cleanID {
+							removed = true
+							continue
+						}
+						filtered = append(filtered, hid)
+					}
+					if removed {
+						b, _ := json.Marshal(filtered)
+						bindPatches = append(bindPatches, bindingPatch{slug: slug, next: string(b)})
+					}
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, bp := range bindPatches {
+		if _, err := tx.ExecContext(ctx, `UPDATE flow_bindings SET host_ids_json = ?, updated_at = ? WHERE slug = ?`, bp.next, now, bp.slug); err != nil {
+			return err
+		}
+	}
+
+	type schedPatch struct {
+		id   string
+		next string
+	}
+	var schedPatches []schedPatch
+	if rows, qerr := tx.QueryContext(ctx, `SELECT id, binding_json FROM flow_schedules WHERE instr(binding_json, ?) > 0`, cleanID); qerr == nil {
+		for rows.Next() {
+			var sid, raw string
+			if rows.Scan(&sid, &raw) == nil {
+				var obj map[string]any
+				if json.Unmarshal([]byte(raw), &obj) == nil && obj != nil {
+					if rawIDs, ok := obj["hostIds"].([]any); ok {
+						filtered := make([]any, 0, len(rawIDs))
+						removed := false
+						for _, el := range rawIDs {
+							if s, ok := el.(string); ok && strings.TrimSpace(s) == cleanID {
+								removed = true
+								continue
+							}
+							filtered = append(filtered, el)
+						}
+						if removed {
+							obj["hostIds"] = filtered
+							if b, merr := json.Marshal(obj); merr == nil {
+								schedPatches = append(schedPatches, schedPatch{id: sid, next: string(b)})
+							}
+						}
+					}
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	for _, sp := range schedPatches {
+		if _, err := tx.ExecContext(ctx, `UPDATE flow_schedules SET binding_json = ?, updated_at = ? WHERE id = ?`, sp.next, now, sp.id); err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit()
 }
 
 func (s *Store) UpdateHostKeyFP(ctx context.Context, id, fp string) error {

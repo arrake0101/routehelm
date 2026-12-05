@@ -19,7 +19,7 @@ export interface CompilePreviewResult {
     "strictGuardPassed": boolean;
 
     /**
-     * "sing-box" | "builtin"
+     * "sing-box" | "mihomo" | "builtin"
      */
     "validatorMode": string;
     "validatorMessage"?: string;
@@ -32,6 +32,21 @@ export interface CompilePreviewResult {
     "redactedPreview": string;
     "errors"?: string[] | null;
     "warnings"?: string[] | null;
+}
+
+export interface GroupConnectivityCheck {
+    "groupId": string;
+    "groupName": string;
+    "groupNameEn"?: string;
+    "role": string;
+    "selectedNode"?: string;
+    "protocol"?: string;
+    "viaRelayGroup"?: boolean;
+    "relayNode"?: string;
+    "reachable": boolean;
+    "latencyMs": number;
+    "endpoint"?: string;
+    "message"?: string;
 }
 
 export interface ImportNodesInput {
@@ -52,6 +67,37 @@ export interface ImportNodesResult {
     "warnings"?: string[] | null;
 }
 
+export interface PolicyGroupSpec {
+    "id": string;
+    "name": string;
+    "nameEn"?: string;
+    "description"?: string;
+    "descriptionEn"?: string;
+
+    /**
+     * "strict" | "quality" | "proxy" | "download" | "custom" | "relay"
+     */
+    "role": string;
+    "defaultNodeId"?: string;
+    "strictNoExternalSub"?: boolean;
+}
+
+export interface ProfileConnectivityResult {
+    "profileId": string;
+    "profileName": string;
+    "targetFormat": string;
+    "ok": boolean;
+    "compileOk": boolean;
+    "validatorMode": string;
+    "nodeCount": number;
+    "reachableGroups": number;
+    "totalGroups": number;
+    "durationMs": number;
+    "summary": string;
+    "groups": GroupConnectivityCheck[] | null;
+    "warnings"?: string[] | null;
+}
+
 export interface ProxyNode {
     "id": string;
     "name": string;
@@ -65,13 +111,17 @@ export interface ProxyNode {
     "stableFingerprint": string;
 
     /**
-     * "vless" | "anytls" | "hysteria2" | "trojan" | "shadowsocks" | "vmess" | "tuic"
+     * "vless" | "anytls" | "hysteria2" | "trojan" | "shadowsocks" | "vmess" | "tuic" | "http" | "socks"
      */
     "protocol": string;
     "server": string;
     "port": number;
     "configJson": string;
     "secretRef": string;
+
+    /**
+     * "" | "__relay_group__" | "<nodeId>"
+     */
     "detourNodeId"?: string;
 
     /**
@@ -157,6 +207,11 @@ export interface RoutingBaseline {
     "blockHttpsSvcb": boolean;
     "mobileMtu": number;
     "dnsSplitBySlot": boolean;
+    "enableFakeIp": boolean;
+    "ecsEvaluate": boolean;
+    "predefinedNoErrorAaaa": boolean;
+    "rejectQuic": boolean;
+    "ruleSetBootstrapDirect": boolean;
 }
 
 export interface RoutingProfile {
@@ -166,12 +221,14 @@ export interface RoutingProfile {
     "isBuiltin": boolean;
     "description"?: string;
     "descriptionEn"?: string;
+    "policyGroups": PolicyGroupSpec[] | null;
     "l0Baseline": RoutingBaseline;
+    "scenarioPresets": ScenarioPreset[] | null;
     "l1CustomRules": RoutingRule[] | null;
     "l2RuleSets": RuleSetPreset[] | null;
 
     /**
-     * "strict" | "quality" | "proxy" | "download" | "direct" | "block"
+     * "strict" | "quality" | "proxy" | "download" | "direct" | "block" | <customGroupId>
      */
     "finalSlot": string;
     "customTemplatePath"?: string;
@@ -184,13 +241,13 @@ export interface RoutingRule {
     "enabled": boolean;
 
     /**
-     * "domain" | "domain_suffix" | "domain_keyword" | "ip_cidr" | "geosite" | "geoip" | "process_name"
+     * "domain" | "domain_suffix" | "domain_keyword" | "ip_cidr" | "geosite" | "geoip" | "process_name" | "process_path"
      */
     "matchType": string;
     "values": string[] | null;
 
     /**
-     * "strict" | "quality" | "proxy" | "download" | "direct" | "block"
+     * "strict" | "quality" | "proxy" | "download" | "direct" | "block" | <customGroupId>
      */
     "slot": string;
     "comment"?: string;
@@ -205,11 +262,14 @@ export interface RuleSetPreset {
     "enabled": boolean;
 
     /**
-     * "strict" | "quality" | "proxy" | "download" | "direct" | "block"
+     * "strict" | "quality" | "proxy" | "download" | "direct" | "block" | <customGroupId>
      */
     "slot": string;
     "ruleSetTags": string[] | null;
+    "excludeRuleSetTags"?: string[] | null;
     "ruleSetUrls"?: string[] | null;
+    "domains"?: string[] | null;
+    "processNames"?: string[] | null;
 }
 
 export interface SaveSourceInput {
@@ -233,12 +293,39 @@ export interface SaveSourceInput {
     "defaultTier": string;
 }
 
+export interface ScenarioPreset {
+    /**
+     * "sc_remote_desktop" | "sc_wechat_meeting" | "sc_cn_mirrors" | "sc_claude" | "sc_ai_split" | "sc_dev_dl" | "sc_cn_base"
+     */
+    "id": string;
+    "name": string;
+    "nameEn"?: string;
+    "description"?: string;
+    "descriptionEn"?: string;
+    "enabled": boolean;
+
+    /**
+     * "direct" | "strict" | "quality" | "download" | "proxy" | "block" | <customGroupId>
+     */
+    "slot": string;
+    "domains"?: string[] | null;
+
+    /**
+     * desktop-only; auto-stripped on singbox_mobile
+     */
+    "processNames"?: string[] | null;
+    "ipCidrs"?: string[] | null;
+    "ruleSetTags"?: string[] | null;
+    "excludeRuleSetTags"?: string[] | null;
+    "sniffExcludeDomains"?: string[] | null;
+}
+
 export interface SimulateRouteInput {
     "routingProfileId": string;
     "target": string;
 
     /**
-     * "A" | "AAAA" | "HTTPS" (default "A")
+     * "A" | "AAAA" | "HTTPS" | "QUIC" (default "A")
      */
     "queryType"?: string;
 }
@@ -253,7 +340,7 @@ export interface SimulateRouteResult {
     "targetKind": string;
 
     /**
-     * "A" | "AAAA" | "HTTPS"
+     * "A" | "AAAA" | "HTTPS" | "QUIC"
      */
     "queryType": string;
 
@@ -266,10 +353,14 @@ export interface SimulateRouteResult {
     "matchedPresetId"?: string;
 
     /**
-     * "strict" | "quality" | "proxy" | "download" | "direct" | "block"
+     * "strict" | "quality" | "proxy" | "download" | "direct" | "block" | <customGroupId>
      */
     "targetSlot": string;
+    "targetGroupName"?: string;
     "dnsRouteNote": string;
+    "hopChain": string[] | null;
+    "mobileStrippedProcess"?: boolean;
+    "mobileFallbackNote"?: string;
     "candidateNodeCount": number;
     "candidateSample": string[] | null;
 }

@@ -64,8 +64,8 @@ func TestThemeSliceExportImportStripsSensitiveAndForbiddenKeys(t *testing.T) {
 
 	// EffectiveTokensFor must respect mode ("dark") even when theme stays "routehelm-daylight"
 	darkTokens := EffectiveTokensFor(AppearanceSettings{Mode: "dark", Theme: "routehelm-daylight", Density: "balanced", Radius: 8})
-	if darkTokens["--rh-bg-canvas"] != "#0a0b0e" {
-		t.Fatalf("expected dark canvas #0a0b0e when mode=dark, got %s", darkTokens["--rh-bg-canvas"])
+	if darkTokens["--rh-bg-canvas"] != "#141413" {
+		t.Fatalf("expected dark canvas #141413 when mode=dark, got %s", darkTokens["--rh-bg-canvas"])
 	}
 }
 

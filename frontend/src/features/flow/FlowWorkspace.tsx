@@ -1,75 +1,64 @@
 import {
   AlertTriangleIcon,
-  BotIcon,
-  CheckIcon,
-  ChevronRightIcon,
-  ClockIcon,
-  CopyIcon,
   DownloadIcon,
-  FolderOpenIcon,
   Loader2,
   PanelLeftCloseIcon,
+  PanelLeftIcon,
   PanelLeftOpenIcon,
-  PlayIcon,
   PlusIcon,
-  QrCodeIcon,
-  RotateCcwIcon,
-  SearchIcon,
-  ServerIcon,
-  SquareIcon,
-  Trash2Icon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Badge, Button, Checkbox, Input, cn } from '@/components/ui';
+import { Alert, Button, cn } from '@/components/ui';
 import {
   FlowApi,
   HostsApi,
   LogsApi,
   SettingsApi,
-  getHostDisplayTags,
-  type CredentialMeta,
   type FlowBinding,
   type FlowFullDTO,
   type FlowListItemDTO,
   type FlowRunStepRecord,
   type FlowStep,
   type FlowStepLogEvent,
-  type FlowStepPatch,
   type FlowTemplateMeta,
   type HostRecord,
-  type TrustDiffReport,
 } from '@/lib/bridge';
-import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import { translate, translateWithFallback } from '@/lib/i18n';
 import {
-  AddStepModal,
-  DeleteFlowConfirmDialog,
-  DiskDirInspectorModal,
-  NewOrImportFlowModal,
-  ScheduleModal,
-  TrustDiffModal,
-} from './FlowModals';
-import { FlowStepInspector, type InspectorTabId } from './FlowStepInspector';
+  isFlowStatusSkipped,
+  isFlowStatusWaitingChoice,
+  isZhLocale,
+  normalizeFlowStatus,
+  toStrictAsciiMono,
+} from '@/lib/runbook-utils';
+import { FlowOverflowMenu, FlowSidebar } from './FlowHeaderMenus';
+import { DeleteFlowConfirmDialog, NewFlowModal, ScheduleModal } from './FlowModals';
+import type { InlineSheetTabId } from './FlowRunbookStepDetail';
+import { FlowStepRow } from './FlowStepRow';
 import {
+  RECOMMENDED_TEMPLATE_ID,
+  appendStepLogChunk,
+  applyChoiceRequiredToRunUi,
+  applyStepRecordToRunUi,
   copyTextSafe,
-  extractStepUri,
-  formatScheduleLabel,
-  formatStepKindBadge,
+  detectLocalPolicyToggle,
+  emptyRunUiState,
+  extractPolicyFromBinding,
+  finalizeRunningStepsInRunUi,
   generateOfflineQrDataUri,
-  isFlowStatusFailed,
-  isFlowStatusPassed,
-  isFlowStatusPaused,
+  hydrateRunDetailIntoState,
   isHostOnlineStatus,
   isStepEnabled,
-  isStepMutating,
-  isZhLocale,
   localizeFlowName,
-  localizeStepDisplay,
-  normalizeFlowStatus,
-  resolveBindingHosts,
+  localizeTemplateMeta,
+  mergeFlowRunResultIntoState,
+  sortTemplatesWithRecommendedFirst,
   type FlowAskAgentPayload,
   type FlowWorkspaceSeed,
+  type LiveRunUiState,
+  type ReconcilePolicy,
 } from './flowUtils';
 
 export interface ActiveFlowMeta {
@@ -80,15 +69,20 @@ export interface ActiveFlowMeta {
 
 export interface FlowWorkspaceProps {
   locale: string;
-  credentials?: CredentialMeta[];
   seed?: FlowWorkspaceSeed | null;
   agentDrawerOpen?: boolean;
-  onToggleAgentDrawer?: () => void;
-  onCloseAgentDrawer?: () => void;
   onActiveFlowChange?: (meta: ActiveFlowMeta | null) => void;
   onClearSeed?: () => void;
   onAskAgent: (payload: FlowAskAgentPayload) => void;
   onSchedulesChanged?: () => void;
+  onJumpToHost?: (hostId: string) => boolean | void;
+  onOpenSubscriptions?: () => void;
+}
+
+const FLOW_SIDEBAR_AUTO_COLLAPSE_MAX_W = 1366;
+
+function isNarrowDesktopViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth <= FLOW_SIDEBAR_AUTO_COLLAPSE_MAX_W;
 }
 
 const FLOW_SUBSCRIBED_EVENTS = [
@@ -100,170 +94,382 @@ const FLOW_SUBSCRIBED_EVENTS = [
   'vps:updated',
 ] as const;
 
-interface LiveRunUiState {
-  runId: string;
-  status: string;
-  summary: string;
-  reusedPrior?: boolean;
-  canaryPaused?: boolean;
-  canaryHostId?: string;
-  canaryHostName?: string;
-  hostIds: string[];
-  hostStatus: Record<string, string>;
-  stepsByHost: Record<string, Record<string, FlowRunStepRecord>>;
-  logsByStep: Record<string, string>;
-  artifacts: Array<Record<string, unknown>>;
-}
-
-function emptyRunUiState(): LiveRunUiState {
-  return {
-    runId: '',
-    status: 'idle',
-    summary: '',
-    hostIds: [],
-    hostStatus: {},
-    stepsByHost: {},
-    logsByStep: {},
-    artifacts: [],
-  };
-}
-
 function FlowWorkspaceImpl({
   locale,
-  credentials = [],
   seed = null,
   agentDrawerOpen = false,
-  onToggleAgentDrawer,
   onActiveFlowChange,
   onClearSeed,
   onAskAgent,
   onSchedulesChanged,
+  onJumpToHost,
+  onOpenSubscriptions,
 }: FlowWorkspaceProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isZh = isZhLocale(locale);
 
-  // Core state
   const [flows, setFlows] = useState<FlowListItemDTO[]>([]);
   const [templates, setTemplates] = useState<FlowTemplateMeta[]>([]);
   const [hosts, setHosts] = useState<HostRecord[]>([]);
-  const [activeSlug, setActiveSlug] = useState<string>('');
+  const [activeSlug, setActiveSlug] = useState('');
   const [activeFlow, setActiveFlow] = useState<FlowFullDTO | null>(null);
+  const [selectedHostId, setSelectedHostId] = useState('');
+  const [reconcilePolicy, setReconcilePolicy] = useState<ReconcilePolicy>('auto');
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
-  const [noticeMsg, setNoticeMsg] = useState('');
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(
+    () => Boolean(agentDrawerOpen) && isNarrowDesktopViewport(),
+  );
+  const [pendingScrollStepId, setPendingScrollStepId] = useState('');
 
-  // Layout state
-  const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [titleDraft, setTitleDraft] = useState('');
-  const [inspectorStepId, setInspectorStepId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>('params');
-
-  // Inline Host Picker Popover state
-  const [hostPopoverOpen, setHostPopoverOpen] = useState(false);
-  const [hostPickerTab, setHostPickerTab] = useState<'static' | 'dynamic'>('static');
-  const [hostSearch, setHostSearch] = useState('');
-  const [hostTagFilter, setHostTagFilter] = useState('');
-
-  // Focused Modals
-  const [newModalOpen, setNewModalOpen] = useState(false);
-  const [trustModalOpen, setTrustModalOpen] = useState(false);
-  const [trustModalReport, setTrustModalReport] = useState<TrustDiffReport | null>(null);
-  const [pendingRunOpts, setPendingRunOpts] = useState<{
-    onlyStepId?: string;
-    startFromStepId?: string;
+  const [runUi, setRunUi] = useState<LiveRunUiState>(emptyRunUiState);
+  const [running, setRunning] = useState(false);
+  const [runningStepId, setRunningStepId] = useState('');
+  const [totalElapsedMs, setTotalElapsedMs] = useState(0);
+  const [stepElapsedMs, setStepElapsedMs] = useState(0);
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
+  const [stepSheetTabs, setStepSheetTabs] = useState<Record<string, InlineSheetTabId>>({});
+  const [resolvingChoice, setResolvingChoice] = useState<{
+    stepId: string;
+    choice: 'reuse' | 'reinstall';
   } | null>(null);
-  const [trustBusy, setTrustBusy] = useState(false);
-  const [trustError, setTrustError] = useState('');
-  const [dirModalOpen, setDirModalOpen] = useState(false);
-  const [addStepModalOpen, setAddStepModalOpen] = useState(false);
+  const [choiceError, setChoiceError] = useState('');
+
+  const [aiPromptOpen, setAiPromptOpen] = useState(false);
+  const [aiPromptDraft, setAiPromptDraft] = useState('');
+  const [aiUpdatedHint, setAiUpdatedHint] = useState(false);
+  const aiPromptInputRef = useRef<HTMLInputElement | null>(null);
+  const aiPromptToggleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const mobileSidebarBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const [newModalOpen, setNewModalOpen] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deletingFlow, setDeletingFlow] = useState(false);
+  const [creatingOnboarding, setCreatingOnboarding] = useState(false);
 
-  // Live run state & inline QR popover
-  const [runUi, setRunUi] = useState<LiveRunUiState>(emptyRunUiState);
-  const [selectedMatrixHostId, setSelectedMatrixHostId] = useState<string>('');
-  const [running, setRunning] = useState(false);
   const [singBoxMissingPrompt, setSingBoxMissingPrompt] = useState(false);
   const [downloadingSingBox, setDownloadingSingBox] = useState(false);
   const [copiedStepId, setCopiedStepId] = useState('');
   const [inlineQrStepId, setInlineQrStepId] = useState('');
   const [inlineQrDataUri, setInlineQrDataUri] = useState('');
 
-  // Refs for race-safe callbacks
+  const runTokenRef = useRef(0);
+  const loadSeqRef = useRef(0);
+  const qrSeqRef = useRef(0);
+  const runningRef = useRef(false);
+  const resolvingRef = useRef(false);
+  const lastRunWasSingleStepRef = useRef(false);
   const activeSlugRef = useRef(activeSlug);
-  activeSlugRef.current = activeSlug;
+  const prevLoadedSlugRef = useRef('');
+  const activeRunIdRef = useRef('');
+  const ignoredRunIdsRef = useRef<Set<string>>(new Set());
+  const effectiveHostIdRef = useRef('');
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
+  const runUiRef = useRef(runUi);
+  runUiRef.current = runUi;
+  const localeRef = useRef(locale);
+  localeRef.current = locale;
+  const initialLoadDoneRef = useRef(false);
+  const pendingSeedRef = useRef<FlowWorkspaceSeed | null>(seed);
+  const seedChainRef = useRef<Promise<void>>(Promise.resolve());
   const lastSeedNonceRef = useRef<number | null>(null);
+  const sidebarCollapsedRef = useRef(sidebarCollapsed);
+  sidebarCollapsedRef.current = sidebarCollapsed;
+  const autoCollapsedByDrawerRef = useRef(
+    Boolean(agentDrawerOpen) && isNarrowDesktopViewport(),
+  );
+  const userExpandedWhileDrawerOpenRef = useRef(false);
   const onActiveFlowChangeRef = useRef(onActiveFlowChange);
   onActiveFlowChangeRef.current = onActiveFlowChange;
   const onClearSeedRef = useRef(onClearSeed);
   onClearSeedRef.current = onClearSeed;
   const onSchedulesChangedRef = useRef(onSchedulesChanged);
   onSchedulesChangedRef.current = onSchedulesChanged;
+  const aiHintTimerRef = useRef<number | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
-  const showNotice = useCallback((msg: string) => {
-    setNoticeMsg(msg);
-    window.setTimeout(() => {
-      setNoticeMsg((cur) => (cur === msg ? '' : cur));
-    }, 3000);
+  const flashAiUpdatedHint = useCallback(() => {
+    setAiUpdatedHint(true);
+    if (aiHintTimerRef.current !== null) window.clearTimeout(aiHintTimerRef.current);
+    aiHintTimerRef.current = window.setTimeout(() => {
+      aiHintTimerRef.current = null;
+      setAiUpdatedHint(false);
+    }, 2400);
   }, []);
 
-  const loadFlowDetail = useCallback(async (slug: string) => {
-    if (!slug) {
-      setActiveFlow(null);
-      return null;
-    }
-    try {
-      const full = await FlowApi.getFlow(slug);
-      setActiveFlow(full);
-      setActiveSlug(full.detail.summary.slug);
-      setTitleDraft(localizeFlowName(full.detail.summary.slug, full.detail.spec.name, locale));
-      return full;
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-      return null;
-    }
-  }, [locale]);
+  useEffect(
+    () => () => {
+      if (aiHintTimerRef.current !== null) window.clearTimeout(aiHintTimerRef.current);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    },
+    [],
+  );
 
-  const hydrateRunFromDetail = useCallback(async (runId: string) => {
-    if (!runId) return;
-    try {
-      const det = await FlowApi.getRunDetail(runId);
-      const stepsByHost: Record<string, Record<string, FlowRunStepRecord>> = {};
-      const hostStatus: Record<string, string> = {};
-      for (const hid of det.run.hostIds ?? []) {
-        hostStatus[hid] = normalizeFlowStatus(det.run.status);
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => {
+      setTotalElapsedMs((ms) => ms + 100);
+      setStepElapsedMs((ms) => ms + 100);
+    }, 100);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  useEffect(() => {
+    if (aiPromptOpen) window.setTimeout(() => aiPromptInputRef.current?.focus(), 0);
+  }, [aiPromptOpen]);
+
+  const clearTransientArtifactsUi = useCallback(() => {
+    qrSeqRef.current += 1;
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
+    setCopiedStepId('');
+    setInlineQrStepId('');
+    setInlineQrDataUri('');
+  }, []);
+
+  const resetRunState = useCallback(() => {
+    runTokenRef.current += 1;
+    if (activeRunIdRef.current) {
+      ignoredRunIdsRef.current.add(activeRunIdRef.current);
+      if (ignoredRunIdsRef.current.size > 32) {
+        const first = ignoredRunIdsRef.current.values().next().value;
+        if (first) ignoredRunIdsRef.current.delete(first);
       }
-      for (const st of det.steps ?? []) {
-        const hid = st.hostId || '__aggregate__';
-        if (!stepsByHost[hid]) stepsByHost[hid] = {};
-        stepsByHost[hid][st.stepId] = st;
-        if (isFlowStatusFailed(st.status)) {
-          hostStatus[hid] = 'failed';
-        } else if (hostStatus[hid] !== 'failed' && isFlowStatusPassed(st.status)) {
-          hostStatus[hid] = 'passed';
+      activeRunIdRef.current = '';
+    }
+    runningRef.current = false;
+    resolvingRef.current = false;
+    lastRunWasSingleStepRef.current = false;
+    setRunning(false);
+    setResolvingChoice(null);
+    setRunUi(emptyRunUiState());
+    setExpandedSteps({});
+    setStepSheetTabs({});
+    setTotalElapsedMs(0);
+    setStepElapsedMs(0);
+    setRunningStepId('');
+    setChoiceError('');
+    clearTransientArtifactsUi();
+  }, [clearTransientArtifactsUi]);
+
+  const loadFlowDetail = useCallback(
+    async (
+      slug: string,
+      opts?: { hostList?: HostRecord[]; preferredHostId?: string },
+    ) => {
+      const seq = ++loadSeqRef.current;
+      if (!slug) {
+        activeSlugRef.current = '';
+        prevLoadedSlugRef.current = '';
+        setActiveSlug('');
+        setActiveFlow(null);
+        return null;
+      }
+      try {
+        const full = await FlowApi.getFlow(slug);
+        if (seq !== loadSeqRef.current) return null;
+        if (activeSlugRef.current && activeSlugRef.current !== slug) return null;
+        const loadedSlug = full.detail.summary.slug;
+        const isSameSlug = Boolean(
+          prevLoadedSlugRef.current && prevLoadedSlugRef.current === loadedSlug,
+        );
+        activeSlugRef.current = loadedSlug;
+        prevLoadedSlugRef.current = loadedSlug;
+        setActiveFlow(full);
+        setActiveSlug(loadedSlug);
+        setReconcilePolicy(extractPolicyFromBinding(full.binding));
+        const availHosts = opts?.hostList ?? hostsRef.current;
+        const hasHost = (id: string) => Boolean(id && availHosts.some((h) => h.id === id));
+        const preferredHost = opts?.preferredHostId ?? '';
+        const boundHost = full.binding?.hostIds?.[0] ?? '';
+
+        if (preferredHost && (availHosts.length === 0 || hasHost(preferredHost))) {
+          effectiveHostIdRef.current = preferredHost;
+          setSelectedHostId(preferredHost);
+        } else if (isSameSlug) {
+          setSelectedHostId((cur) => {
+            const next =
+              cur && hasHost(cur)
+                ? cur
+                : boundHost && hasHost(boundHost)
+                  ? boundHost
+                  : (availHosts[0]?.id ?? '');
+            effectiveHostIdRef.current = next;
+            return next;
+          });
+        } else if (boundHost && hasHost(boundHost)) {
+          effectiveHostIdRef.current = boundHost;
+          setSelectedHostId(boundHost);
+        } else {
+          setSelectedHostId((cur) => {
+            const next = cur && hasHost(cur) ? cur : (availHosts[0]?.id ?? '');
+            effectiveHostIdRef.current = next;
+            return next;
+          });
         }
+        return full;
+      } catch (err) {
+        if (seq === loadSeqRef.current) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
+        return null;
       }
-      setRunUi({
-        runId: det.run.id,
-        status: normalizeFlowStatus(det.run.status),
-        summary: det.run.summary || det.run.errorMessage || '',
-        canaryPaused: isFlowStatusPaused(det.run.status),
-        hostIds: det.run.hostIds ?? [],
-        hostStatus,
-        stepsByHost,
-        logsByStep: {},
-        artifacts: [],
-      });
-      if (det.run.hostIds?.[0]) {
-        setSelectedMatrixHostId(det.run.hostIds[0]);
+    },
+    [],
+  );
+
+  const hydrateRunFromDetail = useCallback(
+    async (
+      runId: string,
+      opts?: { preferredHostId?: string; hostList?: HostRecord[] },
+    ) => {
+      if (!runId) return;
+      const token = runTokenRef.current;
+      try {
+        const det = await FlowApi.getRunDetail(runId);
+        if (token !== runTokenRef.current) return;
+        const {
+          state,
+          totalDurMs,
+          runningStepId: hydratedRunningStepId,
+        } = hydrateRunDetailIntoState(det, localeRef.current);
+        if (state.runId) ignoredRunIdsRef.current.delete(state.runId);
+        activeRunIdRef.current = state.runId;
+        const isRunActive = state.status === 'running';
+        runningRef.current = isRunActive;
+        setRunning(isRunActive);
+        setRunningStepId(isRunActive ? hydratedRunningStepId : '');
+        setExpandedSteps({});
+        setStepSheetTabs({});
+        clearTransientArtifactsUi();
+        setRunUi(state);
+        setTotalElapsedMs(totalDurMs > 0 ? totalDurMs : 0);
+        setStepElapsedMs(0);
+
+        const availHosts = opts?.hostList ?? hostsRef.current;
+        const preferredHost = opts?.preferredHostId ?? '';
+        const runHost = det.run.hostIds?.[0] ?? '';
+        if (
+          !preferredHost &&
+          runHost &&
+          (availHosts.length === 0 || availHosts.some((h) => h.id === runHost))
+        ) {
+          effectiveHostIdRef.current = runHost;
+          setSelectedHostId(runHost);
+        }
+      } catch {
       }
-    } catch {
-      // ignore missing run
-    }
-  }, []);
+    },
+    [clearTransientArtifactsUi],
+  );
+
+  const applySeed = useCallback(
+    async (
+      nextSeed: FlowWorkspaceSeed,
+      opts?: {
+        flowList?: FlowListItemDTO[];
+        hostList?: HostRecord[];
+        isInitialMount?: boolean;
+      },
+    ) => {
+      try {
+        let targetSlug = nextSeed.slug || '';
+        if (nextSeed.templateId && !targetSlug) {
+          const curList = opts?.flowList ?? (await FlowApi.listFlows().catch(() => []));
+          const existing = curList.find((f) => f.slug === nextSeed.templateId);
+          if (existing) {
+            targetSlug = existing.slug;
+          } else {
+            const created = await FlowApi.createFlow({
+              templateId: nextSeed.templateId,
+              slug: nextSeed.templateId,
+            });
+            targetSlug = created.detail.summary.slug;
+            const refreshed = await FlowApi.listFlows().catch(() => null);
+            if (refreshed) setFlows(refreshed);
+          }
+        }
+        if (!targetSlug && opts?.isInitialMount && opts.flowList) {
+          const onboarding = opts.flowList.find((f) => f.slug === RECOMMENDED_TEMPLATE_ID);
+          targetSlug = onboarding?.slug ?? opts.flowList[0]?.slug ?? '';
+        }
+
+        const preferredHostId = nextSeed.hostIds?.[0] ?? '';
+        const switchingSlug = Boolean(
+          targetSlug && activeSlugRef.current && activeSlugRef.current !== targetSlug,
+        );
+        const switchingHostWithoutRun = Boolean(
+          !opts?.isInitialMount &&
+            preferredHostId &&
+            effectiveHostIdRef.current &&
+            preferredHostId !== effectiveHostIdRef.current &&
+            !nextSeed.runId,
+        );
+        const loadingDifferentRun = Boolean(
+          nextSeed.runId && activeRunIdRef.current && nextSeed.runId !== activeRunIdRef.current,
+        );
+
+        if (switchingSlug || switchingHostWithoutRun || loadingDifferentRun) {
+          resetRunState();
+          setAiPromptOpen(false);
+          setAiPromptDraft('');
+          setSingBoxMissingPrompt(false);
+          setErrorMsg('');
+        }
+
+        if (preferredHostId) {
+          effectiveHostIdRef.current = preferredHostId;
+          setSelectedHostId(preferredHostId);
+          if (targetSlug) {
+            await FlowApi.updateBinding({
+              slug: targetSlug,
+              mode: 'static',
+              hostIds: nextSeed.hostIds ?? [preferredHostId],
+              canaryFirst: (nextSeed.hostIds?.length ?? 0) > 1,
+            }).catch(() => {});
+          }
+        }
+
+        if (targetSlug) {
+          activeSlugRef.current = targetSlug;
+          setActiveSlug(targetSlug);
+          await loadFlowDetail(targetSlug, {
+            hostList: opts?.hostList,
+            preferredHostId: preferredHostId || undefined,
+          });
+        } else if (opts?.isInitialMount) {
+          activeSlugRef.current = '';
+          prevLoadedSlugRef.current = '';
+          setActiveSlug('');
+          setActiveFlow(null);
+          const fallbackHost = preferredHostId || opts.hostList?.[0]?.id || '';
+          effectiveHostIdRef.current = fallbackHost;
+          setSelectedHostId(fallbackHost);
+        }
+
+        if (nextSeed.runId) {
+          await hydrateRunFromDetail(nextSeed.runId, {
+            preferredHostId: preferredHostId || undefined,
+            hostList: opts?.hostList,
+          });
+        }
+
+        if (nextSeed.stepId) {
+          const targetStepId = nextSeed.stepId;
+          setExpandedSteps((prev) => ({ ...prev, [targetStepId]: true }));
+          setPendingScrollStepId(targetStepId);
+        }
+      } finally {
+        onClearSeedRef.current?.();
+      }
+    },
+    [loadFlowDetail, hydrateRunFromDetail, resetRunState],
+  );
 
   const reloadAll = useCallback(async () => {
     setLoading(true);
@@ -273,31 +479,90 @@ function FlowWorkspaceImpl({
         FlowApi.listTemplates().catch(() => []),
         HostsApi.list().catch(() => []),
       ]);
+      hostsRef.current = hostList;
       setFlows(flowList);
       setTemplates(tplList);
       setHosts(hostList);
 
-      const cur = activeSlugRef.current;
-      const chosenSlug =
-        cur && flowList.some((f) => f.slug === cur) ? cur : (flowList[0]?.slug ?? '');
-      if (chosenSlug) {
-        await loadFlowDetail(chosenSlug);
-      } else {
-        setActiveSlug('');
-        setActiveFlow(null);
+      let loadedViaSeed = false;
+      while (
+        pendingSeedRef.current &&
+        lastSeedNonceRef.current !== pendingSeedRef.current.nonce
+      ) {
+        const nextSeed = pendingSeedRef.current;
+        pendingSeedRef.current = null;
+        lastSeedNonceRef.current = nextSeed.nonce;
+        await applySeed(nextSeed, {
+          flowList,
+          hostList,
+          isInitialMount: !loadedViaSeed,
+        });
+        loadedViaSeed = true;
       }
+
+      if (!loadedViaSeed) {
+        const cur = activeSlugRef.current;
+        const onboarding = flowList.find((f) => f.slug === RECOMMENDED_TEMPLATE_ID);
+        const chosen =
+          cur && flowList.some((f) => f.slug === cur)
+            ? cur
+            : (onboarding?.slug ?? flowList[0]?.slug ?? '');
+        if (chosen) {
+          activeSlugRef.current = chosen;
+          setActiveSlug(chosen);
+          await loadFlowDetail(chosen, { hostList });
+        } else {
+          activeSlugRef.current = '';
+          prevLoadedSlugRef.current = '';
+          setActiveSlug('');
+          setActiveFlow(null);
+          effectiveHostIdRef.current = hostList[0]?.id ?? '';
+          setSelectedHostId(hostList[0]?.id ?? '');
+        }
+      }
+
+      while (
+        pendingSeedRef.current &&
+        lastSeedNonceRef.current !== pendingSeedRef.current.nonce
+      ) {
+        const nextSeed = pendingSeedRef.current;
+        pendingSeedRef.current = null;
+        lastSeedNonceRef.current = nextSeed.nonce;
+        await applySeed(nextSeed, { hostList });
+      }
+      initialLoadDoneRef.current = true;
     } catch (err) {
+      initialLoadDoneRef.current = true;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [loadFlowDetail]);
+  }, [loadFlowDetail, applySeed]);
 
-  // Initial load + topic-filtered SSE subscription
   useEffect(() => {
     void reloadAll();
     let active = true;
     let hostsTimer: number | null = null;
+    const clearExpandKey = (sid: string) =>
+      setExpandedSteps((prev) => {
+        if (!(sid in prev)) return prev;
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
+    const isStaleRunId = (runId?: string) => {
+      if (!runId) return false;
+      if (ignoredRunIdsRef.current.has(runId)) return true;
+      if (runningRef.current && activeRunIdRef.current && activeRunIdRef.current !== runId) {
+        return true;
+      }
+      return false;
+    };
+    const isOtherHost = (hostId?: string) => {
+      if (!hostId || hostId === '__aggregate__') return false;
+      return Boolean(effectiveHostIdRef.current && hostId !== effectiveHostIdRef.current);
+    };
+
     const unsub = LogsApi.subscribe(
       (ev, data) => {
         if (!active) return;
@@ -312,17 +577,27 @@ function FlowWorkspaceImpl({
               setFlows(list);
               if (payload.slug && payload.slug === activeSlugRef.current) {
                 if (payload.action === 'deleted') {
+                  resetRunState();
                   const nextSlug = list[0]?.slug ?? '';
-                  if (nextSlug) {
-                    void loadFlowDetail(nextSlug);
-                  } else {
-                    setActiveSlug('');
-                    setActiveFlow(null);
-                  }
+                  activeSlugRef.current = nextSlug;
+                  if (!nextSlug) prevLoadedSlugRef.current = '';
+                  setActiveSlug(nextSlug);
+                  if (nextSlug) void loadFlowDetail(nextSlug);
+                  else setActiveFlow(null);
                 } else {
                   void loadFlowDetail(payload.slug);
+                  if (
+                    payload.action === 'updated' ||
+                    payload.action === 'file_written' ||
+                    payload.action === 'upsert' ||
+                    payload.action === 'undo'
+                  ) {
+                    flashAiUpdatedHint();
+                  }
                 }
               } else if (!activeSlugRef.current && list[0]?.slug) {
+                activeSlugRef.current = list[0].slug;
+                setActiveSlug(list[0].slug);
                 void loadFlowDetail(list[0].slug);
               }
             })
@@ -333,33 +608,47 @@ function FlowWorkspaceImpl({
         } else if (ev === 'flow:run' && data && typeof data === 'object') {
           const raw = data as {
             event?: string;
+            eventType?: string;
             runId?: string;
             slug?: string;
+            hostId?: string;
+            stepId?: string;
             status?: string;
             summary?: string;
-            canaryHostId?: string;
-            canaryHostName?: string;
+            output?: Record<string, unknown> | null;
           };
           if (raw.slug && activeSlugRef.current && raw.slug !== activeSlugRef.current) return;
-          if (raw.event === 'flow:run_started' && raw.runId) {
+          const evtKind = raw.event || raw.eventType || '';
+          if (evtKind === 'flow:run_started' && raw.runId) {
+            if (ignoredRunIdsRef.current.has(raw.runId) || isOtherHost(raw.hostId)) return;
+            activeRunIdRef.current = raw.runId;
+            runningRef.current = true;
             setRunning(true);
-            setRunUi((prev) => ({
-              ...emptyRunUiState(),
-              runId: raw.runId || prev.runId,
-              status: 'running',
-              hostIds: prev.hostIds,
-            }));
-          } else if (raw.event === 'flow:canary_paused') {
+            setChoiceError('');
+            setRunUi((prev) => ({ ...prev, runId: raw.runId || prev.runId, status: 'running' }));
+          } else if (evtKind === 'flow:canary_paused') {
+            if (isStaleRunId(raw.runId) || isOtherHost(raw.hostId)) return;
+            runningRef.current = false;
+            setRunning(false);
             setRunUi((prev) => ({
               ...prev,
               runId: raw.runId || prev.runId,
               status: 'paused',
               canaryPaused: true,
-              canaryHostId: raw.canaryHostId,
-              canaryHostName: raw.canaryHostName,
             }));
-          } else if (raw.event === 'flow:run_finished') {
+          } else if (evtKind === 'flow:choice_required') {
+            if (isStaleRunId(raw.runId) || isOtherHost(raw.hostId)) return;
+            if (raw.runId) activeRunIdRef.current = raw.runId;
+            runningRef.current = false;
             setRunning(false);
+            setRunningStepId('');
+            clearExpandKey(raw.stepId || '03-reconcile-singbox');
+            setRunUi((prev) => applyChoiceRequiredToRunUi(prev, raw, activeSlugRef.current));
+          } else if (evtKind === 'flow:run_finished') {
+            if (isStaleRunId(raw.runId) || isOtherHost(raw.hostId)) return;
+            runningRef.current = false;
+            setRunning(false);
+            setRunningStepId('');
             setRunUi((prev) => ({
               ...prev,
               runId: raw.runId || prev.runId,
@@ -367,66 +656,85 @@ function FlowWorkspaceImpl({
               summary: raw.summary || prev.summary,
               canaryPaused: false,
             }));
-            if (activeSlugRef.current) {
-              void loadFlowDetail(activeSlugRef.current);
-            }
+            if (activeSlugRef.current) void loadFlowDetail(activeSlugRef.current);
           }
         } else if (ev === 'flow:step' && data && typeof data === 'object') {
           const rec = data as FlowRunStepRecord;
           if (rec.slug && activeSlugRef.current && rec.slug !== activeSlugRef.current) return;
-          const hid = rec.hostId || '__aggregate__';
-          setRunUi((prev) => {
-            const nextStepsByHost = {
-              ...prev.stepsByHost,
-              [hid]: {
-                ...(prev.stepsByHost[hid] ?? {}),
-                [rec.stepId]: rec,
-              },
-            };
-            const nextHostStatus = { ...prev.hostStatus };
-            if (isFlowStatusFailed(rec.status)) nextHostStatus[hid] = 'failed';
-            else if (rec.status === 'running') nextHostStatus[hid] = 'running';
-            else if (nextHostStatus[hid] !== 'failed' && isFlowStatusPassed(rec.status)) {
-              nextHostStatus[hid] = 'passed';
-            }
-            return {
-              ...prev,
-              runId: rec.runId || prev.runId,
-              stepsByHost: nextStepsByHost,
-              hostStatus: nextHostStatus,
-            };
-          });
+          if (isStaleRunId(rec.runId) || isOtherHost(rec.hostId)) return;
+          if (rec.runId) activeRunIdRef.current = rec.runId;
+          const norm = normalizeFlowStatus(rec.status);
+          if (norm === 'running') {
+            setRunningStepId((prevId) => {
+              if (prevId !== rec.stepId) setStepElapsedMs(0);
+              return rec.stepId;
+            });
+          } else if (norm === 'waiting_choice') {
+            runningRef.current = false;
+            setRunning(false);
+            setRunningStepId('');
+            clearExpandKey(rec.stepId);
+          } else if (norm === 'failed') {
+            clearExpandKey(rec.stepId);
+          }
+          setRunUi((prev) => applyStepRecordToRunUi(prev, rec));
         } else if (ev === 'flow:step_log' && data && typeof data === 'object') {
           const logEv = data as FlowStepLogEvent;
           if (logEv.slug && activeSlugRef.current && logEv.slug !== activeSlugRef.current) return;
-          const text = logEv.chunk || logEv.line || '';
-          if (!text || !logEv.stepId) return;
-          setRunUi((prev) => {
-            const cur = prev.logsByStep[logEv.stepId] || '';
-            const merged = (cur ? `${cur}\n${text}` : text).slice(-12_000);
-            return {
-              ...prev,
-              logsByStep: { ...prev.logsByStep, [logEv.stepId]: merged },
-            };
-          });
-        } else if (ev === 'flow:artifact' && data && typeof data === 'object') {
-          const art = data as Record<string, unknown>;
+          if (isStaleRunId(logEv.runId) || isOtherHost(logEv.hostId)) return;
+          if (!logEv.stepId || (!logEv.chunk && !logEv.line)) return;
           setRunUi((prev) => ({
             ...prev,
-            artifacts: [...prev.artifacts, art],
+            logsByStep: {
+              ...prev.logsByStep,
+              [logEv.stepId]: appendStepLogChunk(
+                prev.logsByStep[logEv.stepId] || '',
+                logEv.chunk,
+                logEv.line,
+              ),
+            },
           }));
-        } else if (ev === 'vps:updated') {
-          if (hostsTimer === null) {
-            hostsTimer = window.setTimeout(() => {
-              hostsTimer = null;
-              if (!active) return;
-              void HostsApi.list()
-                .then((list) => {
-                  if (active) setHosts(list);
-                })
-                .catch(() => {});
-            }, 150);
-          }
+        } else if (ev === 'flow:artifact' && data && typeof data === 'object') {
+          const art = data as Record<string, unknown>;
+          const artSlug = typeof art.slug === 'string' ? art.slug : '';
+          const artRunId = typeof art.runId === 'string' ? art.runId : '';
+          const artHostId = typeof art.hostId === 'string' ? art.hostId : '';
+          if (artSlug && activeSlugRef.current && artSlug !== activeSlugRef.current) return;
+          if (isStaleRunId(artRunId) || isOtherHost(artHostId)) return;
+          setRunUi((prev) => ({ ...prev, artifacts: [...prev.artifacts, art] }));
+        } else if (ev === 'vps:updated' && hostsTimer === null) {
+          hostsTimer = window.setTimeout(() => {
+            hostsTimer = null;
+            if (!active) return;
+            void HostsApi.list()
+              .then((list) => {
+                if (!active) return;
+                hostsRef.current = list;
+                const prevEffectiveHostId = effectiveHostIdRef.current;
+                const activeHostRemoved = Boolean(
+                  prevEffectiveHostId && !list.some((h) => h.id === prevEffectiveHostId),
+                );
+                const curRun = runUiRef.current;
+                const runMatchesRemovedHost =
+                  activeHostRemoved &&
+                  (curRun.hostIds.includes(prevEffectiveHostId) ||
+                    prevEffectiveHostId in curRun.stepsByHost ||
+                    prevEffectiveHostId in curRun.hostStatus);
+                if (runMatchesRemovedHost) {
+                  if (runningRef.current && activeRunIdRef.current) {
+                    void FlowApi.cancelRun(activeRunIdRef.current).catch(() => {});
+                  }
+                  resetRunState();
+                }
+                setHosts(list);
+                setSelectedHostId((cur) => {
+                  const next = cur && list.some((h) => h.id === cur) ? cur : (list[0]?.id ?? '');
+                  effectiveHostIdRef.current = next;
+                  return next;
+                });
+              })
+              .catch(() => {});
+          }, 150);
         }
       },
       { events: FLOW_SUBSCRIBED_EVENTS },
@@ -436,274 +744,553 @@ function FlowWorkspaceImpl({
       if (hostsTimer !== null) window.clearTimeout(hostsTimer);
       unsub();
     };
-  }, [reloadAll, loadFlowDetail]);
+  }, [reloadAll, loadFlowDetail, flashAiUpdatedHint, resetRunState]);
 
-  // Apply incoming navigation seed (e.g. from Host Overview 5-Step / Read-Only / Titlebar Dir / Agent Jump)
   useEffect(() => {
-    if (!seed) return;
-    if (lastSeedNonceRef.current === seed.nonce) return;
+    if (!seed || lastSeedNonceRef.current === seed.nonce) return;
+    if (!initialLoadDoneRef.current) {
+      pendingSeedRef.current = seed;
+      return;
+    }
     lastSeedNonceRef.current = seed.nonce;
+    const queuedSeed = seed;
+    seedChainRef.current = seedChainRef.current.then(() => applySeed(queuedSeed));
+  }, [seed, applySeed]);
 
-    void (async () => {
-      try {
-        let targetSlug = seed.slug || '';
+  useEffect(() => {
+    if (!pendingScrollStepId || !activeFlow) return;
+    const escaped = pendingScrollStepId.replace(/["\\]/g, '\\$&');
+    const el = document.querySelector(`[data-testid="flow-step-row-${escaped}"]`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    setPendingScrollStepId('');
+  }, [pendingScrollStepId, activeFlow]);
 
-        if (seed.templateId && !targetSlug) {
-          const curList = await FlowApi.listFlows().catch(() => []);
-          const existing = curList.find((f) => f.slug === seed.templateId);
-          if (existing) {
-            targetSlug = existing.slug;
-          } else {
-            const created = await FlowApi.createFlow({
-              templateId: seed.templateId,
-              slug: seed.templateId,
-            });
-            targetSlug = created.detail.summary.slug;
-            const refreshed = await FlowApi.listFlows().catch(() => []);
-            setFlows(refreshed);
-          }
-        }
-
-        if (seed.hostIds && seed.hostIds.length > 0 && targetSlug) {
-          await FlowApi.updateBinding({
-            slug: targetSlug,
-            mode: 'static',
-            hostIds: seed.hostIds,
-            canaryFirst: seed.hostIds.length > 1,
-          }).catch(() => {});
-        } else if (seed.hostIds && seed.hostIds.length > 0 && !targetSlug) {
-          const curList = await FlowApi.listFlows().catch(() => []);
-          const firstSlug = activeSlugRef.current || curList[0]?.slug || '';
-          if (firstSlug) {
-            targetSlug = firstSlug;
-            await FlowApi.updateBinding({
-              slug: firstSlug,
-              mode: 'static',
-              hostIds: seed.hostIds,
-              canaryFirst: seed.hostIds.length > 1,
-            }).catch(() => {});
-          }
-        }
-
-        if (targetSlug) {
-          await loadFlowDetail(targetSlug);
-        }
-        if (seed.runId) {
-          await hydrateRunFromDetail(seed.runId);
-        }
-        if (seed.stepId) {
-          setInspectorStepId(seed.stepId);
-          setInspectorTab('params');
-        }
-        if (seed.openDirModal) {
-          setDirModalOpen(true);
-        }
-      } finally {
-        onClearSeedRef.current?.();
+  useEffect(() => {
+    if (!agentDrawerOpen) {
+      userExpandedWhileDrawerOpenRef.current = false;
+      if (autoCollapsedByDrawerRef.current) {
+        autoCollapsedByDrawerRef.current = false;
+        setSidebarCollapsed(false);
       }
-    })();
-  }, [seed, loadFlowDetail, hydrateRunFromDetail]);
+      return;
+    }
 
-  // Report active flow meta to App.tsx (drives Titlebar DataDir pill + AgentDrawer @flow:<slug>)
+    const syncForDrawer = () => {
+      if (isNarrowDesktopViewport()) {
+        if (!sidebarCollapsedRef.current && !userExpandedWhileDrawerOpenRef.current) {
+          autoCollapsedByDrawerRef.current = true;
+          setSidebarCollapsed(true);
+        }
+      } else if (autoCollapsedByDrawerRef.current) {
+        autoCollapsedByDrawerRef.current = false;
+        setSidebarCollapsed(false);
+      }
+    };
+
+    syncForDrawer();
+    if (typeof window === 'undefined') return;
+    window.addEventListener('resize', syncForDrawer);
+    return () => window.removeEventListener('resize', syncForDrawer);
+  }, [agentDrawerOpen]);
+
+  const handleToggleDesktopSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      autoCollapsedByDrawerRef.current = false;
+      userExpandedWhileDrawerOpenRef.current = Boolean(agentDrawerOpen && !next);
+      return next;
+    });
+  }, [agentDrawerOpen]);
+
   useEffect(() => {
     if (activeFlow) {
       onActiveFlowChangeRef.current?.({
         slug: activeFlow.detail.summary.slug,
-        name: localizeFlowName(
-          activeFlow.detail.summary.slug,
-          activeFlow.detail.spec.name,
-          locale,
-        ),
+        name: localizeFlowName(activeFlow.detail.summary.slug, activeFlow.detail.spec.name, locale),
         dirPath: activeFlow.detail.summary.dirPath,
       });
     } else {
       onActiveFlowChangeRef.current?.(null);
     }
   }, [activeFlow, locale]);
-
   useEffect(() => () => onActiveFlowChangeRef.current?.(null), []);
 
-  // Derived flow & binding state
-  const currentBinding: FlowBinding = useMemo(() => {
-    const slug = activeFlow?.detail.summary.slug ?? '';
-    if (activeFlow?.binding) return activeFlow.binding;
-    return {
-      slug,
-      mode: 'static',
-      hostIds: hosts[0]?.id ? [hosts[0].id] : [],
-      canaryFirst: false,
-    };
-  }, [activeFlow, hosts]);
-
-  const resolvedHosts = useMemo(
-    () => resolveBindingHosts(hosts, currentBinding),
-    [hosts, currentBinding],
+  const steps = useMemo(
+    () => (activeFlow?.detail.spec.steps ?? []).filter(isStepEnabled),
+    [activeFlow],
+  );
+  const currentBinding: FlowBinding = useMemo(
+    () =>
+      activeFlow?.binding ?? {
+        slug: activeFlow?.detail.summary.slug ?? '',
+        mode: 'static',
+        hostIds: selectedHostId ? [selectedHostId] : [],
+        params: { reconcile_action: reconcilePolicy },
+        canaryFirst: false,
+      },
+    [activeFlow, selectedHostId, reconcilePolicy],
   );
 
-  const steps = useMemo(() => activeFlow?.detail.spec.steps ?? [], [activeFlow]);
-  const hasWriteSteps = useMemo(() => steps.some(isStepMutating), [steps]);
-  const isReadOnlyFlow = Boolean(activeFlow?.detail.summary.readOnly);
-  const isCodeTrusted = Boolean(activeFlow?.trustDiff.trusted) || isReadOnlyFlow;
-  const isImported = activeFlow?.detail.summary.origin === 'imported';
-  const showFirstHostAccept = resolvedHosts.length > 1 && hasWriteSteps;
-
-  // All available host tags for quick chips inside inline Host Picker Popover
-  const allHostTags = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const h of hosts) {
-      const tags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale);
-      const seen = new Set<string>();
-      for (const tg of tags) {
-        const lbl = tg.label.trim();
-        if (!lbl || seen.has(lbl.toLowerCase())) continue;
-        seen.add(lbl.toLowerCase());
-        counts.set(lbl, (counts.get(lbl) ?? 0) + 1);
-      }
-      if (h.region?.trim() && !seen.has(h.region.trim().toLowerCase())) {
-        counts.set(h.region.trim(), (counts.get(h.region.trim()) ?? 0) + 1);
-      }
+  const selectedHost = useMemo(() => {
+    if (selectedHostId) {
+      const found = hosts.find((h) => h.id === selectedHostId);
+      if (found) return found;
     }
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .map(([tag]) => tag)
-      .slice(0, 10);
-  }, [hosts, locale]);
+    const boundId = currentBinding.hostIds[0];
+    if (boundId) {
+      const bound = hosts.find((h) => h.id === boundId);
+      if (bound) return bound;
+    }
+    return hosts[0] ?? null;
+  }, [hosts, selectedHostId, currentBinding.hostIds]);
 
-  const filteredPopoverHosts = useMemo(() => {
-    const q = hostSearch.trim().toLowerCase();
-    const tagQ = hostTagFilter.trim().toLowerCase();
-    return hosts.filter((h) => {
-      if (tagQ) {
-        const displayTags = getHostDisplayTags(h.tagsJson, h.autoTagsJson, locale).map((x) =>
-          x.label.trim().toLowerCase(),
-        );
-        const matchTag =
-          displayTags.includes(tagQ) || (h.region || '').trim().toLowerCase() === tagQ;
-        if (!matchTag) return false;
+  const effectiveHostId = selectedHost?.id ?? '';
+  effectiveHostIdRef.current = effectiveHostId;
+
+  const hostDotTone = !selectedHost
+    ? 'bg-[var(--rh-text-muted)]/45'
+    : isHostOnlineStatus(selectedHost.status)
+      ? 'bg-[var(--rh-success)]'
+      : 'bg-[var(--rh-danger)]';
+
+  const activePriorStepSet = useMemo(
+    () => new Set(runUi.priorStepsByHost[effectiveHostId] ?? []),
+    [runUi.priorStepsByHost, effectiveHostId],
+  );
+
+  const getStepRunRec = useCallback(
+    (step: FlowStep): FlowRunStepRecord | null => {
+      if (step.kind === 'agent' && step.agentScope === 'aggregate') {
+        return runUi.stepsByHost.__aggregate__?.[step.id] ?? null;
       }
-      if (!q) return true;
-      return `${h.name} ${h.host} ${h.region} ${h.tagsJson}`.toLowerCase().includes(q);
-    });
-  }, [hosts, hostSearch, hostTagFilter, locale]);
-
-  // Save binding immediately in local SQLite (NEVER touches flow.yaml or codeDigest!)
-  const persistBinding = useCallback(
-    async (nextBinding: FlowBinding) => {
-      if (!activeFlow) return;
-      const saved = await FlowApi.updateBinding(nextBinding);
-      setActiveFlow((prev) => (prev ? { ...prev, binding: saved } : prev));
-      setFlows((prev) =>
-        prev.map((f) => (f.slug === saved.slug ? { ...f, binding: saved } : f)),
+      return (
+        runUi.stepsByHost[effectiveHostId]?.[step.id] ??
+        runUi.stepsByHost.__aggregate__?.[step.id] ??
+        null
       );
     },
-    [activeFlow],
+    [runUi.stepsByHost, effectiveHostId],
   );
 
-  // Flow metadata patch helper (instant auto-persist to flow.yaml — zero Save ceremony!)
-  const patchFlowMeta = useCallback(
-    async (patch: Parameters<typeof FlowApi.updateFlowMeta>[0]['patch']) => {
+  const flowDisplayTitle = activeFlow
+    ? localizeFlowName(activeFlow.detail.summary.slug, activeFlow.detail.spec.name, locale)
+    : translateWithFallback(
+        locale,
+        'flow.runbook.onboardingDefaultName',
+        '新主机四步上线',
+        '4-Step Host Onboarding',
+      );
+
+  const {
+    nextCursorIndex,
+    firstFailedStepId,
+    hasWaitingChoice,
+    allStepsDone,
+    hasRunActivity,
+    recordedTotalMs,
+  } = useMemo(() => {
+    let nextIdx = -1;
+    let failedId = '';
+    const hostScopedStatus = effectiveHostId ? runUi.hostStatus[effectiveHostId] : '';
+    const runTargetsActiveHost =
+      !effectiveHostId ||
+      runUi.hostIds.length === 0 ||
+      runUi.hostIds.includes(effectiveHostId);
+    let waiting =
+      isFlowStatusWaitingChoice(hostScopedStatus) ||
+      (runTargetsActiveHost && isFlowStatusWaitingChoice(runUi.status));
+    let anyActivity = (runTargetsActiveHost && runUi.status !== 'idle') || running;
+    let sumMs = 0;
+
+    steps.forEach((s, idx) => {
+      const rec = getStepRunRec(s);
+      const isPrior = activePriorStepSet.has(s.id);
+      const norm = rec?.status ? normalizeFlowStatus(rec.status) : isPrior ? 'checkpoint' : 'idle';
+      if (rec || isPrior) anyActivity = true;
+      if (rec?.durationMs && rec.durationMs > 0) sumMs += rec.durationMs;
+      if (norm === 'waiting_choice') waiting = true;
+      if (!failedId && norm === 'failed') failedId = s.id;
+      const done =
+        norm === 'passed' ||
+        norm === 'checkpoint' ||
+        norm === 'partial' ||
+        isFlowStatusSkipped(norm);
+      if (nextIdx === -1 && !done) nextIdx = idx;
+    });
+
+    return {
+      nextCursorIndex: nextIdx,
+      firstFailedStepId: failedId,
+      hasWaitingChoice: waiting,
+      allStepsDone: steps.length > 0 && nextIdx === -1 && !waiting && !failedId,
+      hasRunActivity: anyActivity,
+      recordedTotalMs: sumMs,
+    };
+  }, [
+    steps,
+    getStepRunRec,
+    activePriorStepSet,
+    runUi.status,
+    runUi.hostStatus,
+    runUi.hostIds,
+    effectiveHostId,
+    running,
+  ]);
+
+  const displayTotalElapsed = `${((running ? totalElapsedMs : recordedTotalMs > 0 ? recordedTotalMs : totalElapsedMs) / 1000).toFixed(1)}s`;
+
+  const persistBindingPatch = useCallback(
+    async (patch: Partial<FlowBinding>) => {
       if (!activeFlow) return;
       try {
-        const updated = await FlowApi.updateFlowMeta({
+        const saved = await FlowApi.updateBinding({
+          ...currentBinding,
+          ...patch,
           slug: activeFlow.detail.summary.slug,
-          patch,
-          recordUndo: false,
         });
-        setActiveFlow(updated);
-        const list = await FlowApi.listFlows().catch(() => null);
-        if (list) setFlows(list);
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
+        setActiveFlow((prev) =>
+          prev && prev.detail.summary.slug === saved.slug ? { ...prev, binding: saved } : prev,
+        );
+        setFlows((prev) => prev.map((f) => (f.slug === saved.slug ? { ...f, binding: saved } : f)));
+      } catch {
       }
     },
-    [activeFlow],
+    [activeFlow, currentBinding],
   );
 
-  const handleCommitFlowTitle = async () => {
-    if (!activeFlow) return;
-    const trimmed = titleDraft.trim();
-    if (!trimmed || trimmed === activeFlow.detail.spec.name.trim()) return;
-    await patchFlowMeta({ name: trimmed });
+  const handleSelectFlow = (slug: string) => {
+    if (runningRef.current && activeRunIdRef.current) {
+      void FlowApi.cancelRun(activeRunIdRef.current).catch(() => {});
+    }
+    activeSlugRef.current = slug;
+    setActiveSlug(slug);
+    resetRunState();
+    setAiPromptOpen(false);
+    setAiPromptDraft('');
+    setSingBoxMissingPrompt(false);
+    setErrorMsg('');
+    void loadFlowDetail(slug);
   };
 
-  const handleToggleStepEnabled = async (step: FlowStep, checked: boolean) => {
-    await patchFlowMeta({
-      stepPatches: [{ id: step.id, enabled: checked }],
+  const handleHostChange = (nextHostId: string) => {
+    if (nextHostId === effectiveHostId) return;
+    if (runningRef.current && activeRunIdRef.current) {
+      void FlowApi.cancelRun(activeRunIdRef.current).catch(() => {});
+    }
+    effectiveHostIdRef.current = nextHostId;
+    setSelectedHostId(nextHostId);
+    resetRunState();
+    setErrorMsg('');
+    if (activeFlow && nextHostId) {
+      void persistBindingPatch({ mode: 'static', hostIds: [nextHostId] });
+    }
+  };
+
+  const handlePolicyChange = (nextPolicy: ReconcilePolicy) => {
+    setReconcilePolicy(nextPolicy);
+    if (!runningRef.current && (hasWaitingChoice || allStepsDone || hasRunActivity)) {
+      resetRunState();
+    }
+    if (activeFlow) {
+      void persistBindingPatch({
+        params: { ...(currentBinding.params ?? {}), reconcile_action: nextPolicy },
+      });
+    }
+  };
+
+  const executeFlowRun = async (opts?: {
+    onlyStepId?: string;
+    startFromStepId?: string;
+    resetBefore?: boolean;
+  }) => {
+    if (!activeFlow || runningRef.current || resolvingRef.current) return;
+    if (!effectiveHostId) {
+      setErrorMsg(t('flow.hosts.noneSelected'));
+      return;
+    }
+
+    runningRef.current = true;
+    lastRunWasSingleStepRef.current = Boolean(opts?.onlyStepId);
+    const token = ++runTokenRef.current;
+    const preserveSteps = Boolean(
+      !opts?.resetBefore && (opts?.onlyStepId || opts?.startFromStepId),
+    );
+    const startingStepId = opts?.onlyStepId || opts?.startFromStepId || steps[0]?.id || '';
+    const startIdx = steps.findIndex((s) => s.id === startingStepId);
+    const downstreamIds =
+      opts?.startFromStepId && startIdx >= 0
+        ? steps.slice(startIdx).map((s) => s.id)
+        : startingStepId
+          ? [startingStepId]
+          : [];
+
+    activeRunIdRef.current = '';
+    setErrorMsg('');
+    setChoiceError('');
+    setSingBoxMissingPrompt(false);
+    setRunning(true);
+    setRunningStepId(startingStepId);
+    setStepElapsedMs(0);
+
+    if (!preserveSteps) {
+      setTotalElapsedMs(0);
+      setExpandedSteps({});
+      setStepSheetTabs({});
+    } else {
+      setTotalElapsedMs(recordedTotalMs);
+      if (downstreamIds.length > 0) {
+        setStepSheetTabs((prev) => {
+          const next = { ...prev };
+          for (const sid of downstreamIds) delete next[sid];
+          return next;
+        });
+      }
+    }
+
+    setRunUi((prev) => {
+      const base = preserveSteps ? prev : emptyRunUiState();
+      const nextLogs = { ...base.logsByStep };
+      for (const sid of downstreamIds) delete nextLogs[sid];
+
+      const prevHostMap = preserveSteps ? { ...(base.stepsByHost[effectiveHostId] ?? {}) } : {};
+      if (opts?.startFromStepId && startIdx >= 0) {
+        for (const sid of downstreamIds) delete prevHostMap[sid];
+      }
+      if (startingStepId) {
+        prevHostMap[startingStepId] = {
+          runId: '',
+          slug: activeFlow.detail.summary.slug,
+          hostId: effectiveHostId,
+          stepId: startingStepId,
+          stepIndex: Math.max(0, startIdx),
+          kind: steps.find((s) => s.id === startingStepId)?.kind ?? 'script',
+          status: 'running',
+          summary: '',
+          durationMs: 0,
+          startedAt: new Date().toISOString(),
+        };
+      }
+
+      return {
+        ...base,
+        runId: '',
+        status: 'running',
+        hostIds: [effectiveHostId],
+        hostStatus: { ...base.hostStatus, [effectiveHostId]: 'running' },
+        logsByStep: nextLogs,
+        stepsByHost: {
+          ...base.stepsByHost,
+          [effectiveHostId]: prevHostMap,
+        },
+      };
+    });
+
+    try {
+      const resp = await FlowApi.runFlow({
+        slug: activeFlow.detail.summary.slug,
+        hostIdsOverride: [effectiveHostId],
+        params: { ...(currentBinding.params ?? {}), reconcile_action: reconcilePolicy },
+        onlyStepId: opts?.onlyStepId,
+        startFromStepId: opts?.startFromStepId,
+        triggerSource: opts?.onlyStepId ? 'step_test' : 'manual',
+      });
+      if (token !== runTokenRef.current) return;
+      if (resp.singBoxMissing) setSingBoxMissingPrompt(true);
+
+      if (resp.result) {
+        const nextResult = resp.result;
+        activeRunIdRef.current = nextResult.run.id;
+        setRunUi((prev) =>
+          mergeFlowRunResultIntoState(prev, nextResult, [effectiveHostId], locale, preserveSteps),
+        );
+        setExpandedSteps({});
+        await loadFlowDetail(activeFlow.detail.summary.slug);
+      } else if (resp.error) {
+        setErrorMsg(resp.error);
+        setRunUi((prev) => finalizeRunningStepsInRunUi(prev, 'failed', resp.error));
+      } else {
+        setRunUi((prev) => finalizeRunningStepsInRunUi(prev, 'paused'));
+      }
+    } catch (err) {
+      if (token !== runTokenRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/sing-box/i.test(msg)) setSingBoxMissingPrompt(true);
+      setErrorMsg(msg);
+      setRunUi((prev) => finalizeRunningStepsInRunUi(prev, 'failed', msg));
+    } finally {
+      if (token === runTokenRef.current) {
+        runningRef.current = false;
+        setRunning(false);
+        setRunningStepId('');
+      }
+    }
+  };
+
+  const handleStepClick = () => {
+    if (
+      !activeFlow ||
+      runningRef.current ||
+      resolvingRef.current ||
+      hasWaitingChoice ||
+      steps.length === 0
+    ) {
+      return;
+    }
+    if (allStepsDone) {
+      void executeFlowRun({ onlyStepId: steps[0].id, resetBefore: true });
+      return;
+    }
+    const target = steps[nextCursorIndex >= 0 ? nextCursorIndex : 0];
+    if (target) void executeFlowRun({ onlyStepId: target.id });
+  };
+
+  const handleRunClick = () => {
+    if (!activeFlow) return;
+    if (runningRef.current) {
+      runTokenRef.current += 1;
+      const cancelId = activeRunIdRef.current || runUi.runId;
+      if (cancelId) {
+        ignoredRunIdsRef.current.add(cancelId);
+        void FlowApi.cancelRun(cancelId).catch(() => {});
+      }
+      runningRef.current = false;
+      setRunning(false);
+      setRunningStepId('');
+      setRunUi((prev) => finalizeRunningStepsInRunUi(prev, 'paused'));
+      return;
+    }
+    if (hasWaitingChoice || resolvingRef.current) return;
+    if (allStepsDone) void executeFlowRun({ resetBefore: true });
+    else if (firstFailedStepId) void executeFlowRun({ startFromStepId: firstFailedStepId });
+    else if (nextCursorIndex > 0 && steps[nextCursorIndex]) {
+      void executeFlowRun({ startFromStepId: steps[nextCursorIndex].id });
+    } else void executeFlowRun({ resetBefore: true });
+  };
+
+  const handleResolveChoice = async (stepId: string, choice: 'reuse' | 'reinstall') => {
+    if (!activeFlow || resolvingRef.current || runningRef.current) return;
+    resolvingRef.current = true;
+    runningRef.current = true;
+    const token = ++runTokenRef.current;
+    const slug = activeFlow.detail.summary.slug;
+    setChoiceError('');
+    setResolvingChoice({ stepId, choice });
+    setRunning(true);
+    setRunningStepId(stepId);
+    setStepElapsedMs(0);
+    setTotalElapsedMs(recordedTotalMs);
+    try {
+      const resp = await FlowApi.resolveFlowChoice({
+        slug,
+        runId: runUi.runId,
+        hostId: effectiveHostId || undefined,
+        stepId,
+        onlyStepId: lastRunWasSingleStepRef.current || undefined,
+        choice,
+      });
+      if (token !== runTokenRef.current) return;
+      if (resp.singBoxMissing) setSingBoxMissingPrompt(true);
+      if (resp.result) {
+        const nextResult = resp.result;
+        activeRunIdRef.current = nextResult.run.id;
+        setRunUi((prev) =>
+          mergeFlowRunResultIntoState(
+            prev,
+            nextResult,
+            effectiveHostId ? [effectiveHostId] : prev.hostIds,
+            locale,
+            true,
+          ),
+        );
+        setExpandedSteps({});
+        await loadFlowDetail(slug);
+      } else if (resp.error) {
+        setChoiceError(resp.error);
+      }
+    } catch (err) {
+      if (token === runTokenRef.current) {
+        setChoiceError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (token === runTokenRef.current) {
+        resolvingRef.current = false;
+        runningRef.current = false;
+        setResolvingChoice(null);
+        setRunning(false);
+        setRunningStepId('');
+      }
+    }
+  };
+
+  const handleApplyAiPrompt = () => {
+    const val = aiPromptDraft.trim();
+    if (!val || !activeFlow) return;
+    setAiPromptOpen(false);
+    setAiPromptDraft('');
+    const policyMatch = detectLocalPolicyToggle(val);
+    if (policyMatch) {
+      handlePolicyChange(policyMatch.policy);
+      if (policyMatch.purePolicyOnly) {
+        flashAiUpdatedHint();
+        return;
+      }
+    }
+    onAskAgent({
+      hostIds: effectiveHostId ? [effectiveHostId] : [],
+      flowSlug: activeFlow.detail.summary.slug,
+      flowName: flowDisplayTitle,
+      prompt: val,
     });
   };
 
-  const handlePatchStep = async (patch: FlowStepPatch) => {
-    await patchFlowMeta({ stepPatches: [patch] });
-  };
-
-  const handleMoveStep = async (stepId: string, dir: 'up' | 'down') => {
-    const ids = steps.map((s) => s.id);
-    const idx = ids.indexOf(stepId);
-    if (idx < 0) return;
-    const swapIdx = dir === 'up' ? idx - 1 : idx + 1;
-    if (swapIdx < 0 || swapIdx >= ids.length) return;
-    [ids[idx], ids[swapIdx]] = [ids[swapIdx], ids[idx]];
-    await patchFlowMeta({ reorderIds: ids });
-  };
-
-  const handleDeleteStep = async (stepId: string) => {
-    await patchFlowMeta({ removeSteps: [stepId] });
-    if (inspectorStepId === stepId) {
-      setInspectorStepId(null);
-    }
-  };
-
-  const handleAddStep = async (
-    step: FlowStep,
-    starterScript?: { relPath: string; content: string },
-  ) => {
-    if (!activeFlow) return;
-    const slug = activeFlow.detail.summary.slug;
-    if (starterScript) {
-      await FlowApi.writeFlowFile({
-        slug,
-        relPath: starterScript.relPath,
-        content: starterScript.content,
-        recordUndo: false,
+  const handleQuickCreateOnboarding = async () => {
+    if (creatingOnboarding) return;
+    setCreatingOnboarding(true);
+    setErrorMsg('');
+    try {
+      const tpl =
+        templates.find((x) => x.id === RECOMMENDED_TEMPLATE_ID) ??
+        sortTemplatesWithRecommendedFirst(templates)[0];
+      const loc = tpl
+        ? localizeTemplateMeta(tpl, locale)
+        : {
+            name: translateWithFallback(
+              locale,
+              'flow.runbook.onboardingDefaultName',
+              '新主机四步上线',
+              '4-Step Host Onboarding',
+            ),
+            description: '',
+          };
+      const created = await FlowApi.createFlow({
+        templateId: tpl?.id || RECOMMENDED_TEMPLATE_ID,
+        slug: tpl?.defaultSlug || RECOMMENDED_TEMPLATE_ID,
+        name: loc.name,
+        description: loc.description || undefined,
       });
+      activeSlugRef.current = created.detail.summary.slug;
+      prevLoadedSlugRef.current = created.detail.summary.slug;
+      setActiveFlow(created);
+      setActiveSlug(created.detail.summary.slug);
+      resetRunState();
+      const list = await FlowApi.listFlows().catch(() => null);
+      if (list) setFlows(list);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingOnboarding(false);
     }
-    await patchFlowMeta({ addSteps: [step] });
-    setInspectorStepId(step.id);
-    setInspectorTab(starterScript ? 'files' : 'params');
   };
 
   const handleUndoAiChange = async () => {
     if (!activeFlow) return;
     try {
-      const restored = await FlowApi.undoLastAIChange(activeFlow.detail.summary.slug);
-      setActiveFlow(restored);
+      setActiveFlow(await FlowApi.undoLastAIChange(activeFlow.detail.summary.slug));
       const list = await FlowApi.listFlows().catch(() => null);
       if (list) setFlows(list);
-      showNotice(isZh ? '已撤销上次 AI 修改' : 'Reverted last AI edit');
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const handleExportZip = async () => {
-    if (!activeFlow) return;
-    try {
-      const res = await FlowApi.exportFlowZip(activeFlow.detail.summary.slug);
-      const binStr = atob(res.zipBase64);
-      const bytes = new Uint8Array(binStr.length);
-      for (let i = 0; i < binStr.length; i += 1) {
-        bytes[i] = binStr.charCodeAt(i);
-      }
-      const blob = new Blob([bytes], { type: 'application/zip' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = res.filename || `${activeFlow.detail.summary.slug}.rhflow.zip`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      showNotice(isZh ? `已导出 ${a.download}` : `Exported ${a.download}`);
+      flashAiUpdatedHint();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -713,16 +1300,18 @@ function FlowWorkspaceImpl({
     if (!activeFlow || deletingFlow) return;
     setDeletingFlow(true);
     try {
-      const slug = activeFlow.detail.summary.slug;
-      await FlowApi.deleteFlow(slug);
+      await FlowApi.deleteFlow(activeFlow.detail.summary.slug);
       setDeleteConfirmOpen(false);
-      setInspectorStepId(null);
-      setRunUi(emptyRunUiState());
+      resetRunState();
       const list = await FlowApi.listFlows().catch(() => []);
       setFlows(list);
       if (list[0]?.slug) {
+        activeSlugRef.current = list[0].slug;
+        setActiveSlug(list[0].slug);
         await loadFlowDetail(list[0].slug);
       } else {
+        activeSlugRef.current = '';
+        prevLoadedSlugRef.current = '';
         setActiveSlug('');
         setActiveFlow(null);
       }
@@ -734,182 +1323,12 @@ function FlowWorkspaceImpl({
     }
   };
 
-  const openTrustDiffModal = async (
-    runOpts: { onlyStepId?: string; startFromStepId?: string } | null,
-  ) => {
-    if (!activeFlow) return;
-    setTrustError('');
-    setPendingRunOpts(runOpts);
-    try {
-      const diff = await FlowApi.getTrustDiff(activeFlow.detail.summary.slug);
-      setTrustModalReport(diff);
-      setTrustModalOpen(true);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const executeFlowRun = async (opts?: {
-    onlyStepId?: string;
-    startFromStepId?: string;
-    trustCodeDigest?: string;
-  }) => {
-    if (!activeFlow || running) return;
-    const targetIds = resolvedHosts.map((h) => h.id);
-    if (targetIds.length === 0) {
-      setErrorMsg(t('flow.hosts.noneSelected'));
-      return;
-    }
-    setErrorMsg('');
-    setSingBoxMissingPrompt(false);
-    setRunning(true);
-    setSelectedMatrixHostId(targetIds[0]);
-    setRunUi((prev) => ({
-      ...emptyRunUiState(),
-      status: 'running',
-      hostIds: targetIds,
-      hostStatus: Object.fromEntries(targetIds.map((id) => [id, 'pending'])),
-      stepsByHost: opts?.startFromStepId ? prev.stepsByHost : {},
-    }));
-
-    try {
-      const resp = await FlowApi.runFlow({
-        slug: activeFlow.detail.summary.slug,
-        hostIdsOverride: targetIds,
-        params: currentBinding.params ?? undefined,
-        canaryFirst: showFirstHostAccept && Boolean(currentBinding.canaryFirst),
-        onlyStepId: opts?.onlyStepId,
-        startFromStepId: opts?.startFromStepId,
-        trustCodeDigest: opts?.trustCodeDigest,
-        triggerSource: opts?.onlyStepId ? 'step_test' : 'manual',
-      });
-
-      if (resp.needsTrust && resp.trustDiff) {
-        setRunning(false);
-        setRunUi(emptyRunUiState());
-        setTrustModalReport(resp.trustDiff);
-        setPendingRunOpts(
-          opts?.onlyStepId || opts?.startFromStepId
-            ? { onlyStepId: opts.onlyStepId, startFromStepId: opts.startFromStepId }
-            : null,
-        );
-        setTrustModalOpen(true);
-        return;
-      }
-
-      if (resp.singBoxMissing) {
-        setSingBoxMissingPrompt(true);
-      }
-
-      if (resp.result) {
-        const r = resp.result;
-        const stepsByHost: Record<string, Record<string, FlowRunStepRecord>> = {};
-        const hostStatus: Record<string, string> = {};
-        for (const [hid, hr] of Object.entries(r.hosts ?? {})) {
-          hostStatus[hid] = normalizeFlowStatus(hr.status);
-          stepsByHost[hid] = {};
-          for (const st of hr.steps ?? []) {
-            stepsByHost[hid][st.stepId] = st;
-          }
-        }
-        for (const st of r.aggregate ?? []) {
-          if (!stepsByHost.__aggregate__) stepsByHost.__aggregate__ = {};
-          stepsByHost.__aggregate__[st.stepId] = st;
-        }
-        setRunUi((prev) => ({
-          ...prev,
-          runId: r.run.id,
-          status: normalizeFlowStatus(r.run.status),
-          summary: r.run.summary || r.run.errorMessage || '',
-          reusedPrior: Boolean(r.reusedPrior),
-          canaryPaused: isFlowStatusPaused(r.run.status),
-          hostIds: r.run.hostIds.length > 0 ? r.run.hostIds : targetIds,
-          hostStatus,
-          stepsByHost,
-          artifacts: r.artifacts ?? prev.artifacts,
-        }));
-        await loadFlowDetail(activeFlow.detail.summary.slug);
-      } else if (resp.error) {
-        setErrorMsg(resp.error);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/sing-box/i.test(msg)) {
-        setSingBoxMissingPrompt(true);
-      }
-      setErrorMsg(msg);
-      setRunUi((prev) => ({ ...prev, status: 'failed', summary: msg }));
-    } finally {
-      setRunning(false);
-    }
-  };
-
-  const handlePrimaryRunClick = () => {
-    if (!activeFlow) return;
-    if (!isCodeTrusted) {
-      void openTrustDiffModal(null);
-      return;
-    }
-    void executeFlowRun();
-  };
-
-  const handleTrustAndRun = async (digest: string) => {
-    setTrustBusy(true);
-    setTrustError('');
-    try {
-      setTrustModalOpen(false);
-      await executeFlowRun({
-        onlyStepId: pendingRunOpts?.onlyStepId,
-        startFromStepId: pendingRunOpts?.startFromStepId,
-        trustCodeDigest: digest,
-      });
-      setPendingRunOpts(null);
-    } catch (err) {
-      setTrustError(err instanceof Error ? err.message : String(err));
-      setTrustModalOpen(true);
-    } finally {
-      setTrustBusy(false);
-    }
-  };
-
-  const handleTrustOnly = async (digest: string) => {
-    if (!activeFlow) return;
-    setTrustBusy(true);
-    setTrustError('');
-    try {
-      await FlowApi.trustFlow(activeFlow.detail.summary.slug, digest);
-      setTrustModalOpen(false);
-      await loadFlowDetail(activeFlow.detail.summary.slug);
-      const list = await FlowApi.listFlows().catch(() => null);
-      if (list) setFlows(list);
-    } catch (err) {
-      setTrustError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setTrustBusy(false);
-    }
-  };
-
-  const handleResumeRollout = async (approve: boolean) => {
-    if (!runUi.runId) return;
-    try {
-      await FlowApi.resumeCanary(runUi.runId, approve);
-      setRunUi((prev) => ({
-        ...prev,
-        canaryPaused: false,
-        status: approve ? 'running' : 'aborted',
-      }));
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleDownloadSingBoxInline = async () => {
     if (downloadingSingBox) return;
     setDownloadingSingBox(true);
     try {
       await SettingsApi.downloadManagedSingBox('');
       setSingBoxMissingPrompt(false);
-      showNotice(isZh ? '受管 sing-box 已下载并校验就绪' : 'Managed sing-box ready');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -917,1365 +1336,565 @@ function FlowWorkspaceImpl({
     }
   };
 
-  const openInspector = (stepId: string, tab: InspectorTabId) => {
-    setInspectorStepId(stepId);
-    setInspectorTab(tab);
-  };
+  const handleCopyStepUri = useCallback((stepId: string, uri: string) => {
+    void copyTextSafe(uri);
+    setCopiedStepId(stepId);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => {
+      copiedTimerRef.current = null;
+      setCopiedStepId('');
+    }, 1500);
+  }, []);
 
-  const handleToggleAgentBtn = () => {
-    onToggleAgentDrawer?.();
-  };
+  const handleToggleStepQr = useCallback(
+    (stepId: string, uri: string) => {
+      if (inlineQrStepId === stepId) {
+        qrSeqRef.current += 1;
+        setInlineQrStepId('');
+        setInlineQrDataUri('');
+        return;
+      }
+      const seq = ++qrSeqRef.current;
+      setInlineQrStepId(stepId);
+      setInlineQrDataUri('');
+      void generateOfflineQrDataUri(uri).then((dataUri) => {
+        if (seq === qrSeqRef.current) setInlineQrDataUri(dataUri);
+      });
+    },
+    [inlineQrStepId],
+  );
 
-  const activeMatrixHostId = selectedMatrixHostId || runUi.hostIds[0] || resolvedHosts[0]?.id || '';
-  const getStepRunRec = (step: FlowStep): FlowRunStepRecord | null => {
-    if (step.kind === 'agent' && step.agentScope === 'aggregate') {
-      return runUi.stepsByHost.__aggregate__?.[step.id] ?? null;
-    }
-    return (
-      runUi.stepsByHost[activeMatrixHostId]?.[step.id] ??
-      runUi.stepsByHost.__aggregate__?.[step.id] ??
-      null
-    );
-  };
-
-  const inspectorStepIndex = inspectorStepId
-    ? steps.findIndex((s) => s.id === inspectorStepId)
-    : -1;
-  const inspectorStep = inspectorStepIndex >= 0 ? steps[inspectorStepIndex] : null;
-  const scheduleLabel = formatScheduleLabel(activeFlow?.schedules ?? [], locale);
+  const runBtnLabel = running
+    ? translateWithFallback(locale, 'flow.runbook.stopBtn', '停止', 'Stop')
+    : hasWaitingChoice
+      ? translateWithFallback(locale, 'flow.runbook.waitingChoiceBtn', '等待选择', 'Awaiting Choice')
+      : allStepsDone
+        ? translateWithFallback(locale, 'flow.runbook.rerunBtn', '重新运行', 'Re-run')
+        : firstFailedStepId ||
+            runUi.status === 'paused' ||
+            runUi.status === 'canceled' ||
+            runUi.status === 'aborted' ||
+            nextCursorIndex > 0
+          ? translateWithFallback(locale, 'flow.runbook.continueBtn', '继续', 'Resume')
+          : translateWithFallback(locale, 'flow.runbook.runBtn', '运行', 'Run');
 
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--rh-bg-canvas)]"
       data-testid="flow-workspace"
+      data-agent-drawer-open={agentDrawerOpen ? 'true' : 'false'}
+      data-sidebar-collapsed={sidebarCollapsed ? 'true' : 'false'}
+      className="rh-flow-workspace flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--rh-bg-canvas)] text-[13px] text-[var(--rh-text-primary)]"
     >
-      {/* 44px Slim Topbar (Zero dirty/save ceremony!) */}
-      <header
-        data-testid="flow-topbar"
-        className="rh-pane-header flex-nowrap gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-1.5"
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <Button
-            type="button"
-            size="icon"
-            variant="outline"
-            aria-label={t('flow.sidebar.toggle')}
-            aria-expanded={sidebarOpen}
-            data-testid="flow-sidebar-toggle-btn"
-            onClick={() => setSidebarOpen((v) => !v)}
-            className="h-7 w-7 shrink-0"
+      <FlowSidebar
+        locale={locale}
+        flows={flows}
+        activeSlug={activeSlug}
+        activeRunStatus={runUi.status}
+        desktopCollapsed={sidebarCollapsed}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => {
+          setMobileSidebarOpen(false);
+          window.setTimeout(() => mobileSidebarBtnRef.current?.focus(), 0);
+        }}
+        onSelectFlow={handleSelectFlow}
+        onOpenNewModal={() => setNewModalOpen(true)}
+      />
+
+      <main className="rh-flow-stage min-h-0 min-w-0 flex-1 overflow-y-auto">
+        <div className="rh-flow-stage-inner mx-auto max-w-[680px] px-6 pt-9 pb-20">
+          <header
+            data-testid="flow-topbar"
+            className="rh-flow-topbar flex items-center justify-between gap-4"
           >
-            {sidebarOpen ? (
-              <PanelLeftCloseIcon className="h-3.5 w-3.5" />
-            ) : (
-              <PanelLeftOpenIcon className="h-3.5 w-3.5" />
-            )}
-          </Button>
-
-          {activeFlow && (
-            <>
-              <Input
-                value={titleDraft}
-                onChange={(e) => setTitleDraft(e.target.value)}
-                onBlur={() => void handleCommitFlowTitle()}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') e.currentTarget.blur();
-                }}
-                aria-label={t('flow.topbar.titlePlaceholder')}
-                placeholder={t('flow.topbar.titlePlaceholder')}
-                data-testid="flow-title-input"
-                className="h-7 max-w-[260px] min-w-[110px] border-transparent bg-transparent px-1.5 text-[13.5px] font-semibold text-[var(--rh-text-primary)] hover:border-[var(--rh-border-subtle)] focus-visible:border-[var(--rh-primary)] focus-visible:bg-[var(--rh-bg-input)]"
-              />
-
+            <div className="flex min-w-0 items-center gap-2">
+              <button
+                ref={mobileSidebarBtnRef}
+                type="button"
+                aria-label={translateWithFallback(
+                  locale,
+                  'flow.runbook.toggleListAria',
+                  '打开流程列表',
+                  'Toggle flow list',
+                )}
+                data-testid="flow-mobile-sidebar-btn"
+                onClick={() => setMobileSidebarOpen(true)}
+                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)] md:hidden"
+              >
+                <PanelLeftIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
               <button
                 type="button"
-                data-testid="flow-trust-pill"
-                data-trust-state={
-                  isReadOnlyFlow ? 'read_only' : isCodeTrusted ? 'trusted' : 'untrusted'
-                }
-                onClick={() => void openTrustDiffModal(null)}
-                className="hidden h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2.5 text-[11px] font-medium transition-colors hover:border-[var(--rh-primary)] sm:inline-flex"
+                aria-label={translateWithFallback(
+                  locale,
+                  'flow.sidebar.toggle',
+                  '展开或收起流程列表',
+                  'Toggle flows sidebar',
+                )}
+                aria-expanded={!sidebarCollapsed}
+                aria-controls="flow-sidebar-panel"
+                data-testid="flow-sidebar-toggle-btn"
+                onClick={handleToggleDesktopSidebar}
+                className={cn(
+                  'hidden h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border transition-colors md:inline-flex',
+                  sidebarCollapsed
+                    ? 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)]'
+                    : 'border-transparent text-[var(--rh-text-muted)] hover:border-[var(--rh-border-subtle)] hover:bg-[var(--rh-bg-surface)] hover:text-[var(--rh-text-primary)]',
+                )}
               >
-                <span
-                  className={cn(
-                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                    isReadOnlyFlow || isCodeTrusted
-                      ? 'bg-[var(--rh-success)]'
-                      : 'bg-[var(--rh-warning)]',
-                  )}
-                  aria-hidden="true"
-                />
-                <span
-                  className={cn(
-                    'truncate',
-                    isReadOnlyFlow || isCodeTrusted
-                      ? 'text-[var(--rh-success)]'
-                      : 'text-[var(--rh-warning)]',
-                  )}
-                >
-                  {isReadOnlyFlow
-                    ? t('flow.trust.readOnly')
-                    : isCodeTrusted
-                      ? t('flow.trust.trusted')
-                      : t('flow.trust.needsReview')}
-                </span>
+                {sidebarCollapsed ? (
+                  <PanelLeftOpenIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                ) : (
+                  <PanelLeftCloseIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
               </button>
-            </>
-          )}
-        </div>
+              <h1
+                data-testid="flow-title"
+                className="m-0 truncate text-[17px] font-medium tracking-[-0.015em] text-[var(--rh-text-primary)]"
+              >
+                {flowDisplayTitle}
+              </h1>
+            </div>
 
-        <div className="flex shrink-0 flex-nowrap items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-2">
+              {activeFlow && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="flow-step-btn"
+                    disabled={
+                      running || Boolean(resolvingChoice) || hasWaitingChoice || steps.length === 0
+                    }
+                    onClick={handleStepClick}
+                    className="h-8 cursor-pointer rounded-lg border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-3 text-[13px] font-medium text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {translateWithFallback(locale, 'flow.runbook.stepBtn', '单步', 'Step')}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="flow-run-btn"
+                    disabled={hasWaitingChoice || Boolean(resolvingChoice) || steps.length === 0}
+                    onClick={handleRunClick}
+                    className="inline-flex h-8 min-w-[96px] cursor-pointer items-center justify-center gap-2 rounded-lg bg-[var(--rh-text-primary)] px-3.5 text-[13px] font-medium text-[var(--rh-bg-canvas)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <span data-testid="flow-run-btn-label">{runBtnLabel}</span>
+                    {hasRunActivity && (
+                      <span
+                        data-testid="flow-total-elapsed"
+                        className="mono tnum text-[12px] opacity-75"
+                      >
+                        {toStrictAsciiMono(displayTotalElapsed)}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
+
+              <FlowOverflowMenu
+                locale={locale}
+                activeFlow={activeFlow}
+                onOpenScheduleModal={() => setScheduleModalOpen(true)}
+                onUndoAiChange={() => void handleUndoAiChange()}
+                onOpenDeleteConfirm={() => setDeleteConfirmOpen(true)}
+              />
+            </div>
+          </header>
+
           {activeFlow && (
-            <>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                aria-label={t('flow.modal.scheduleTitle')}
-                data-testid="flow-cron-btn"
-                onClick={() => setScheduleModalOpen(true)}
-                className="hidden gap-1 md:inline-flex"
-              >
-                <ClockIcon
-                  className={cn(
-                    'h-3 w-3 shrink-0',
-                    (activeFlow.schedules ?? []).some((s) => s.enabled)
-                      ? 'text-[var(--rh-primary)]'
-                      : 'text-[var(--rh-text-muted)]',
-                  )}
-                />
-                <span className={cn(!hasCjk(scheduleLabel) && 'mono')}>{scheduleLabel}</span>
-              </Button>
+            <div
+              data-testid="flow-hosts-bar"
+              className="mt-2.5 mb-5 flex flex-wrap items-center justify-between gap-y-2 text-[12px] text-[var(--rh-text-muted)]"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cn('h-1.5 w-1.5 shrink-0 rounded-full', hostDotTone)}
+                    aria-hidden="true"
+                  />
+                  <select
+                    data-testid="flow-host-select"
+                    aria-label={t('flow.hosts.label')}
+                    value={effectiveHostId}
+                    onChange={(e) => handleHostChange(e.target.value)}
+                    className="rh-inline-select h-7 max-w-[260px] cursor-pointer rounded-md border border-[var(--rh-border-subtle)] pl-2 text-[12px] font-medium text-[var(--rh-text-primary)] focus:border-[var(--rh-border-strong)]"
+                  >
+                    {hosts.length === 0 ? (
+                      <option value="">{t('flow.hosts.noneSelected')}</option>
+                    ) : (
+                      hosts.map((h) => (
+                        <option key={h.id} value={h.id}>
+                          {h.host ? `${h.name} · ${h.host}` : h.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </label>
 
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                aria-label={t('flow.topbar.exportZip')}
-                data-testid="flow-export-btn"
-                onClick={() => void handleExportZip()}
-                className="hidden gap-1 lg:inline-flex"
-              >
-                <DownloadIcon className="h-3 w-3" />
-                <span>{t('flow.topbar.exportZip')}</span>
-              </Button>
+                <span className="opacity-40" aria-hidden="true">
+                  ·
+                </span>
 
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={t('flow.topbar.dirBadgeTitle')}
-                data-testid="flow-dir-btn"
-                onClick={() => setDirModalOpen(true)}
-                className="h-7 w-7"
-              >
-                <FolderOpenIcon className="h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-              </Button>
+                <label className="inline-flex items-center gap-1.5">
+                  <span>
+                    {translateWithFallback(
+                      locale,
+                      'flow.runbook.policyLabel',
+                      '遇已有服务',
+                      'If service exists',
+                    )}
+                  </span>
+                  <select
+                    data-testid="flow-policy-select"
+                    aria-label={translateWithFallback(
+                      locale,
+                      'flow.runbook.policyLabel',
+                      '遇已有服务',
+                      'If service exists',
+                    )}
+                    value={reconcilePolicy}
+                    onChange={(e) =>
+                      handlePolicyChange(e.target.value === 'unattended' ? 'unattended' : 'auto')
+                    }
+                    className="rh-inline-select h-7 cursor-pointer rounded-md border border-[var(--rh-border-subtle)] pl-2 text-[12px] text-[var(--rh-text-primary)] focus:border-[var(--rh-border-strong)]"
+                  >
+                    <option value="auto">
+                      {translateWithFallback(locale, 'flow.runbook.policyAsk', '询问我', 'Ask me')}
+                    </option>
+                    <option value="unattended">
+                      {translateWithFallback(
+                        locale,
+                        'flow.runbook.policyReuse',
+                        '直接测速',
+                        'Reuse & Speedtest',
+                      )}
+                    </option>
+                  </select>
+                </label>
+              </div>
 
-              <Button
-                type="button"
-                size="icon"
-                variant="ghost"
-                aria-label={t('flow.topbar.deleteFlow')}
-                data-testid="flow-delete-btn"
-                onClick={() => setDeleteConfirmOpen(true)}
-                className="h-7 w-7 text-[var(--rh-text-muted)] hover:text-[var(--rh-danger)]"
-              >
-                <Trash2Icon className="h-3.5 w-3.5" />
-              </Button>
-
-              {running && runUi.runId ? (
-                <Button
+              <div className="flex items-center gap-2.5">
+                {aiUpdatedHint && (
+                  <span
+                    data-testid="flow-ai-updated-hint"
+                    className="text-[12px] text-[var(--rh-success)]"
+                  >
+                    {translateWithFallback(
+                      locale,
+                      'flow.runbook.aiUpdatedHint',
+                      '已更新步骤',
+                      'Steps updated',
+                    )}
+                  </span>
+                )}
+                <button
+                  ref={aiPromptToggleBtnRef}
                   type="button"
-                  size="xs"
-                  variant="danger"
-                  data-testid="flow-cancel-run-btn"
-                  onClick={() => void FlowApi.cancelRun(runUi.runId).catch(() => {})}
-                  className="gap-1"
+                  data-testid="flow-toggle-ai-prompt-btn"
+                  onClick={() => setAiPromptOpen((v) => !v)}
+                  className="cursor-pointer rounded text-[12px] text-[var(--rh-text-muted)] transition-colors hover:text-[var(--rh-text-primary)]"
                 >
-                  <SquareIcon className="h-3 w-3" />
-                  <span>{t('flow.topbar.cancelRun')}</span>
-                </Button>
-              ) : (
+                  {translateWithFallback(
+                    locale,
+                    'flow.runbook.aiEditBtn',
+                    '让 AI 修改流程',
+                    'Edit with AI',
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {activeFlow && aiPromptOpen && (
+            <div
+              data-testid="flow-ai-prompt-drawer"
+              className="mb-4 rounded-xl border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-2.5"
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  ref={aiPromptInputRef}
+                  type="text"
+                  value={aiPromptDraft}
+                  onChange={(e) => setAiPromptDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleApplyAiPrompt();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setAiPromptOpen(false);
+                      window.setTimeout(() => aiPromptToggleBtnRef.current?.focus(), 0);
+                    }
+                  }}
+                  aria-label={translateWithFallback(
+                    locale,
+                    'flow.runbook.aiEditBtn',
+                    '让 AI 修改流程',
+                    'Edit with AI',
+                  )}
+                  placeholder={translateWithFallback(
+                    locale,
+                    'flow.runbook.aiPromptPlaceholder',
+                    '例如：加上流媒体解锁检测，或者已有协议直接测速不询问…',
+                    'e.g. Add streaming unlock check, or reuse existing protocols without prompting…',
+                  )}
+                  data-testid="flow-ai-prompt-input"
+                  className="flex-1 rounded bg-transparent px-1.5 py-0.5 text-[13px] text-[var(--rh-text-primary)] placeholder:text-[var(--rh-text-muted)]"
+                />
+                <button
+                  type="button"
+                  disabled={!aiPromptDraft.trim()}
+                  data-testid="flow-apply-ai-prompt-btn"
+                  onClick={handleApplyAiPrompt}
+                  className="h-7 shrink-0 cursor-pointer rounded-md bg-[var(--rh-text-primary)] px-3 text-[12px] font-medium text-[var(--rh-bg-canvas)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {translateWithFallback(locale, 'flow.runbook.aiApplyBtn', '更新', 'Apply')}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {errorMsg && (
+            <Alert variant="danger" data-testid="flow-error-banner" className="mb-3.5 py-2">
+              <AlertTriangleIcon className="h-4 w-4 shrink-0" />
+              <span className="min-w-0 flex-1 text-[12px]">{errorMsg}</span>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={t('core.agent.drawer.close')}
+                onClick={() => setErrorMsg('')}
+                className="h-6 w-6"
+              >
+                <XIcon className="h-3.5 w-3.5" />
+              </Button>
+            </Alert>
+          )}
+
+          {singBoxMissingPrompt && (
+            <Alert variant="warning" data-testid="flow-singbox-missing-banner" className="mb-3.5">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 text-[12px]">
+                <span>{t('storage.singBoxMissing')}</span>
                 <Button
                   type="button"
                   size="xs"
                   variant="primary"
-                  disabled={running}
-                  data-testid="flow-run-btn"
-                  onClick={handlePrimaryRunClick}
-                  className="gap-1"
+                  disabled={downloadingSingBox}
+                  data-testid="flow-inline-download-singbox-btn"
+                  onClick={() => void handleDownloadSingBoxInline()}
                 >
-                  {running ? (
+                  {downloadingSingBox ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
                   ) : (
-                    <PlayIcon className="h-3 w-3" />
+                    <DownloadIcon className="h-3 w-3" />
                   )}
                   <span>
-                    {running
-                      ? t('flow.topbar.running')
-                      : isCodeTrusted
-                        ? t('flow.topbar.run')
-                        : t('flow.topbar.reviewAndRun')}
+                    {downloadingSingBox
+                      ? t('storage.singBoxDownloading')
+                      : t('storage.singBoxDownloadBtn')}
                   </span>
                 </Button>
-              )}
-            </>
+              </div>
+            </Alert>
           )}
 
-          <Button
-            type="button"
-            size="xs"
-            variant={agentDrawerOpen ? 'agent' : 'outline'}
-            aria-pressed={agentDrawerOpen}
-            data-testid="flow-toggle-agent-btn"
-            onClick={handleToggleAgentBtn}
-            className="gap-1"
-          >
-            <BotIcon className="h-3.5 w-3.5" />
-            <span>{isZh ? 'AI 助手' : 'AI Assistant'}</span>
-          </Button>
-        </div>
-      </header>
-
-      {/* 3-Region Body: 208px Left Sidebar | Centered Linear Step Column | On-Demand 400px Right Inspector */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {sidebarOpen && (
-          <aside
-            data-testid="flow-sidebar"
-            aria-label={t('flow.sidebar.title')}
-            className="flex w-[208px] shrink-0 flex-col border-r border-[var(--rh-border-subtle)] bg-[var(--rh-bg-panel)]"
-          >
-            <div className="flex items-center justify-between px-3 pt-2.5 pb-1.5 text-[12px]">
-              <span className="font-semibold text-[var(--rh-text-primary)]">
-                {t('flow.sidebar.title')}
-              </span>
-              <span className="mono text-[11px] text-[var(--rh-text-muted)]">{flows.length}</span>
-            </div>
-            <div className="px-3 pb-2.5">
-              <Button
-                type="button"
-                size="xs"
-                variant="primary"
-                data-testid="flow-new-import-btn"
-                onClick={() => setNewModalOpen(true)}
-                className="w-full justify-center gap-1"
-              >
-                <PlusIcon className="h-3.5 w-3.5" />
-                <span>{t('flow.sidebar.newOrImport')}</span>
-              </Button>
-            </div>
-            <div className="flex-1 space-y-1.5 overflow-y-auto px-2.5 pb-4">
-              {loading && flows.length === 0 ? (
-                <div className="flex items-center justify-center py-6 text-[11.5px] text-[var(--rh-text-muted)]">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          {!loading && !activeFlow ? (
+            <div
+              data-testid="flow-empty-workspace"
+              className="mt-6 flex flex-col items-center justify-center gap-4 rounded-xl border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-6 py-12 text-center"
+            >
+              <div className="space-y-1.5">
+                <div className="text-[14px] font-medium text-[var(--rh-text-primary)]">
+                  {translateWithFallback(
+                    locale,
+                    'flow.runbook.quickStartTitle',
+                    '推荐从四步标准上线流程开始',
+                    'Start with 4-Step Host Onboarding',
+                  )}
                 </div>
-              ) : flows.length === 0 ? (
-                <div className="px-2 py-6 text-center text-[11.5px] leading-relaxed text-[var(--rh-text-muted)]">
-                  {t('flow.sidebar.empty')}
-                </div>
-              ) : (
-                flows.map((item) => {
-                  const selected = item.slug === activeSlug;
-                  const itemHosts = resolveBindingHosts(hosts, item.binding);
-                  const hostSummary =
-                    item.binding?.mode === 'dynamic'
-                      ? `${isZh ? '动态' : 'Dyn'} (${itemHosts.length})`
-                      : itemHosts.length > 1
-                        ? t('flow.hosts.selectedCount', { count: itemHosts.length })
-                        : (itemHosts[0]?.name ?? t('flow.hosts.noneSelected'));
-                  const ready = item.readOnly || item.trusted;
-                  const hasCron = (item.schedules ?? []).some((s) => s.enabled);
-
-                  return (
-                    <button
-                      key={item.slug}
-                      type="button"
-                      data-testid={`flow-sidebar-item-${item.slug}`}
-                      onClick={() => {
-                        if (running) return;
-                        setInspectorStepId(null);
-                        setRunUi(emptyRunUiState());
-                        void loadFlowDetail(item.slug);
-                      }}
-                      className={cn(
-                        'w-full cursor-pointer rounded-[var(--rh-radius-md)] border px-2.5 py-2 text-left transition-colors',
-                        selected
-                          ? 'border-[var(--rh-primary)] bg-[var(--rh-bg-surface)] shadow-[var(--rh-shadow-xs)]'
-                          : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)]/70 hover:bg-[var(--rh-bg-subtle)]',
-                      )}
-                    >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="truncate text-[12px] font-medium text-[var(--rh-text-primary)]">
-                          {localizeFlowName(item.slug, item.name, locale)}
-                        </span>
-                        <span
-                          className={cn(
-                            'h-1.5 w-1.5 shrink-0 rounded-full',
-                            ready ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-warning)]',
-                          )}
-                          aria-hidden="true"
-                        />
-                      </div>
-                      <div className="mt-1 flex items-center justify-between gap-1 text-[10.5px] text-[var(--rh-text-muted)]">
-                        <span className="truncate">{hostSummary}</span>
-                        <span className="shrink-0">
-                          {hasCron
-                            ? t('flow.topbar.schedule')
-                            : t('flow.sidebar.stepsCount', { count: item.stepCount })}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          </aside>
-        )}
-
-        {/* Center Main Column */}
-        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8">
-          <div className="mx-auto flex w-full max-w-[700px] flex-col gap-3.5">
-            {errorMsg && (
-              <Alert variant="danger" data-testid="flow-error-banner">
-                <AlertTriangleIcon className="h-4 w-4 shrink-0" />
-                <span className="min-w-0 flex-1 text-[12px]">{errorMsg}</span>
-                <Button
-                  type="button"
-                  size="icon"
-                  variant="ghost"
-                  aria-label={t('core.agent.drawer.close')}
-                  onClick={() => setErrorMsg('')}
-                  className="h-6 w-6"
-                >
-                  <XIcon className="h-3.5 w-3.5" />
-                </Button>
-              </Alert>
-            )}
-
-            {noticeMsg && (
-              <Alert variant="success" data-testid="flow-notice-banner" className="py-2 text-[12px]">
-                {noticeMsg}
-              </Alert>
-            )}
-
-            {singBoxMissingPrompt && (
-              <Alert variant="warning" data-testid="flow-singbox-missing-banner">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 text-[12px]">
-                  <span>{t('storage.singBoxMissing')}</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="primary"
-                    disabled={downloadingSingBox}
-                    data-testid="flow-inline-download-singbox-btn"
-                    onClick={() => void handleDownloadSingBoxInline()}
-                  >
-                    {downloadingSingBox ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <DownloadIcon className="h-3 w-3" />
-                    )}
-                    <span>
-                      {downloadingSingBox
-                        ? t('storage.singBoxDownloading')
-                        : t('storage.singBoxDownloadBtn')}
-                    </span>
-                  </Button>
-                </div>
-              </Alert>
-            )}
-
-            {!activeFlow ? (
-              <div
-                data-testid="flow-empty-workspace"
-                className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-6 py-14 text-center"
-              >
-                <FolderOpenIcon className="h-8 w-8 text-[var(--rh-primary)]" />
-                <div className="text-[13px] font-medium text-[var(--rh-text-primary)]">
-                  {t('flow.sidebar.empty')}
-                </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="primary"
-                  onClick={() => setNewModalOpen(true)}
-                >
-                  <PlusIcon className="h-3.5 w-3.5" />
-                  <span>{t('flow.sidebar.newOrImport')}</span>
-                </Button>
+                <p className="m-0 max-w-[440px] text-[13px] leading-relaxed text-[var(--rh-text-muted)]">
+                  {isZh
+                    ? '采集主机环境 · 评估 IP 与解锁 · 检查与部署 sing-box · 本机直连测速'
+                    : 'Inspect Host Environment · Assess IP & Unlock · Reconcile & Provision sing-box · Local Direct Speedtest'}
+                </p>
               </div>
-            ) : (
-              <>
-                {/* Optional Code Review Banner */}
-                {!isCodeTrusted && !isReadOnlyFlow && (
-                  <section
-                    data-testid="flow-code-review-banner"
-                    className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--rh-warning)]/60 bg-[var(--rh-bg-surface)] px-4 py-3 text-[12px]"
-                  >
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="font-semibold text-[var(--rh-warning)]">
-                        {t('flow.trust.bannerTitle')}
-                      </div>
-                      <div className="text-[11.5px] text-[var(--rh-text-muted)]">
-                        {t('flow.trust.bannerDesc')}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {isImported && (
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="agent"
-                          data-testid="flow-ask-ai-adapt-btn"
-                          onClick={() => {
-                            setInspectorStepId(null);
-                            onAskAgent({
-                              hostIds: resolvedHosts.map((h) => h.id),
-                              flowSlug: activeFlow.detail.summary.slug,
-                              flowName: titleDraft,
-                              prompt: isZh
-                                ? `请通读 @flow:${activeFlow.detail.summary.slug} 目录下的全部脚本文件，做安全审查并帮我适配当前选中主机。`
-                                : `Please inspect all scripts in @flow:${activeFlow.detail.summary.slug}, audit for safety, and adapt them to my selected hosts.`,
-                            });
-                          }}
-                        >
-                          <BotIcon className="h-3 w-3" />
-                          <span>{t('flow.trust.askAiAdaptBtn')}</span>
-                        </Button>
-                      )}
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        data-testid="flow-review-diff-btn"
-                        onClick={() => void openTrustDiffModal(null)}
-                      >
-                        {t('flow.trust.reviewBtn')}
-                      </Button>
-                    </div>
-                  </section>
-                )}
-
-                {/* Optional Undo AI Change Bar */}
-                {activeFlow.detail.summary.hasUndo && (
-                  <div
-                    data-testid="flow-undo-ai-bar"
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)]/30 px-3.5 py-2 text-[12px]"
-                  >
-                    <span className="text-[var(--rh-text-primary)]">
-                      {t('flow.undo.bannerText')}
-                    </span>
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="flow-undo-ai-btn"
-                      onClick={() => void handleUndoAiChange()}
-                      className="shrink-0 gap-1"
-                    >
-                      <RotateCcwIcon className="h-3 w-3" />
-                      <span>{t('flow.undo.btn')}</span>
-                    </Button>
-                  </div>
-                )}
-
-                {/* 1-Row Target Host Bar + Inline Host Picker Popover */}
-                <section
-                  data-testid="flow-hosts-bar"
-                  className="relative rounded-xl border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]"
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={creatingOnboarding}
+                  data-testid="flow-empty-create-onboarding-btn"
+                  onClick={() => void handleQuickCreateOnboarding()}
+                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--rh-text-primary)] px-3.5 text-[13px] font-medium text-[var(--rh-bg-canvas)] hover:opacity-90 disabled:opacity-50"
                 >
-                  <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                      <span className="inline-flex shrink-0 items-center gap-1.5 text-[12px] font-medium text-[var(--rh-text-muted)]">
-                        <ServerIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
-                        <span>{t('flow.hosts.label')}</span>
-                      </span>
-
-                      <div
-                        data-testid="flow-hosts-summary"
-                        className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden"
-                      >
-                        {currentBinding.mode === 'dynamic' ? (
-                          <Badge
-                            variant="primary"
-                            data-testid="flow-hosts-dynamic-badge"
-                            className="truncate"
-                          >
-                            {t('flow.hosts.modeDynamic')} ·{' '}
-                            {(currentBinding.selector?.tags ?? []).join(' + ') ||
-                              (isZh ? '全部在线' : 'All Online')}{' '}
-                            · {t('flow.hosts.matchedCount', { count: resolvedHosts.length })}
-                          </Badge>
-                        ) : resolvedHosts.length === 0 ? (
-                          <span className="truncate text-[12px] text-[var(--rh-warning)]">
-                            {t('flow.hosts.noneSelected')}
-                          </span>
-                        ) : (
-                          <>
-                            {resolvedHosts.slice(0, 2).map((h) => {
-                              const online = isHostOnlineStatus(h.status);
-                              const safeAddr = !hasCjk(h.host) ? stripCjkInMono(h.host) : '';
-                              return (
-                                <span
-                                  key={h.id}
-                                  data-testid={`flow-host-chip-${h.id}`}
-                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-2 py-0.5 text-[12px]"
-                                >
-                                  <span
-                                    className={cn(
-                                      'h-1.5 w-1.5 shrink-0 rounded-full',
-                                      online ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-danger)]',
-                                    )}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="font-medium text-[var(--rh-text-primary)]">
-                                    {h.name}
-                                  </span>
-                                  {safeAddr && (
-                                    <span className="mono hidden text-[11px] text-[var(--rh-text-muted)] sm:inline">
-                                      {safeAddr}
-                                    </span>
-                                  )}
-                                </span>
-                              );
-                            })}
-                            {resolvedHosts.length > 2 && (
-                              <Badge variant="neutral" className="mono shrink-0">
-                                +{resolvedHosts.length - 2}
-                              </Badge>
-                            )}
-                          </>
-                        )}
-                      </div>
-                    </div>
-
-                    <Button
-                      type="button"
-                      size="xs"
-                      variant="outline"
-                      data-testid="flow-hosts-picker-btn"
-                      onClick={() => {
-                        setHostPickerTab(currentBinding.mode === 'dynamic' ? 'dynamic' : 'static');
-                        setHostPopoverOpen((v) => !v);
-                      }}
-                      className="shrink-0 gap-1"
-                    >
-                      <span>{t('flow.hosts.selectPlaceholder').replace(/…$/, '')}</span>
-                      <span className="mono text-[11px] text-[var(--rh-text-muted)]">
-                        ({hosts.length})
-                      </span>
-                    </Button>
-                  </div>
-
-                  {/* Multi-Host First-Host Acceptance Strip (Zero banned jargon!) */}
-                  {showFirstHostAccept && (
-                    <div
-                      data-testid="flow-first-host-accept-bar"
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-b-xl border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-panel)] px-4 py-2 text-[11.5px]"
-                    >
-                      <label className="flex cursor-pointer items-center gap-2 text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]">
-                        <Checkbox
-                          checked={Boolean(currentBinding.canaryFirst)}
-                          data-testid="flow-first-host-accept-check"
-                          onCheckedChange={(checked) =>
-                            void persistBinding({
-                              ...currentBinding,
-                              slug: activeFlow.detail.summary.slug,
-                              canaryFirst: Boolean(checked),
-                            })
-                          }
-                        />
-                        <span className="font-medium text-[var(--rh-text-primary)]">
-                          {t('flow.hosts.firstHostAccept')}
-                        </span>
-                        <span className="text-[var(--rh-text-muted)]">
-                          {t('flow.hosts.firstHostAcceptHint')}
-                        </span>
-                      </label>
-                    </div>
-                  )}
-
-                  {/* Lightweight Inline Host Picker Popover */}
-                  {hostPopoverOpen && (
-                    <div
-                      data-testid="flow-host-popover"
-                      className="absolute right-0 top-full z-30 mt-1.5 w-full max-w-[500px] overflow-hidden rounded-xl border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] shadow-[var(--rh-shadow-lg)]"
-                    >
-                      <div className="flex items-center justify-between border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-panel)] px-3 py-2 text-[11.5px]">
-                        <div className="inline-flex rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] p-0.5">
-                          <button
-                            type="button"
-                            data-testid="flow-hp-tab-static"
-                            onClick={() => setHostPickerTab('static')}
-                            className={cn(
-                              'cursor-pointer rounded px-2.5 py-0.5 font-medium',
-                              hostPickerTab === 'static'
-                                ? 'bg-[var(--rh-primary)] text-white'
-                                : 'text-[var(--rh-text-muted)]',
-                            )}
-                          >
-                            {t('flow.hosts.modeStatic')}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="flow-hp-tab-dynamic"
-                            onClick={() => setHostPickerTab('dynamic')}
-                            className={cn(
-                              'cursor-pointer rounded px-2.5 py-0.5 font-medium',
-                              hostPickerTab === 'dynamic'
-                                ? 'bg-[var(--rh-primary)] text-white'
-                                : 'text-[var(--rh-text-muted)]',
-                            )}
-                          >
-                            {t('flow.hosts.modeDynamic')}
-                          </button>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-[var(--rh-text-muted)]">
-                            {hostPickerTab === 'dynamic'
-                              ? t('flow.hosts.matchedCount', { count: resolvedHosts.length })
-                              : t('flow.hosts.selectedCount', {
-                                  count:
-                                    currentBinding.mode === 'static'
-                                      ? currentBinding.hostIds.length
-                                      : 0,
-                                })}
-                          </span>
-                          <Button
-                            type="button"
-                            size="icon"
-                            variant="ghost"
-                            aria-label={t('core.agent.drawer.close')}
-                            data-testid="flow-hp-close-btn"
-                            onClick={() => setHostPopoverOpen(false)}
-                            className="h-6 w-6"
-                          >
-                            <XIcon className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </div>
-
-                      <div className="max-h-[320px] space-y-2.5 overflow-y-auto p-3 text-[12px]">
-                        {hostPickerTab === 'static' ? (
-                          <>
-                            <div className="relative flex items-center">
-                              <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-                              <Input
-                                value={hostSearch}
-                                onChange={(e) => setHostSearch(e.target.value)}
-                                placeholder={t('flow.hosts.searchPlaceholder')}
-                                data-testid="flow-hp-search-input"
-                                className="h-7 pl-8 text-[11.5px]"
-                              />
-                            </div>
-                            {allHostTags.length > 0 && (
-                              <div className="flex flex-wrap gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setHostTagFilter('')}
-                                  className={cn(
-                                    'cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px]',
-                                    !hostTagFilter
-                                      ? 'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-brand-text)]'
-                                      : 'border-[var(--rh-border-subtle)] text-[var(--rh-text-muted)]',
-                                  )}
-                                >
-                                  {isZh ? '全部' : 'All'}
-                                </button>
-                                {allHostTags.map((tag) => (
-                                  <button
-                                    key={tag}
-                                    type="button"
-                                    onClick={() =>
-                                      setHostTagFilter((prev) => (prev === tag ? '' : tag))
-                                    }
-                                    className={cn(
-                                      'cursor-pointer rounded-full border px-2 py-0.5 text-[10.5px]',
-                                      hostTagFilter === tag
-                                        ? 'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-brand-text)]'
-                                        : 'border-[var(--rh-border-subtle)] text-[var(--rh-text-muted)]',
-                                    )}
-                                  >
-                                    {tag}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                            <div className="max-h-[190px] divide-y divide-[var(--rh-border-subtle)] overflow-y-auto rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)]">
-                              {filteredPopoverHosts.map((h) => {
-                                const selected =
-                                  currentBinding.mode === 'static' &&
-                                  currentBinding.hostIds.includes(h.id);
-                                return (
-                                  <button
-                                    key={h.id}
-                                    type="button"
-                                    data-testid={`flow-hp-host-${h.id}`}
-                                    onClick={() => {
-                                      const curIds =
-                                        currentBinding.mode === 'static'
-                                          ? currentBinding.hostIds
-                                          : [];
-                                      const nextIds = selected
-                                        ? curIds.filter((id) => id !== h.id)
-                                        : [...curIds, h.id];
-                                      void persistBinding({
-                                        ...currentBinding,
-                                        slug: activeFlow.detail.summary.slug,
-                                        mode: 'static',
-                                        hostIds: nextIds,
-                                      });
-                                    }}
-                                    className={cn(
-                                      'flex w-full cursor-pointer items-center justify-between gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--rh-bg-subtle)]',
-                                      selected && 'bg-[var(--rh-primary-soft)]/35',
-                                    )}
-                                  >
-                                    <div className="flex min-w-0 items-center gap-2">
-                                      <span
-                                        className={cn(
-                                          'inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px]',
-                                          selected
-                                            ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-white'
-                                            : 'border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]',
-                                        )}
-                                      >
-                                        {selected ? '✓' : ''}
-                                      </span>
-                                      <span
-                                        className={cn(
-                                          'h-1.5 w-1.5 shrink-0 rounded-full',
-                                          isHostOnlineStatus(h.status)
-                                            ? 'bg-[var(--rh-success)]'
-                                            : 'bg-[var(--rh-danger)]',
-                                        )}
-                                      />
-                                      <span className="truncate font-medium text-[var(--rh-text-primary)]">
-                                        {h.name}
-                                      </span>
-                                      {h.region && (
-                                        <span className="truncate text-[11px] text-[var(--rh-text-muted)]">
-                                          {h.region}
-                                        </span>
-                                      )}
-                                    </div>
-                                    {!hasCjk(h.host) && (
-                                      <span className="mono shrink-0 text-[11px] text-[var(--rh-text-muted)]">
-                                        {stripCjkInMono(h.host)}
-                                      </span>
-                                    )}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </>
-                        ) : (
-                          <div className="space-y-2.5">
-                            <div className="flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                data-testid="flow-hp-dyn-all"
-                                onClick={() =>
-                                  void persistBinding({
-                                    ...currentBinding,
-                                    slug: activeFlow.detail.summary.slug,
-                                    mode: 'dynamic',
-                                    hostIds: [],
-                                    selector: { tags: [], onlineOnly: true },
-                                  })
-                                }
-                                className={cn(
-                                  'cursor-pointer rounded-[var(--rh-radius-sm)] border px-2.5 py-1 text-[11.5px] font-medium',
-                                  currentBinding.mode === 'dynamic' &&
-                                    (currentBinding.selector?.tags ?? []).length === 0
-                                    ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-white'
-                                    : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] text-[var(--rh-text-secondary)]',
-                                )}
-                              >
-                                {isZh ? '全部在线主机' : 'All Online Hosts'}
-                              </button>
-                              {allHostTags.map((tag) => {
-                                const activeTag =
-                                  currentBinding.mode === 'dynamic' &&
-                                  (currentBinding.selector?.tags ?? []).includes(tag);
-                                return (
-                                  <button
-                                    key={tag}
-                                    type="button"
-                                    data-testid={`flow-hp-dyn-tag-${tag}`}
-                                    onClick={() =>
-                                      void persistBinding({
-                                        ...currentBinding,
-                                        slug: activeFlow.detail.summary.slug,
-                                        mode: 'dynamic',
-                                        hostIds: [],
-                                        selector: {
-                                          tags: activeTag ? [] : [tag],
-                                          onlineOnly: currentBinding.selector?.onlineOnly !== false,
-                                        },
-                                      })
-                                    }
-                                    className={cn(
-                                      'cursor-pointer rounded-[var(--rh-radius-sm)] border px-2.5 py-1 text-[11.5px] font-medium',
-                                      activeTag
-                                        ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-white'
-                                        : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] text-[var(--rh-text-secondary)]',
-                                    )}
-                                  >
-                                    {tag}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                            <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-[var(--rh-text-secondary)]">
-                              <Checkbox
-                                checked={currentBinding.selector?.onlineOnly !== false}
-                                onCheckedChange={(checked) =>
-                                  void persistBinding({
-                                    ...currentBinding,
-                                    slug: activeFlow.detail.summary.slug,
-                                    mode: 'dynamic',
-                                    hostIds: [],
-                                    selector: {
-                                      ...(currentBinding.selector ?? {}),
-                                      onlineOnly: Boolean(checked),
-                                    },
-                                  })
-                                }
-                              />
-                              <span>{t('flow.hosts.onlineOnly')}</span>
-                            </label>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </section>
-
-                {/* Compact In-Place Run Status Panel */}
-                {runUi.status !== 'idle' && (
-                  <section
-                    data-testid="flow-run-status-panel"
-                    className="overflow-hidden rounded-xl border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[12px]"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 bg-[var(--rh-bg-panel)] px-4 py-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={cn(
-                            'h-2 w-2 shrink-0 rounded-full',
-                            isFlowStatusPassed(runUi.status)
-                              ? 'bg-[var(--rh-success)]'
-                              : isFlowStatusFailed(runUi.status)
-                                ? 'bg-[var(--rh-danger)]'
-                                : isFlowStatusPaused(runUi.status)
-                                  ? 'bg-[var(--rh-warning)]'
-                                  : 'bg-[var(--rh-primary)]',
-                          )}
-                        />
-                        <span className="truncate font-medium text-[var(--rh-text-primary)]">
-                          {t(`flow.run.status.${normalizeFlowStatus(runUi.status)}`)}
-                          {runUi.summary ? ` · ${runUi.summary}` : ''}
-                        </span>
-                      </div>
-
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {runUi.canaryPaused && (
-                          <>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="primary"
-                              data-testid="flow-rollout-remaining-btn"
-                              onClick={() => void handleResumeRollout(true)}
-                            >
-                              {t('flow.hosts.rolloutRemaining', {
-                                count: Math.max(1, runUi.hostIds.length - 1),
-                              })}
-                            </Button>
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              data-testid="flow-abort-rollout-btn"
-                              onClick={() => void handleResumeRollout(false)}
-                            >
-                              {t('flow.hosts.abortRollout')}
-                            </Button>
-                          </>
-                        )}
-                        {!running && (
-                          <Button
-                            type="button"
-                            size="xs"
-                            variant="ghost"
-                            onClick={() => setRunUi(emptyRunUiState())}
-                          >
-                            {t('core.agent.drawer.close')}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-
-                    {runUi.hostIds.length > 1 && (
-                      <div
-                        data-testid="flow-host-matrix"
-                        className="flex flex-wrap items-center gap-1.5 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-4 py-2"
-                      >
-                        {runUi.hostIds.map((hid) => {
-                          const hObj = hosts.find((x) => x.id === hid);
-                          const st = normalizeFlowStatus(runUi.hostStatus[hid] || 'pending');
-                          const isSelectedHost = activeMatrixHostId === hid;
-                          return (
-                            <button
-                              key={hid}
-                              type="button"
-                              data-testid={`flow-matrix-host-${hid}`}
-                              onClick={() => setSelectedMatrixHostId(hid)}
-                              className={cn(
-                                'inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border px-2 py-0.5 text-[11px] font-medium',
-                                isSelectedHost
-                                  ? 'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)]/50 text-[var(--rh-brand-text)]'
-                                  : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-secondary)]',
-                              )}
-                            >
-                              <span>{hObj?.name || hid}</span>
-                              <span
-                                className={cn(
-                                  'mono',
-                                  st === 'passed' && 'text-[var(--rh-success)]',
-                                  st === 'failed' && 'text-[var(--rh-danger)]',
-                                  st === 'running' && 'text-[var(--rh-primary)]',
-                                )}
-                              >
-                                {st === 'passed'
-                                  ? 'OK'
-                                  : st === 'failed'
-                                    ? 'ERR'
-                                    : st === 'running'
-                                      ? '...'
-                                      : '--'}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </section>
-                )}
-
-                {/* ONE Straight Linear Step List (Zero 4-box splitting!) */}
-                <section
-                  data-testid="flow-steps-list"
-                  className="divide-y divide-[var(--rh-border-subtle)] overflow-hidden rounded-xl border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]"
-                >
-                  {steps.length === 0 ? (
-                    <div className="px-4 py-10 text-center text-[12px] text-[var(--rh-text-muted)]">
-                      {isZh
-                        ? '暂无步骤，点击下方「添加步骤」或在右侧 AI 助手描述。'
-                        : 'No steps yet. Click Add Step below or ask AI Assistant.'}
-                    </div>
+                  {creatingOnboarding ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    steps.map((step, idx) => {
-                      const enabled = isStepEnabled(step);
-                      const locStep = localizeStepDisplay(step, locale);
-                      const kindBadge = formatStepKindBadge(step.kind, locale);
-                      const stepRec = getStepRunRec(step);
-                      const stepStatus = stepRec?.status ? normalizeFlowStatus(stepRec.status) : '';
-                      const selected = inspectorStepId === step.id;
-                      const stepUri = extractStepUri(stepRec, runUi.artifacts);
-                      const subtitle =
-                        locStep.description ||
-                        (step.entry ? step.entry : step.uses || step.agentRule || '');
-
-                      return (
-                        <div
-                          key={step.id}
-                          data-testid={`flow-step-row-${step.id}`}
-                          data-step-status={stepStatus || 'idle'}
-                          onClick={() => openInspector(step.id, 'params')}
-                          className={cn(
-                            'cursor-pointer px-4 py-3 transition-colors',
-                            selected
-                              ? 'bg-[var(--rh-primary-soft)]/30'
-                              : 'hover:bg-[var(--rh-bg-subtle)]/70',
-                            !enabled && 'opacity-55',
-                          )}
-                        >
-                          <div className="flex items-start gap-2.5">
-                            <div
-                              className="mt-0.5 shrink-0"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <Checkbox
-                                checked={enabled}
-                                aria-label={locStep.title}
-                                data-testid={`flow-step-toggle-${step.id}`}
-                                onCheckedChange={(checked) =>
-                                  void handleToggleStepEnabled(step, Boolean(checked))
-                                }
-                              />
-                            </div>
-
-                            {/* Live Step Number / State Indicator */}
-                            <span
-                              className={cn(
-                                'mono inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold',
-                                !enabled
-                                  ? 'border border-dashed border-[var(--rh-border-default)] text-[var(--rh-text-muted)]'
-                                  : stepStatus === 'running'
-                                    ? 'border border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] text-[var(--rh-primary)]'
-                                    : stepStatus === 'passed' || stepStatus === 'done'
-                                      ? 'bg-[var(--rh-success)] text-white'
-                                      : stepStatus === 'failed'
-                                        ? 'bg-[var(--rh-danger)] text-white'
-                                        : 'border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] text-[var(--rh-text-muted)]',
-                              )}
-                            >
-                              {!enabled ? (
-                                '-'
-                              ) : stepStatus === 'running' ? (
-                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                              ) : stepStatus === 'passed' || stepStatus === 'done' ? (
-                                <CheckIcon className="h-3.5 w-3.5" />
-                              ) : stepStatus === 'failed' ? (
-                                <XIcon className="h-3.5 w-3.5" />
-                              ) : (
-                                idx + 1
-                              )}
-                            </span>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center justify-between gap-2">
-                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                  <Badge
-                                    variant={kindBadge.variant}
-                                    data-testid={`flow-step-kind-${step.id}`}
-                                    className="shrink-0 px-1.5 py-0 text-[10px]"
-                                  >
-                                    {kindBadge.label}
-                                  </Badge>
-                                  <span className="truncate text-[13px] font-medium text-[var(--rh-text-primary)]">
-                                    {locStep.title}
-                                  </span>
-                                </div>
-                                <div className="flex shrink-0 items-center gap-1.5 text-[11px]">
-                                  {!enabled && (
-                                    <span className="text-[var(--rh-text-muted)]">
-                                      {t('flow.step.disabled')}
-                                    </span>
-                                  )}
-                                  <ChevronRightIcon
-                                    className="h-4 w-4 text-[var(--rh-text-muted)]"
-                                    aria-hidden="true"
-                                  />
-                                </div>
-                              </div>
-
-                              {subtitle && (
-                                <div
-                                  className={cn(
-                                    'mt-0.5 truncate text-[11.5px] text-[var(--rh-text-muted)]',
-                                    !hasCjk(subtitle) && step.entry === subtitle && 'mono',
-                                  )}
-                                >
-                                  {subtitle}
-                                </div>
-                              )}
-
-                              {/* In-Place Passed Result + Inline URI/QR + Logs Link */}
-                              {(stepStatus === 'passed' || stepStatus === 'done') && stepRec && (
-                                <div
-                                  data-testid={`flow-step-result-${step.id}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="mt-2 space-y-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-base)] px-3 py-2 text-[11.5px]"
-                                >
-                                  <div className="flex flex-wrap items-center justify-between gap-2">
-                                    <span className="min-w-0 flex-1 font-medium text-[var(--rh-text-primary)]">
-                                      {stepRec.summary || t('flow.run.status.passed')}
-                                    </span>
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                      {stepUri && (
-                                        <>
-                                          <Button
-                                            type="button"
-                                            size="xs"
-                                            variant="outline"
-                                            data-testid={`flow-step-copy-uri-${step.id}`}
-                                            onClick={() => {
-                                              void copyTextSafe(stepUri);
-                                              setCopiedStepId(step.id);
-                                              window.setTimeout(() => setCopiedStepId(''), 1500);
-                                            }}
-                                            className="h-6 px-2 text-[10.5px]"
-                                          >
-                                            <CopyIcon className="h-3 w-3" />
-                                            <span>
-                                              {copiedStepId === step.id
-                                                ? t('flow.step.copied')
-                                                : t('flow.step.copyUri')}
-                                            </span>
-                                          </Button>
-                                          <Button
-                                            type="button"
-                                            size="xs"
-                                            variant="outline"
-                                            data-testid={`flow-step-qr-${step.id}`}
-                                            onClick={() => {
-                                              if (inlineQrStepId === step.id) {
-                                                setInlineQrStepId('');
-                                                setInlineQrDataUri('');
-                                              } else {
-                                                setInlineQrStepId(step.id);
-                                                void generateOfflineQrDataUri(stepUri).then(
-                                                  setInlineQrDataUri,
-                                                );
-                                              }
-                                            }}
-                                            className="h-6 px-2 text-[10.5px]"
-                                          >
-                                            <QrCodeIcon className="h-3 w-3" />
-                                            <span>{t('flow.step.showQr')}</span>
-                                          </Button>
-                                        </>
-                                      )}
-                                      {stepRec.durationMs > 0 && (
-                                        <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
-                                          {stepRec.durationMs}ms
-                                        </span>
-                                      )}
-                                      <button
-                                        type="button"
-                                        data-testid={`flow-step-logs-link-${step.id}`}
-                                        onClick={() => openInspector(step.id, 'output')}
-                                        className="cursor-pointer font-medium text-[var(--rh-primary)] hover:underline"
-                                      >
-                                        {t('flow.step.viewLogs')}
-                                      </button>
-                                    </div>
-                                  </div>
-                                  {inlineQrStepId === step.id && inlineQrDataUri && (
-                                    <div className="flex justify-center pt-1">
-                                      <img
-                                        src={inlineQrDataUri}
-                                        alt={t('flow.step.showQr')}
-                                        data-testid={`flow-step-qr-img-${step.id}`}
-                                        className="h-[152px] w-[152px] rounded border border-[var(--rh-border-subtle)] bg-white p-1"
-                                      />
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-
-                              {/* In-Place Failure Recovery Bar */}
-                              {stepStatus === 'failed' && stepRec && (
-                                <div
-                                  data-testid={`flow-step-failure-bar-${step.id}`}
-                                  onClick={(e) => e.stopPropagation()}
-                                  className="mt-2 space-y-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-danger)]/50 bg-[var(--rh-danger-soft)]/30 px-3 py-2.5 text-[11.5px]"
-                                >
-                                  <div className="font-medium text-[var(--rh-danger)]">
-                                    {stepRec.summary || t('flow.run.status.failed')}
-                                  </div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="primary"
-                                      data-testid={`flow-fail-retry-${step.id}`}
-                                      onClick={() => void executeFlowRun({ startFromStepId: step.id })}
-                                    >
-                                      {t('flow.step.retryBtn')}
-                                    </Button>
-                                    {idx < steps.length - 1 && (
-                                      <Button
-                                        type="button"
-                                        size="xs"
-                                        variant="outline"
-                                        data-testid={`flow-fail-skip-${step.id}`}
-                                        onClick={() =>
-                                          void executeFlowRun({
-                                            startFromStepId: steps[idx + 1].id,
-                                          })
-                                        }
-                                      >
-                                        {t('flow.step.skipContinueBtn')}
-                                      </Button>
-                                    )}
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="outline"
-                                      data-testid={`flow-fail-script-${step.id}`}
-                                      onClick={() => openInspector(step.id, 'files')}
-                                    >
-                                      {t('flow.step.viewScriptBtn')}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="agent"
-                                      data-testid={`flow-fail-rescue-${step.id}`}
-                                      onClick={() => {
-                                        setInspectorStepId(null);
-                                        onAskAgent({
-                                          hostIds: activeMatrixHostId
-                                            ? [activeMatrixHostId]
-                                            : resolvedHosts.map((h) => h.id),
-                                          flowSlug: activeFlow.detail.summary.slug,
-                                          flowName: titleDraft,
-                                          flowRunId: runUi.runId || undefined,
-                                          flowStepId: step.id,
-                                          stepTitle: locStep.title,
-                                          errorExcerpt: stepRec.logText || stepRec.summary || '',
-                                          prompt: isZh
-                                            ? `流程 @flow:${activeFlow.detail.summary.slug} 在步骤「${locStep.title}」执行失败，请诊断日志并帮我通过 flow_upsert 修复。`
-                                            : `Flow @flow:${activeFlow.detail.summary.slug} failed at step "${locStep.title}". Please diagnose the logs and fix it via flow_upsert.`,
-                                        });
-                                      }}
-                                    >
-                                      <BotIcon className="h-3 w-3" />
-                                      <span>{t('flow.step.askAiRescueBtn')}</span>
-                                    </Button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
-                </section>
-
-                {/* Single Clean Bottom Add Step CTA */}
-                <div className="flex justify-center pt-1 pb-8">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-testid="flow-add-step-btn"
-                    onClick={() => setAddStepModalOpen(true)}
-                    className="gap-1.5 border-dashed px-4 text-[12px] text-[var(--rh-text-secondary)] hover:border-[var(--rh-primary)] hover:text-[var(--rh-primary)]"
-                  >
                     <PlusIcon className="h-3.5 w-3.5" />
-                    <span>{t('flow.step.addBtn')}</span>
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
-        </main>
-      </div>
+                  )}
+                  <span>
+                    {translateWithFallback(
+                      locale,
+                      'flow.runbook.quickStartBtn',
+                      '一键创建四步上线流程',
+                      'Create 4-Step Onboarding Flow',
+                    )}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewModalOpen(true)}
+                  className="h-8 cursor-pointer rounded-lg border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-3 text-[13px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
+                >
+                  {translateWithFallback(locale, 'flow.runbook.newFlowTitle', '新建流程', 'New Flow')}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <section
+                data-testid="flow-steps-list"
+                aria-label={translateWithFallback(
+                  locale,
+                  'flow.runbook.stepsRegionAria',
+                  '执行步骤',
+                  'Runbook Steps',
+                )}
+                className="divide-y divide-[var(--rh-border-subtle)] overflow-hidden rounded-xl border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]"
+              >
+                {loading && steps.length === 0 ? (
+                  <div className="flex items-center justify-center py-12 text-[var(--rh-text-muted)]">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  </div>
+                ) : (
+                  activeFlow &&
+                  steps.map((step) => {
+                    const stepRec = getStepRunRec(step);
+                    const jumpHostId =
+                      stepRec?.hostId && stepRec.hostId !== '__aggregate__'
+                        ? stepRec.hostId
+                        : effectiveHostId;
+                    return (
+                      <FlowStepRow
+                        key={step.id}
+                        locale={locale}
+                        slug={activeFlow.detail.summary.slug}
+                        step={step}
+                        stepRec={stepRec}
+                        isPriorCheckpoint={activePriorStepSet.has(step.id)}
+                        isThisRunning={running && runningStepId === step.id}
+                        stepElapsedMs={stepElapsedMs}
+                        liveLogs={runUi.logsByStep[step.id] ?? ''}
+                        artifacts={runUi.artifacts}
+                        allFiles={activeFlow.detail.files}
+                        expandedOverride={
+                          step.id in expandedSteps ? expandedSteps[step.id] : undefined
+                        }
+                        sheetTabOverride={stepSheetTabs[step.id]}
+                        copiedUri={copiedStepId === step.id}
+                        inlineQrOpen={inlineQrStepId === step.id}
+                        inlineQrDataUri={inlineQrStepId === step.id ? inlineQrDataUri : ''}
+                        running={running}
+                        resolvingChoice={
+                          resolvingChoice?.stepId === step.id ? resolvingChoice.choice : ''
+                        }
+                        choiceError={choiceError}
+                        onToggleExpand={(nextOpen) =>
+                          setExpandedSteps((prev) => ({ ...prev, [step.id]: nextOpen }))
+                        }
+                        onChangeTab={(nextTab) =>
+                          setStepSheetTabs((prev) => ({ ...prev, [step.id]: nextTab }))
+                        }
+                        onResolveChoice={(choice) => void handleResolveChoice(step.id, choice)}
+                        onCopyUri={(uri) => handleCopyStepUri(step.id, uri)}
+                        onToggleQr={(uri) => handleToggleStepQr(step.id, uri)}
+                        onRetryStep={() => void executeFlowRun({ startFromStepId: step.id })}
+                        onJumpToHost={
+                          onJumpToHost && jumpHostId
+                            ? () => {
+                                onJumpToHost(jumpHostId);
+                              }
+                            : undefined
+                        }
+                        onOpenSubscriptions={onOpenSubscriptions}
+                        onApplyRescue={(stepTitle, diagnosis) => {
+                          onAskAgent({
+                            hostIds: effectiveHostId ? [effectiveHostId] : [],
+                            flowSlug: activeFlow.detail.summary.slug,
+                            flowName: flowDisplayTitle,
+                            flowRunId: runUi.runId || undefined,
+                            flowStepId: step.id,
+                            stepTitle,
+                            errorExcerpt:
+                              diagnosis.stderrTail ||
+                              stepRec?.logText ||
+                              stepRec?.summary ||
+                              '',
+                            prompt: isZh
+                              ? `流程 @flow:${activeFlow.detail.summary.slug} 在步骤「${stepTitle}」执行失败。${diagnosis.fixNote} 请帮我适配并从该步骤继续执行。`
+                              : `Flow @flow:${activeFlow.detail.summary.slug} failed at step "${stepTitle}". ${diagnosis.fixNote} Please adapt this step and resume.`,
+                          });
+                        }}
+                      />
+                    );
+                  })
+                )}
+              </section>
 
-      {/* Centered Step Detail Modal (never squeezes step list or conflicts with AI Drawer) */}
-      {activeFlow && inspectorStep && (
-        <FlowStepInspector
-          locale={locale}
-          slug={activeFlow.detail.summary.slug}
-          dirPath={activeFlow.detail.summary.dirPath}
-          step={inspectorStep}
-          stepIndex={inspectorStepIndex}
-          totalSteps={steps.length}
-          flowParams={activeFlow.detail.spec.params ?? []}
-          bindingParams={currentBinding.params ?? {}}
-          allFiles={activeFlow.detail.files}
-          credentials={credentials}
-          resolvedHosts={resolvedHosts}
-          activeTab={inspectorTab}
-          stepRunRecord={getStepRunRec(inspectorStep)}
-          liveLogs={runUi.logsByStep[inspectorStep.id] ?? ''}
-          artifacts={runUi.artifacts}
-          reusedPrior={runUi.reusedPrior}
-          running={running}
-          onChangeTab={setInspectorTab}
-          onClose={() => setInspectorStepId(null)}
-          onPatchStep={handlePatchStep}
-          onUpdateBindingParams={async (nextParams) => {
-            await persistBinding({
-              ...currentBinding,
-              slug: activeFlow.detail.summary.slug,
-              params: nextParams,
-            });
-          }}
-          onMoveStep={(dir) => handleMoveStep(inspectorStep.id, dir)}
-          onDeleteStep={() => handleDeleteStep(inspectorStep.id)}
-          onRunOnlyStep={(sid) => {
-            if (!isCodeTrusted) {
-              void openTrustDiffModal({ onlyStepId: sid });
-            } else {
-              void executeFlowRun({ onlyStepId: sid });
-            }
-          }}
-          onFileSaved={async () => {
-            await loadFlowDetail(activeFlow.detail.summary.slug);
-            const list = await FlowApi.listFlows().catch(() => null);
-            if (list) setFlows(list);
-          }}
-        />
-      )}
+              <div
+                data-testid="flow-footnote"
+                className="mt-3 flex items-center justify-between gap-3 px-1 text-[12px] text-[var(--rh-text-muted)]"
+              >
+                <span>
+                  {translateWithFallback(
+                    locale,
+                    'flow.runbook.footnote',
+                    '全程复用单条 SSH 连接，本机直连测速绕过系统代理',
+                    'Reuses a single SSH connection; local direct speedtest bypasses system proxy',
+                  )}
+                </span>
+                {hasRunActivity && (
+                  <button
+                    type="button"
+                    data-testid="flow-reset-btn"
+                    onClick={resetRunState}
+                    className="shrink-0 cursor-pointer rounded text-[var(--rh-text-muted)] transition-colors hover:text-[var(--rh-text-primary)]"
+                  >
+                    {translateWithFallback(locale, 'flow.runbook.resetBtn', '重置状态', 'Reset')}
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </main>
 
-      {/* Focused Modals */}
-      <NewOrImportFlowModal
+      <NewFlowModal
         open={newModalOpen}
         onOpenChange={setNewModalOpen}
         locale={locale}
         templates={templates}
         onCreated={(created) => {
+          activeSlugRef.current = created.detail.summary.slug;
+          prevLoadedSlugRef.current = created.detail.summary.slug;
           setActiveFlow(created);
           setActiveSlug(created.detail.summary.slug);
-          setTitleDraft(
-            localizeFlowName(created.detail.summary.slug, created.detail.spec.name, locale),
-          );
-          setRunUi(emptyRunUiState());
+          setReconcilePolicy(extractPolicyFromBinding(created.binding));
+          resetRunState();
           void FlowApi.listFlows().then(setFlows).catch(() => {});
         }}
-        onAskAiCreate={(prompt) => {
-          setInspectorStepId(null);
-          onAskAgent({
-            hostIds: resolvedHosts.map((h) => h.id),
-            prompt,
-          });
-        }}
-      />
-
-      <TrustDiffModal
-        open={trustModalOpen}
-        onOpenChange={setTrustModalOpen}
-        locale={locale}
-        report={trustModalReport}
-        busy={trustBusy}
-        errorMsg={trustError}
-        onTrustAndRun={(digest) => void handleTrustAndRun(digest)}
-        onTrustOnly={(digest) => void handleTrustOnly(digest)}
+        onAskAiCreate={(prompt) =>
+          onAskAgent({ hostIds: effectiveHostId ? [effectiveHostId] : [], prompt })
+        }
       />
 
       {activeFlow && (
         <>
-          <DiskDirInspectorModal
-            open={dirModalOpen}
-            onOpenChange={setDirModalOpen}
-            locale={locale}
-            slug={activeFlow.detail.summary.slug}
-            dirPath={activeFlow.detail.summary.dirPath}
-            rawYaml={activeFlow.detail.rawYaml}
-            files={activeFlow.detail.files}
-          />
-
-          <AddStepModal
-            open={addStepModalOpen}
-            onOpenChange={setAddStepModalOpen}
-            locale={locale}
-            existingStepIds={steps.map((s) => s.id)}
-            onAddStep={handleAddStep}
-          />
-
           <ScheduleModal
             open={scheduleModalOpen}
             onOpenChange={setScheduleModalOpen}
             locale={locale}
             slug={activeFlow.detail.summary.slug}
-            flowName={titleDraft}
+            flowName={flowDisplayTitle}
             schedules={activeFlow.schedules}
             onUpdated={async () => {
               await loadFlowDetail(activeFlow.detail.summary.slug);
@@ -2284,12 +1903,11 @@ function FlowWorkspaceImpl({
               onSchedulesChangedRef.current?.();
             }}
           />
-
           <DeleteFlowConfirmDialog
             open={deleteConfirmOpen}
             onOpenChange={setDeleteConfirmOpen}
             locale={locale}
-            flowName={titleDraft}
+            flowName={flowDisplayTitle}
             busy={deletingFlow}
             onConfirm={handleDeleteActiveFlow}
           />

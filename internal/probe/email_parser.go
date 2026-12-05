@@ -33,13 +33,21 @@ type ParsedHostEmail struct {
 }
 
 var (
-	reUserAtHost  = regexp.MustCompile(`\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b`)
-	reIPv4        = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`)
-	reBandwidth   = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b`)
-	rePortRange   = regexp.MustCompile(`\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b`)
-	reHostnameStr = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
-	reYMDDate     = regexp.MustCompile(`(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})`)
-	reDateTimeVal = regexp.MustCompile(`^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}`)
+	reUserAtHost     = regexp.MustCompile(`\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b`)
+	reIPv4           = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`)
+	reBandwidth      = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b`)
+	rePortRange      = regexp.MustCompile(`\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b`)
+	reHostnameStr    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
+	reYMDDate              = regexp.MustCompile(`(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})`)
+	reDateTimeVal          = regexp.MustCompile(`^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}`)
+	reVaultRefToken        = regexp.MustCompile(`^(vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\})`)
+	reAirlockPrivKeyHolder = regexp.MustCompile(`\{\{SSH_PRIVATE_KEY_[1-9][0-9]*\}\}`)
+	reAirlockPassHolder    = regexp.MustCompile(`\{\{SSH_PASSWORD_[1-9][0-9]*\}\}`)
+	reInlineKeySplit       = regexp.MustCompile(`(?:[ \t]{1,}|[，,;；][ \t]*)((?:root[ \t]*|ssh[ \t]*|内网[ \t]*|公网[ \t]*|登录[ \t]*|初始[ \t]*|默认[ \t]*)?(?:IPv4[ \t]*Address|IP[ \t]*Address|IP地址|IP|主机地址|主机|服务器地址|端口范围|可用端口|映射端口|转发端口|SSH[ \t]*Port|SSH端口|端口|Port|Username|User|用户名|登录账号|账号|用户|Root[ \t]*Password|SSH[ \t]*Password|Initial[ \t]*Password|Password|Passwd|Pass|Pwd|Private[ \t]*Key|SSH[ \t]*Private[ \t]*Key|密码|口令|密钥|私钥|到期时间|到期日期|到期|流量|月流量|带宽|地区|机房|节点|名称))[ \t]*[:：=][ \t]*`)
+	reSSHPassFlag          = regexp.MustCompile(`(?i)\bsshpass\s+-p\s*(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reNaturalPass          = regexp.MustCompile(`(?i)(?:(root)[ \t]*)?(?:密码|密碼|口令|password|passwd|pass)[ \t]*(?:[为為是][ \t]*[:：]?[ \t]*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'，。！？；：、“”‘’「」『』（）]+))`)
+	reColonTuple           = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:/](\d{1,5}))?[:/](root|ubuntu|debian|alpine|centos|admin|ec2-user)[:/](vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}|[^\s，。；]{4,96})`)
+	reSpaceTuple           = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:\s]+(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+(vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}|[^\s，。；]{4,96})`)
 )
 
 type kvPair struct {
@@ -143,6 +151,11 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 			}
 		}
 	}
+	if out.PrivateKey == "" {
+		if ph := reAirlockPrivKeyHolder.FindString(text); ph != "" {
+			out.PrivateKey = ph
+		}
+	}
 
 	pairs := extractKeyValPairs(text)
 	for _, pair := range pairs {
@@ -180,12 +193,27 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 			}
 		case "username":
 			if fields := strings.Fields(v); len(fields) > 0 {
-				out.Username = fields[0]
+				out.Username = strings.TrimRight(fields[0], "，,。;；")
 			}
 		case "password":
-			out.Password = v
+			if out.Username == "" && strings.HasPrefix(kl, "root") {
+				out.Username = "root"
+			}
+			if cleaned := cleanPasswordValue(v); cleaned != "" {
+				if strings.HasPrefix(cleaned, "{{SSH_PRIVATE_KEY_") {
+					out.PrivateKey = cleaned
+				} else {
+					out.Password = cleaned
+				}
+			}
+		case "private_key":
+			if cleaned := cleanPasswordValue(v); cleaned != "" {
+				out.PrivateKey = cleaned
+			}
 		case "passphrase":
-			out.Passphrase = v
+			if cleaned := cleanPasswordValue(v); cleaned != "" {
+				out.Passphrase = cleaned
+			}
 		case "name":
 			out.Name = v
 		case "provider":
@@ -227,6 +255,70 @@ func ParseMerchantEmail(raw string) ParsedHostEmail {
 			}
 		case "internal_ip":
 			out.InternalIP = v
+		}
+	}
+
+	// Fallback extraction for sshpass CLI, natural "密码是/口令是 ...", and bare VPS tuples ("IP 22 root pass").
+	if out.Password == "" {
+		if m := reSSHPassFlag.FindStringSubmatch(text); len(m) >= 4 {
+			for _, g := range m[1:4] {
+				if g != "" {
+					out.Password = cleanPasswordValue(g)
+					break
+				}
+			}
+		}
+	}
+	if out.Password == "" {
+		if m := reNaturalPass.FindStringSubmatch(text); len(m) >= 5 {
+			if out.Username == "" && strings.EqualFold(m[1], "root") {
+				out.Username = "root"
+			}
+			for _, g := range m[2:5] {
+				if g != "" {
+					out.Password = cleanPasswordValue(g)
+					break
+				}
+			}
+		}
+	}
+	if out.Host == "" || out.Username == "" || (out.Password == "" && out.PrivateKey == "") {
+		applyTuple := func(m []string) {
+			if len(m) < 5 {
+				return
+			}
+			candPass := cleanPasswordValue(m[4])
+			if candPass == "" || (!strings.HasPrefix(candPass, "vault://") && !strings.HasPrefix(candPass, "{{") && strings.ContainsAny(candPass, ":：=")) {
+				return
+			}
+			if out.Host == "" {
+				out.Host = m[1]
+			}
+			if m[2] != "" && out.Port == 22 {
+				if p, err := strconv.Atoi(m[2]); err == nil && p > 0 && p <= 65535 {
+					out.Port = p
+				}
+			}
+			if out.Username == "" {
+				out.Username = m[3]
+			}
+			if strings.HasPrefix(candPass, "{{SSH_PRIVATE_KEY_") {
+				if out.PrivateKey == "" {
+					out.PrivateKey = candPass
+				}
+			} else if out.Password == "" {
+				out.Password = candPass
+			}
+		}
+		if m := reColonTuple.FindStringSubmatch(text); len(m) >= 5 {
+			applyTuple(m)
+		} else if m := reSpaceTuple.FindStringSubmatch(text); len(m) >= 5 {
+			applyTuple(m)
+		}
+	}
+	if out.Password == "" && out.PrivateKey == "" {
+		if ph := reAirlockPassHolder.FindString(text); ph != "" {
+			out.Password = ph
 		}
 	}
 
@@ -424,6 +516,12 @@ func extractKeyValPairs(text string) []kvPair {
 				out = append(out, tabPairs...)
 				continue
 			}
+		}
+
+		// 2.5. Space/comma-separated inline multi-field line (e.g. "IP: 103.214.16.9  端口: 22  root 密码: Hk9#mP2$vL8q").
+		if inlinePairs := parseInlineMultiFieldLine(trimmed); len(inlinePairs) >= 2 {
+			out = append(out, inlinePairs...)
+			continue
 		}
 
 		// 3. Single-line key: val / key：val / key=val.
@@ -625,6 +723,8 @@ func canonicalKeyKind(kl string) string {
 		"ssh登录密码", "ssh 登录密码", "初始密码", "默认密码", "登录密码", "系统密码", "主机密码",
 	):
 		return "password"
+	case matchesAnyKey(kl, "private key", "ssh private key", "ssh key", "私钥", "ssh私钥", "ssh 私钥"):
+		return "private_key"
 	case matchesAnyKey(kl, "passphrase", "key passphrase", "私钥密码", "密码短语"):
 		return "passphrase"
 	case matchesAnyKey(kl, "name", "alias", "node", "label", "节点", "节点名称", "别名", "主机名", "实例名称", "名称"):
@@ -647,7 +747,10 @@ func canonicalKeyKind(kl string) string {
 		return "bandwidth"
 	case matchesAnyKey(kl, "tag", "tags", "role", "group", "标签", "分组", "用途", "角色"):
 		return "tags"
-	case matchesAnyKey(kl, "port range", "nat port", "nat ports", "nat port range", "nat_port_range", "端口范围", "nat端口", "nat 端口", "可用端口"):
+	case matchesAnyKey(kl,
+		"port range", "nat port", "nat ports", "nat port range", "nat_port_range",
+		"端口范围", "内网端口范围", "nat端口", "nat 端口", "nat端口范围", "nat 端口范围", "可用端口", "映射端口", "转发端口",
+	):
 		return "port_range"
 	case matchesAnyKey(kl, "internal ip", "private ip", "lan ip", "intranet ip", "内网ip", "内网 ip", "内网地址", "私有ip"):
 		return "internal_ip"
@@ -727,6 +830,66 @@ func splitHostPortLoose(v string) (string, int) {
 		return h, 0
 	}
 	return first, 0
+}
+
+func parseInlineMultiFieldLine(line string) []kvPair {
+	if strings.Contains(line, "\t") {
+		return nil
+	}
+	firstK, _, ok := splitKeyValNoTab(line)
+	if !ok || canonicalKeyKind(normalizeKey(firstK)) == "" {
+		return nil
+	}
+	// Find subsequent known keys preceded by whitespace or comma/semicolon.
+	padded := " " + line
+	locs := reInlineKeySplit.FindAllStringSubmatchIndex(padded, -1)
+	if len(locs) < 2 {
+		return nil
+	}
+	var pairs []kvPair
+	for idx, loc := range locs {
+		keyStr := strings.TrimSpace(padded[loc[2]:loc[3]])
+		if canonicalKeyKind(normalizeKey(keyStr)) == "" {
+			continue
+		}
+		valStart := loc[1]
+		valEnd := len(padded)
+		if idx+1 < len(locs) {
+			valEnd = locs[idx+1][0]
+		}
+		valStr := strings.TrimSpace(strings.TrimRight(padded[valStart:valEnd], "，,;；"))
+		if valStr != "" {
+			pairs = append(pairs, kvPair{key: keyStr, val: valStr})
+		}
+	}
+	return pairs
+}
+
+func cleanPasswordValue(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if (strings.HasPrefix(v, `"`) && strings.HasSuffix(v, `"`)) || (strings.HasPrefix(v, `'`) && strings.HasSuffix(v, `'`)) {
+		if len(v) >= 2 {
+			return v[1 : len(v)-1]
+		}
+	}
+	if m := reVaultRefToken.FindStringSubmatch(v); len(m) >= 2 {
+		return m[1]
+	}
+	// Stop at whitespace or CJK sentence delimiters (e.g. "Hk9#mP2$vL8q，卖家说之前装过协议").
+	for i, r := range v {
+		if r == ' ' || r == '\t' || strings.ContainsRune("，。！？；、“”‘’「」『』（）", r) {
+			v = v[:i]
+			break
+		}
+	}
+	v = strings.TrimRight(v, ".,;")
+	if strings.Trim(v, "*•") == "" {
+		return ""
+	}
+	return v
 }
 
 func inferRoleFromTags(tags []string, raw string) string {

@@ -5,7 +5,6 @@ import {
   PlusIcon,
   RefreshCwIcon,
   SearchIcon,
-  SparklesIcon,
   TerminalIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -21,6 +20,9 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
   Input,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
   Tree,
   TreeItem,
 } from '@/components/ui';
@@ -32,7 +34,7 @@ import {
   type HostRecord,
 } from '@/lib/bridge';
 import { formatHostPort } from '@/lib/host-format';
-import { translate } from '@/lib/i18n';
+import { resolveEffectiveLocale, translate } from '@/lib/i18n';
 import { formatBps, type HostTelemetryFrame } from '@/lib/probe-types';
 import { useTelemetryByHost } from '@/lib/runtime-stores';
 
@@ -72,8 +74,14 @@ const ROLE_CHIPS: Array<{ id: Exclude<RoleTagFilter, 'all'>; key: string; aliase
 ];
 
 const ROLE_FILTER_IDS = new Set<string>(['direct', 'relay', 'landing', 'general']);
-const MAX_INLINE_DYNAMIC_TAGS = 6;
+const MAX_INLINE_DYNAMIC_TAGS = 3;
 const MAX_CARD_TAGS_COLLAPSED = 3;
+
+function tFallback(locale: string, key: string, zh: string, en: string): string {
+  const translated = translate(locale, key);
+  if (translated !== key) return translated;
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zh : en;
+}
 
 function autoTagToneClasses(tone: AutoTagTone): string {
   switch (tone) {
@@ -163,7 +171,7 @@ function VpsTreeSidebarImpl({
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const telemetryByHost = useTelemetryByHost(telemetryByHostProp);
   const [expandedTagHostIds, setExpandedTagHostIds] = useState<Set<string>>(() => new Set());
-  const [showAllFilterTags, setShowAllFilterTags] = useState(false);
+  const [moreTagsOpen, setMoreTagsOpen] = useState(false);
 
   const toggleHostTagExpand = (hostId: string) => {
     setExpandedTagHostIds((prev) => {
@@ -340,10 +348,26 @@ function VpsTreeSidebarImpl({
   const allVisibleChecked = visibleIds.length > 0 && checkedVisibleCount === visibleIds.length;
   const someVisibleChecked = checkedVisibleCount > 0 && !allVisibleChecked;
 
-  const displayedDynamicTags = showAllFilterTags
-    ? dynamicTagChips
-    : dynamicTagChips.slice(0, MAX_INLINE_DYNAMIC_TAGS);
-  const hiddenDynamicTagCount = Math.max(0, dynamicTagChips.length - displayedDynamicTags.length);
+  const { displayedDynamicTags, overflowDynamicTags } = useMemo(() => {
+    const inline = dynamicTagChips.slice(0, MAX_INLINE_DYNAMIC_TAGS);
+    const overflow = dynamicTagChips.slice(MAX_INLINE_DYNAMIC_TAGS);
+    if (
+      tagFilter.startsWith('tag:') &&
+      !inline.some((c) => c.filterValue === tagFilter)
+    ) {
+      const activeIdx = overflow.findIndex((c) => c.filterValue === tagFilter);
+      if (activeIdx >= 0) {
+        const [activeChip] = overflow.splice(activeIdx, 1);
+        if (inline.length >= MAX_INLINE_DYNAMIC_TAGS) {
+          const bumped = inline.pop();
+          if (bumped) overflow.unshift(bumped);
+        }
+        inline.push(activeChip);
+      }
+    }
+    return { displayedDynamicTags: inline, overflowDynamicTags: overflow };
+  }, [dynamicTagChips, tagFilter]);
+  const hiddenDynamicTagCount = overflowDynamicTags.length;
 
   const renderTagTooltip = (tag: HostDisplayTag): string => {
     if (!tag.isAuto) return `${t('host.tags.manualGroup')}: ${tag.label}`;
@@ -455,31 +479,92 @@ function VpsTreeSidebarImpl({
                       : 'border-[var(--rh-border-subtle)] bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
                 }`}
               >
-                {chip.isAuto && <SparklesIcon className="h-2.5 w-2.5 shrink-0 opacity-80" aria-hidden="true" />}
+                {chip.isAuto && (
+                  <span
+                    className="h-[5px] w-[5px] shrink-0 rounded-full bg-current opacity-85"
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="truncate">{chip.label}</span>
               </button>
             );
           })}
 
           {hiddenDynamicTagCount > 0 && (
-            <button
-              type="button"
-              data-testid="vps-tag-more-btn"
-              onClick={() => setShowAllFilterTags(true)}
-              className="cursor-pointer rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
-            >
-              {t('host.tree.filterMore')} ({hiddenDynamicTagCount})
-            </button>
-          )}
-          {showAllFilterTags && dynamicTagChips.length > MAX_INLINE_DYNAMIC_TAGS && (
-            <button
-              type="button"
-              data-testid="vps-tag-collapse-btn"
-              onClick={() => setShowAllFilterTags(false)}
-              className="cursor-pointer rounded-full px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
-            >
-              {t('host.tags.collapseTags')}
-            </button>
+            <Popover open={moreTagsOpen} onOpenChange={setMoreTagsOpen}>
+              <PopoverTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="vps-tag-more-btn"
+                    aria-label={tFallback(
+                      locale,
+                      'host.tree.moreFiltersTitle',
+                      '更多标签筛选',
+                      'More tag filters',
+                    )}
+                    className="cursor-pointer rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)]"
+                  >
+                    {t('host.tags.moreCount', { count: hiddenDynamicTagCount })}
+                  </button>
+                }
+              />
+              <PopoverPopup
+                side="bottom"
+                align="start"
+                className="w-[248px] p-2.5"
+                data-testid="vps-tag-more-popover"
+              >
+                <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--rh-text-secondary)]">
+                  <span>
+                    {tFallback(
+                      locale,
+                      'host.tree.moreFiltersTitle',
+                      '更多标签筛选',
+                      'More tag filters',
+                    )}
+                  </span>
+                  <span className="mono text-[10px] text-[var(--rh-text-muted)]">
+                    {hiddenDynamicTagCount}
+                  </span>
+                </div>
+                <div className="flex max-h-[200px] flex-wrap gap-1.5 overflow-y-auto">
+                  {overflowDynamicTags.map((chip) => {
+                    const active = tagFilter === chip.filterValue;
+                    return (
+                      <button
+                        key={chip.filterValue}
+                        type="button"
+                        aria-pressed={active}
+                        aria-label={chip.label}
+                        data-testid={`vps-tag-dyn-${tagChipTestIdSlug(chip.label)}`}
+                        data-tag-auto={chip.isAuto ? 'true' : 'false'}
+                        onClick={() => {
+                          onTagFilterChange(active ? 'all' : chip.filterValue);
+                          setMoreTagsOpen(false);
+                        }}
+                        className={`inline-flex max-w-full cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          active
+                            ? 'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                            : chip.isAuto
+                              ? `${autoTagToneClasses(chip.tone)} hover:brightness-95`
+                              : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                        }`}
+                      >
+                        {chip.isAuto && (
+                          <span
+                            className="h-[5px] w-[5px] shrink-0 rounded-full bg-current opacity-85"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="truncate">{chip.label}</span>
+                        <span className="mono text-[9.5px] opacity-75">{chip.count}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </PopoverPopup>
+            </Popover>
           )}
         </div>
 
@@ -634,14 +719,17 @@ function VpsTreeSidebarImpl({
                                   title={renderTagTooltip(tag)}
                                   data-testid={`vps-host-tag-${h.id}-${tag.isAuto ? (tag.dim || idx) : `manual-${idx}`}`}
                                   data-tag-kind={tag.isAuto ? 'auto' : 'manual'}
-                                  className={`inline-flex max-w-[92px] items-center gap-0.5 rounded-[var(--rh-radius-sm)] border px-1.5 py-0 text-[9.5px] leading-[15px] ${
+                                  className={`inline-flex max-w-[92px] items-center gap-1 rounded-[var(--rh-radius-sm)] border px-1.5 py-0 text-[9.5px] leading-[15px] ${
                                     tag.isAuto
                                       ? autoTagToneClasses(tag.tone)
-                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-elevated)]/80 text-[var(--rh-text-muted)]'
+                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-muted)]'
                                   }`}
                                 >
                                   {tag.isAuto && (
-                                    <SparklesIcon className="h-2 w-2 shrink-0 opacity-75" aria-hidden="true" />
+                                    <span
+                                      className="h-[4.5px] w-[4.5px] shrink-0 rounded-full bg-current opacity-85"
+                                      aria-hidden="true"
+                                    />
                                   )}
                                   <span className="truncate">{tag.label}</span>
                                 </span>

@@ -505,3 +505,82 @@ func TestUpdateHostMetadataAndCredentialRotation(t *testing.T) {
 		}
 	}
 }
+
+func TestHostServiceProgressiveProbeStagesAndMonotonicSeq(t *testing.T) {
+	deps, srv := newTestAppDeps(t)
+	httpProbeSrv := httptest.NewServer(srv.ProbeHTTPHandler())
+	defer httpProbeSrv.Close()
+	t.Setenv("ROUTEHELM_SCAMALYTICS_URL", httpProbeSrv.URL+"/ip/{ip}")
+	t.Setenv("ROUTEHELM_IPQUALITY_CMD", `echo '__RH_IPQ_START__{"Head":{"IPv4":"198.51.100.77"},"Info":{"ASN":"AS24940"},"Type":{"IPType":"Native","Usage":"ISP"},"Score":{"IPPure":10},"Blacklist":{"total":20,"clean":20,"listed":0}}__RH_IPQ_END__'`)
+
+	evCh, unsub := deps.SubscribeEvents()
+	defer unsub()
+
+	if _, err := deps.HostSvc.AddHost(AddHostInput{
+		ID:        "stage-h1",
+		Name:      "Stage-Host-1",
+		Host:      "127.0.0.1",
+		Port:      srv.Port("jp-tokyo-01"),
+		Username:  "root",
+		Secret:    sshserver.DefaultTestPassword,
+		SkipProbe: true,
+	}); err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+
+	if _, err := deps.HostSvc.RunReadOnlyAudit("stage-h1", ""); err != nil {
+		t.Fatalf("RunReadOnlyAudit: %v", err)
+	}
+
+	var stages []string
+	var lastSeq uint64
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Event != "probe:updated" {
+				continue
+			}
+			raw, _ := json.Marshal(ev.Data)
+			var payload struct {
+				HostID     string `json:"hostId"`
+				ProbeStage string `json:"probeStage"`
+				Probing    bool   `json:"probing"`
+				ProbeSeq   uint64 `json:"probeSeq"`
+			}
+			_ = json.Unmarshal(raw, &payload)
+			if payload.HostID != "stage-h1" || payload.ProbeStage == "" {
+				continue
+			}
+			if payload.ProbeSeq < lastSeq {
+				t.Fatalf("expected non-decreasing probeSeq, got %d after %d", payload.ProbeSeq, lastSeq)
+			}
+			lastSeq = payload.ProbeSeq
+			stages = append(stages, payload.ProbeStage)
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	wantOrder := []string{"started", "direct_and_facts", "ip_quality", "done"}
+	if len(stages) < len(wantOrder) {
+		t.Fatalf("expected progressive probe stages %v, got %v", wantOrder, stages)
+	}
+	for i, w := range wantOrder {
+		if stages[i] != w {
+			t.Fatalf("stage[%d]: want %q, got %q (all=%v)", i, w, stages[i], stages)
+		}
+	}
+	if lastSeq == 0 {
+		t.Fatalf("expected positive monotonic probeSeq")
+	}
+
+	// Starting a manual ProbeHost while async probe runs cancels async probe without race.
+	deps.HostSvc.startAsyncProbe("stage-h1")
+	snap, err := deps.HostSvc.ProbeHost("stage-h1")
+	if err != nil {
+		t.Fatalf("manual ProbeHost during async probe failed: %v", err)
+	}
+	if snap.HostID != "stage-h1" {
+		t.Fatalf("unexpected snap hostId: %+v", snap)
+	}
+}

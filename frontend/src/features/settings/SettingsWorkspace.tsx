@@ -74,10 +74,12 @@ export type SettingsTabId =
 function StorageAndRuntimeCard({
   effectiveLocale,
   onRefreshVault,
+  onRefreshHosts,
   onProxyStatusMutated,
 }: {
   effectiveLocale: string;
   onRefreshVault: () => void;
+  onRefreshHosts?: () => void;
   onProxyStatusMutated?: (status: ProxyRuntimeStatus) => void;
 }): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(effectiveLocale, k, vars);
@@ -161,6 +163,13 @@ function StorageAndRuntimeCard({
       const report = await SettingsApi.importLegacyDataDir(dataDirInfo?.legacyDir || '');
       setLegacyReport(report);
       onRefreshVault();
+      const importedHosts =
+        report.hostsImported ??
+        (report as unknown as { HostsImported?: number }).HostsImported ??
+        0;
+      if (importedHosts > 0) {
+        onRefreshHosts?.();
+      }
       const refreshed = await SettingsApi.getDataDirInfo().catch(() => null);
       if (refreshed) setDataDirInfo(refreshed);
     } catch (err) {
@@ -427,6 +436,7 @@ export interface SettingsWorkspaceProps {
   onRequestHitlCard?: (card: HITLApprovalCard, onRejectCleanup?: () => Promise<void>) => void;
   onClearExternalHitlCard?: () => void;
   onRefreshVault: () => void;
+  onRefreshHosts?: () => void;
   onLocalesReloaded: (locales: LocaleInfo[]) => void;
   onCheckUpdates?: () => void;
   onDownloadUpdate?: () => void;
@@ -466,6 +476,7 @@ export function SettingsWorkspace({
   onRequestHitlCard,
   onClearExternalHitlCard,
   onRefreshVault,
+  onRefreshHosts,
   onLocalesReloaded,
   onCheckUpdates,
   onDownloadUpdate,
@@ -1105,6 +1116,7 @@ export function SettingsWorkspace({
                   <StorageAndRuntimeCard
                     effectiveLocale={effectiveLocale}
                     onRefreshVault={onRefreshVault}
+                    onRefreshHosts={onRefreshHosts}
                     onProxyStatusMutated={onProxyStatusMutated}
                   />
                   <GeneralI18nTab

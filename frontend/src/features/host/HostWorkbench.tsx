@@ -1,5 +1,6 @@
 import {
-  KeyRoundIcon,
+  CheckIcon,
+  CopyIcon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
@@ -29,14 +30,21 @@ import {
   type HostRecord,
 } from '@/lib/bridge';
 import { formatHostPort, formatUserHostPort } from '@/lib/host-format';
-import { stripCjkInMono, translate } from '@/lib/i18n';
+import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import type { HostTelemetryFrame, ProbeHubStatus } from '@/lib/probe-types';
+import {
+  getHostProbeStage,
+  setHostProbeStage,
+  useHostProbeStage,
+  useHostTelemetry,
+} from '@/lib/runtime-stores';
 import type { Settings, TerminalSnippet } from '@/lib/settings-schema';
 import { AddHostModal } from './AddHostModal';
 import { EditHostModal } from './EditHostModal';
 import { HostFlowsLogsTab } from './HostFlowsLogsTab';
 import { HostOverviewTab } from './HostOverviewTab';
 import { SftpFilesTab } from './SftpFilesTab';
+import { normalizeSshRouteMode } from './SshRoutePolicySection';
 import { preloadTerminalEngine, resetHostTerminal } from './sshSessionPool';
 import { VpsTreeSidebar, type TagFilter } from './VpsTreeSidebar';
 
@@ -66,6 +74,7 @@ export interface HostWorkbenchProps {
   onSelectHost: (hostId: string) => void;
   onCheckedHostIdsChange?: (next: Set<string>) => void;
   onChangeTab: (tab: HostTabId) => void;
+  onHostsLoaded?: (hosts: HostRecord[]) => void;
   onActiveSessionsChange: (sessions: ActiveSessionInfo[]) => void;
   onRefreshVault: () => void;
   onOpenVaultSettings: () => void;
@@ -98,6 +107,7 @@ function HostWorkbenchImpl({
   onSelectHost,
   onCheckedHostIdsChange,
   onChangeTab,
+  onHostsLoaded,
   onActiveSessionsChange,
   onRefreshVault,
   onOpenVaultSettings,
@@ -132,13 +142,16 @@ function HostWorkbenchImpl({
   const [editingHost, setEditingHost] = useState<HostRecord | null>(null);
   const [deleteTargetHost, setDeleteTargetHost] = useState<HostRecord | null>(null);
   const [deletingHost, setDeletingHost] = useState(false);
-  const [probing, setProbing] = useState(false);
-  const [auditing, setAuditing] = useState(false);
-  const [probingDirect, setProbingDirect] = useState(false);
+  const [probingHostIds, setProbingHostIds] = useState<Set<string>>(() => new Set());
+  const [auditingHostIds, setAuditingHostIds] = useState<Set<string>>(() => new Set());
+  const [probingDirectHostIds, setProbingDirectHostIds] = useState<Set<string>>(() => new Set());
+  const [copiedTargetHostId, setCopiedTargetHostId] = useState('');
   const [workbenchError, setWorkbenchError] = useState('');
 
   const selectedHostIdRef = useRef(selectedHostId);
   selectedHostIdRef.current = selectedHostId;
+  const onHostsLoadedRef = useRef(onHostsLoaded);
+  onHostsLoadedRef.current = onHostsLoaded;
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
 
@@ -153,6 +166,7 @@ function HostWorkbenchImpl({
         refreshQueuedRef.current = false;
         const [hList, sList] = await Promise.all([HostsApi.list(), SshApi.listActiveSessions()]);
         setHosts(hList);
+        onHostsLoadedRef.current?.(hList);
         setActiveSessions(sList);
         onActiveSessionsChange(sList);
         const curSelected = selectedHostIdRef.current;
@@ -186,6 +200,22 @@ function HostWorkbenchImpl({
   }, [addModalRequestTick]);
 
   const selectedHost = hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null;
+  const selectedHostIdForHooks = selectedHost?.id ?? '';
+  const selectedHostProbeStage = useHostProbeStage(selectedHostIdForHooks);
+  const selectedHostTelemetry = useHostTelemetry(
+    selectedHostIdForHooks,
+    telemetryByHost !== undefined
+      ? (selectedHostIdForHooks ? (telemetryByHost[selectedHostIdForHooks] ?? null) : null)
+      : undefined,
+  );
+  const isSelectedProbing = Boolean(
+    selectedHost &&
+      (probingHostIds.has(selectedHost.id) || selectedHostProbeStage?.probing),
+  );
+  const isSelectedAuditing = Boolean(selectedHost && auditingHostIds.has(selectedHost.id));
+  const isSelectedProbingDirect = Boolean(
+    selectedHost && probingDirectHostIds.has(selectedHost.id),
+  );
   const activeSshHostIds = useMemo(
     () => new Set(activeSessions.map((s) => s.hostId)),
     [activeSessions],
@@ -220,9 +250,16 @@ function HostWorkbenchImpl({
   };
 
   const handleProbe = async (hostId: string) => {
-    if (probing) return;
-    setProbing(true);
+    if (!hostId || probingHostIds.has(hostId)) return;
+    setProbingHostIds((prev) => new Set(prev).add(hostId));
     setWorkbenchError('');
+    const prevSeq = getHostProbeStage(hostId)?.probeSeq ?? 0;
+    setHostProbeStage(hostId, {
+      stage: 'started',
+      probing: true,
+      probeSeq: prevSeq,
+      updatedAt: Date.now(),
+    });
     try {
       const snap = await HostsApi.probe(hostId);
       if (snap?.stale && snap?.error) {
@@ -232,14 +269,34 @@ function HostWorkbenchImpl({
     } catch (e) {
       setWorkbenchError(e instanceof Error ? e.message : String(e));
     } finally {
-      setProbing(false);
+      setProbingHostIds((prev) => {
+        const next = new Set(prev);
+        next.delete(hostId);
+        return next;
+      });
+      const latestStage = getHostProbeStage(hostId);
+      if (latestStage?.probing) {
+        setHostProbeStage(hostId, {
+          stage: 'done',
+          probing: false,
+          probeSeq: latestStage.probeSeq,
+          updatedAt: Date.now(),
+        });
+      }
     }
   };
 
   const handleRunReadOnlyAudit = async (hostId: string) => {
-    if (auditing || probing) return;
-    setAuditing(true);
+    if (!hostId || auditingHostIds.has(hostId) || probingHostIds.has(hostId)) return;
+    setAuditingHostIds((prev) => new Set(prev).add(hostId));
     setWorkbenchError('');
+    const prevSeq = getHostProbeStage(hostId)?.probeSeq ?? 0;
+    setHostProbeStage(hostId, {
+      stage: 'started',
+      probing: true,
+      probeSeq: prevSeq,
+      updatedAt: Date.now(),
+    });
     try {
       const snap = await HostsApi.runReadOnlyAudit(hostId);
       if (snap?.stale && snap?.error) {
@@ -249,13 +306,26 @@ function HostWorkbenchImpl({
     } catch (e) {
       setWorkbenchError(e instanceof Error ? e.message : String(e));
     } finally {
-      setAuditing(false);
+      setAuditingHostIds((prev) => {
+        const next = new Set(prev);
+        next.delete(hostId);
+        return next;
+      });
+      const latestStage = getHostProbeStage(hostId);
+      if (latestStage?.probing) {
+        setHostProbeStage(hostId, {
+          stage: 'done',
+          probing: false,
+          probeSeq: latestStage.probeSeq,
+          updatedAt: Date.now(),
+        });
+      }
     }
   };
 
   const handleProbeDirect = async (hostId: string) => {
-    if (probingDirect) return;
-    setProbingDirect(true);
+    if (!hostId || probingDirectHostIds.has(hostId)) return;
+    setProbingDirectHostIds((prev) => new Set(prev).add(hostId));
     setWorkbenchError('');
     try {
       await HostsApi.probePhysicalDirect(hostId);
@@ -263,8 +333,26 @@ function HostWorkbenchImpl({
     } catch (e) {
       setWorkbenchError(e instanceof Error ? e.message : String(e));
     } finally {
-      setProbingDirect(false);
+      setProbingDirectHostIds((prev) => {
+        const next = new Set(prev);
+        next.delete(hostId);
+        return next;
+      });
     }
+  };
+
+  const handleCopyHeaderTarget = (host: HostRecord) => {
+    const target = formatHostPort(host.host, host.port);
+    if (!target || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(target)
+      .then(() => {
+        setCopiedTargetHostId(host.id);
+        window.setTimeout(() => {
+          setCopiedTargetHostId((cur) => (cur === host.id ? '' : cur));
+        }, 1400);
+      })
+      .catch(() => {});
   };
 
   const requestDeleteHost = (hostId: string) => {
@@ -374,29 +462,73 @@ function HostWorkbenchImpl({
             )}
             <div className="rh-pane-header">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="text-[13.5px] font-semibold text-[var(--rh-text-primary)]">
-                  {selectedHost.name}
-                </span>
-                <span className="mono text-[12px] text-[var(--rh-text-muted)]" data-testid="host-header-target">
-                  {stripCjkInMono(formatHostPort(selectedHost.host, selectedHost.port))}
-                </span>
-                {selectedHost.credRef ? (
-                  <Badge variant="neutral" className="mono gap-1">
-                    <KeyRoundIcon className="h-3 w-3" />
-                    <span>{stripCjkInMono(selectedHost.credRef)}</span>
-                  </Badge>
-                ) : (
-                  <Badge variant="neutral" className="gap-1">
-                    <KeyRoundIcon className="h-3 w-3" />
-                    <span>{t('host.overview.unbound')}</span>
-                  </Badge>
-                )}
-                {activeSshHostIds.has(selectedHost.id) && (
-                  <Badge variant="success" className="gap-1">
-                    <TerminalIcon className="h-3 w-3" />
-                    <span>{t('host.header.ptyKeepalive')}</span>
-                  </Badge>
-                )}
+                {(() => {
+                  const statusDotCls = selectedHostTelemetry
+                    ? selectedHostTelemetry.online
+                      ? 'bg-[var(--rh-success)] ring-2 ring-[var(--rh-success-soft)]'
+                      : 'bg-[var(--rh-danger)]'
+                    : selectedHost.status === 'online'
+                      ? 'bg-[var(--rh-success)]'
+                      : selectedHost.status === 'offline' ||
+                          selectedHost.status === 'auth_failed' ||
+                          selectedHost.status === 'error'
+                        ? 'bg-[var(--rh-danger)]'
+                        : 'bg-[var(--rh-text-muted)]';
+                  const headerRouteMode = normalizeSshRouteMode(selectedHost.sshRouteMode);
+                  const isZh = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
+                  const copyLabel =
+                    t('host.overview.copyTarget') !== 'host.overview.copyTarget'
+                      ? t('host.overview.copyTarget')
+                      : isZh
+                        ? '复制连接地址'
+                        : 'Copy address';
+                  const copiedLabel =
+                    t('host.overview.copied') !== 'host.overview.copied'
+                      ? t('host.overview.copied')
+                      : isZh
+                        ? '已复制'
+                        : 'Copied';
+                  return (
+                    <>
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${statusDotCls}`}
+                        data-testid="host-header-status-dot"
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-[13.5px] font-semibold text-[var(--rh-text-primary)]">
+                        {selectedHost.name}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleCopyHeaderTarget(selectedHost)}
+                        title={copiedTargetHostId === selectedHost.id ? copiedLabel : copyLabel}
+                        aria-label={copyLabel}
+                        data-testid="host-header-copy-btn"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] px-1.5 py-0.5 text-[11.5px] text-[var(--rh-text-muted)] transition-colors hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]"
+                      >
+                        <span className="mono" data-testid="host-header-target">
+                          {stripCjkInMono(formatHostPort(selectedHost.host, selectedHost.port))}
+                        </span>
+                        {copiedTargetHostId === selectedHost.id ? (
+                          <CheckIcon className="h-3 w-3 shrink-0 text-[var(--rh-success)]" />
+                        ) : (
+                          <CopyIcon className="h-2.5 w-2.5 shrink-0 opacity-70" />
+                        )}
+                      </button>
+                      {headerRouteMode !== 'system' && (
+                        <Badge variant="primary" className="px-1.5 py-0 text-[10px]">
+                          {t(`host.route.badge.${headerRouteMode}`)}
+                        </Badge>
+                      )}
+                      {activeSshHostIds.has(selectedHost.id) && (
+                        <Badge variant="success" className="gap-1">
+                          <TerminalIcon className="h-3 w-3" />
+                          <span>{t('host.header.ptyKeepalive')}</span>
+                        </Badge>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
@@ -413,17 +545,17 @@ function HostWorkbenchImpl({
                 <Button
                   size="xs"
                   variant="outline"
-                  disabled={probing}
+                  disabled={isSelectedProbing}
                   aria-label={t('host.header.refreshProbe')}
                   data-testid="host-probe-btn"
                   onClick={() => void handleProbe(selectedHost.id)}
                 >
-                  <RefreshCwIcon className={`h-3 w-3 ${probing ? 'animate-spin' : ''}`} />
+                  <RefreshCwIcon className={`h-3 w-3 ${isSelectedProbing ? 'animate-spin' : ''}`} />
                   <span>{t('host.header.refreshProbe')}</span>
                 </Button>
                 <Button
                   size="xs"
-                  variant="primary"
+                  variant="outline"
                   aria-label={t('host.header.startAudit')}
                   data-testid="host-start-audit-btn"
                   onClick={() => onRunWorkflow([selectedHost.id])}
@@ -474,9 +606,9 @@ function HostWorkbenchImpl({
                   <HostOverviewTab
                     host={selectedHost}
                     locale={locale}
-                    probing={probing}
-                    auditing={auditing}
-                    probingDirect={probingDirect}
+                    probing={isSelectedProbing}
+                    auditing={isSelectedAuditing}
+                    probingDirect={isSelectedProbingDirect}
                     telemetry={
                       telemetryByHost !== undefined
                         ? (telemetryByHost[selectedHost.id] ?? null)

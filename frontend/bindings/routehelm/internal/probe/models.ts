@@ -513,6 +513,21 @@ export interface ManagedSingBoxInfo {
     "sha256"?: string;
 }
 
+/**
+ * MonitorSnapshotDTO is returned purely from local Go memory + SQLite host enrichment (0 remote network calls)
+ * for <50ms instant Monitor Wall first paint and SSE reconnect reconciliation.
+ */
+export interface MonitorSnapshotDTO {
+    "status": ProbeHubStatus;
+    "frames": HostTelemetryFrame[] | null;
+    "panelServers": CFPanelServerDTO[] | null;
+    "panelServersUpdatedAt"?: string;
+    "panelServersStale": boolean;
+    "syncing": boolean;
+    "activeThemeName"?: string;
+    "seq": number;
+}
+
 export interface NetworkMetrics {
     "avgRttMs": number;
     "minRttMs": number;
@@ -736,6 +751,8 @@ export interface SpeedtestProtocolTarget {
     "protocol": string;
     "host": string;
     "port": number;
+    "flow"?: string;
+    "flowExplicit"?: boolean;
     "serverName"?: string;
     "realityPublicKey"?: string;
     "realityShortId"?: string;

@@ -7,6 +7,7 @@ import {
   SearchIcon,
   ServerIcon,
   ShieldAlertIcon,
+  ShieldCheckIcon,
   StarIcon,
   Trash2Icon,
 } from 'lucide-react';
@@ -36,10 +37,13 @@ import {
 import type { HostRecord } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import {
+  DETOUR_RELAY_GROUP_SENTINEL,
   NODE_SOURCE_TYPES,
   NODE_TIERS,
   PROXY_PROTOCOLS,
   SAFE_SOURCE_DEFAULT_TIERS,
+  isPlaintextResidentialProtocol,
+  normalizeDetourNodeId,
   type ImportNodesInput,
   type ImportNodesResult,
   type NodeSourceType,
@@ -137,8 +141,8 @@ function statusBadgeVariant(status: NodeStatus): 'success' | 'warning' | 'danger
   }
 }
 
-function protocolDisplay(proto: ProxyProtocol): string {
-  switch (proto) {
+export function protocolDisplay(proto: ProxyProtocol | string): string {
+  switch (proto.toLowerCase()) {
     case 'vless':
       return 'VLESS';
     case 'anytls':
@@ -153,6 +157,13 @@ function protocolDisplay(proto: ProxyProtocol): string {
       return 'VMess';
     case 'tuic':
       return 'TUIC';
+    case 'http':
+      return 'HTTP';
+    case 'socks':
+    case 'socks5':
+      return 'SOCKS5';
+    default:
+      return proto.toUpperCase();
   }
 }
 
@@ -208,7 +219,7 @@ export function NodesPoolTab({
       if (tierFilter !== FILTER_ALL && n.tier !== tierFilter) return false;
       if (protocolFilter !== FILTER_ALL && n.protocol !== protocolFilter) return false;
       if (q) {
-        const hay = `${n.name} ${n.server} ${n.protocol} ${n.region ?? ''} ${n.tags.join(' ')} ${n.ipQualitySummary ?? ''}`.toLowerCase();
+        const hay = `${n.name} ${n.server} ${n.protocol} ${protocolDisplay(n.protocol)} ${n.region ?? ''} ${n.tags.join(' ')} ${n.ipQualitySummary ?? ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -276,8 +287,12 @@ export function NodesPoolTab({
   };
 
   const handleDetourChange = async (node: ProxyNode, nextDetour: string) => {
-    const normalized = nextDetour === DETOUR_NONE ? '' : nextDetour;
-    if ((node.detourNodeId || '') === normalized) return;
+    const normalized = nextDetour === DETOUR_NONE ? '' : normalizeDetourNodeId(nextDetour);
+    if (isPlaintextResidentialProtocol(node.protocol) && !normalized) {
+      setActionError(t('sub.nodes.plaintextRelayGuardError'));
+      return;
+    }
+    if (normalizeDetourNodeId(node.detourNodeId) === normalized) return;
     setActionError('');
     setBusyNodeId(node.id);
     try {
@@ -346,7 +361,7 @@ export function NodesPoolTab({
       className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden"
       data-testid="sub-nodes-tab"
     >
-      {/* Top Tier Counters & Filter Bar */}
+      {/* Top Tier Counters & Pure Filter Bar (no connector buttons; API connectors are driven via AI Assistant) */}
       <div className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -504,10 +519,21 @@ export function NodesPoolTab({
                 const srcName = node.subscriptionId
                   ? sourceNameById.get(node.subscriptionId)
                   : undefined;
+                const isResidential = isPlaintextResidentialProtocol(node.protocol);
+                const normDetour = normalizeDetourNodeId(node.detourNodeId);
+                const isRelayGroup = normDetour === DETOUR_RELAY_GROUP_SENTINEL;
                 const detourCandidates = nodes.filter(
-                  (c) => c.id !== node.id && c.status !== 'dead' && c.tier !== 'disabled',
+                  (c) =>
+                    c.id !== node.id &&
+                    c.status !== 'dead' &&
+                    c.tier !== 'disabled' &&
+                    (!isPlaintextResidentialProtocol(c.protocol) || c.id === normDetour) &&
+                    (!normalizeDetourNodeId(c.detourNodeId) || c.id === normDetour),
                 );
-                const activeDetour = detourCandidates.find((c) => c.id === node.detourNodeId);
+                const activeDetour = detourCandidates.find((c) => c.id === normDetour);
+                const selectDetourVal = isRelayGroup
+                  ? DETOUR_RELAY_GROUP_SENTINEL
+                  : normDetour || DETOUR_NONE;
 
                 return (
                   <div
@@ -570,6 +596,15 @@ export function NodesPoolTab({
                           >
                             {localizeNodeStatus(locale, node.status)}
                           </Badge>
+                          {isResidential && (
+                            <Badge
+                              variant="primary"
+                              className="px-1.5 py-0 text-[10px]"
+                              title={t('sub.nodes.plaintextRelayGuardHint')}
+                            >
+                              {t('sub.nodes.residentialBadge')}
+                            </Badge>
+                          )}
                         </div>
 
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--rh-text-muted)]">
@@ -617,11 +652,11 @@ export function NodesPoolTab({
                       </div>
                     </div>
 
-                    {/* Right: Detour + Tier Select + Delete */}
+                    {/* Right: Detour (Direct | Follow Relay Group | Specific Transit Node) + Tier Select + Delete */}
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <div className="w-[126px]">
+                      <div className="w-[152px]">
                         <Select
-                          value={node.detourNodeId || DETOUR_NONE}
+                          value={selectDetourVal}
                           disabled={isBusy}
                           onValueChange={(v) => v && void handleDetourChange(node, v)}
                         >
@@ -631,14 +666,21 @@ export function NodesPoolTab({
                             className="h-7 text-[11px]"
                           >
                             <SelectValue>
-                              {activeDetour
-                                ? activeDetour.name
-                                : t('sub.nodes.detourNone')}
+                              {isRelayGroup
+                                ? t('sub.nodes.detourRelayGroup')
+                                : activeDetour
+                                  ? activeDetour.name
+                                  : t('sub.nodes.detourNone')}
                             </SelectValue>
                           </SelectTrigger>
                           <SelectPopup>
-                            <SelectItem value={DETOUR_NONE}>
-                              {t('sub.nodes.detourNone')}
+                            <SelectItem value={DETOUR_NONE} disabled={isResidential}>
+                              {isResidential
+                                ? `${t('sub.nodes.detourNone')} (${t('sub.nodes.detourDirectBlockedShort')})`
+                                : t('sub.nodes.detourNone')}
+                            </SelectItem>
+                            <SelectItem value={DETOUR_RELAY_GROUP_SENTINEL}>
+                              {t('sub.nodes.detourRelayGroup')}
                             </SelectItem>
                             {detourCandidates.map((c) => (
                               <SelectItem key={c.id} value={c.id}>
@@ -773,7 +815,7 @@ export function NodesPoolTab({
         onConfirm={confirmDeleteNode}
       />
 
-      {/* Manual URI Paste Import Dialog */}
+      {/* Manual URI Paste Import Dialog (supports encrypted URIs + HTTP/SOCKS5 static residential) */}
       <Dialog open={importOpen} onOpenChange={closeImportModal}>
         <DialogPopup
           className="max-w-[560px]"
@@ -803,11 +845,17 @@ export function NodesPoolTab({
                   rows={5}
                   aria-label={t('sub.nodes.importRawLabel')}
                   data-testid="sub-import-uri-textarea"
-                  placeholder="vless://...&#10;anytls://...&#10;hysteria2://..."
+                  placeholder={
+                    'vless://...\nanytls://...\nhttp://user:pass@154.12.x.x:8080#US-Static-Home\nsocks5://user:pass@154.12.x.x:1080#US-SOCKS5'
+                  }
                   value={importRawText}
                   onChange={(e) => setImportRawText(e.target.value)}
                   className="text-[11.5px]"
                 />
+                <span className="inline-flex items-center gap-1 text-[10.5px] text-[var(--rh-text-muted)]">
+                  <ShieldCheckIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
+                  <span>{t('sub.nodes.plaintextRelayGuardHint')}</span>
+                </span>
               </label>
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">

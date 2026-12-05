@@ -1,8 +1,10 @@
 import {
+  AlertTriangleIcon,
   ArrowUpIcon,
   ListOrderedIcon,
   ListPlusIcon,
   Loader2Icon,
+  LockIcon,
   PencilIcon,
   PlusIcon,
   ShieldCheckIcon,
@@ -30,35 +32,51 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui';
-import type { AgentContextRef, MagpieStatus, ModelsDevCatalog } from '@/lib/agent-types';
-import type { HostRecord } from '@/lib/bridge';
-import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import type {
+  AgentContextRef,
+  AirlockHit,
+  AirlockPreviewResult,
+  MagpieStatus,
+  ModelsDevCatalog,
+} from '@/lib/agent-types';
+import {
+  AgentApi,
+  detectRuntimeMode,
+  previewPromptAirlockStandalone,
+  type HostRecord,
+} from '@/lib/bridge';
+import { translate, translateWithFallback } from '@/lib/i18n';
 import {
   normalizeAgentAutonomy,
   type AgentAutonomyMode,
   type Settings,
 } from '@/lib/settings-schema';
 import { ModelPickerPopover } from './ModelPickerPopover';
+import { toStrictAsciiMono } from './RunbookSheetCard';
 
 export type CanonicalAutonomyMode = AgentAutonomyMode;
 export { normalizeAgentAutonomy };
 
+export interface AgentComposerSendOptions {
+  sealSuspicious?: boolean;
+  previewDisplayText?: string;
+  previewAirlockHits?: AirlockHit[];
+}
+
 export interface AgentQueuedPrompt {
   id: string;
   text: string;
+  displayText?: string;
+  sealSuspicious?: boolean;
+  airlockHits?: AirlockHit[];
   contextRefs: AgentContextRef[];
   createdAt: number;
-}
-
-function tFallback(locale: string, key: string, zhFallback: string, enFallback: string): string {
-  const resolved = translate(locale, key);
-  if (resolved !== key) return resolved;
-  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
 }
 
 export interface AgentComposerProps {
   settings: Settings;
   locale: string;
+  mode?: 'drawer' | 'workspace';
   /** Optional controlled draft (used by isolated unit tests); omit to isolate typing state locally */
   draft?: string;
   /** External prompt seed to prefill or clear local draft without lifting keystrokes into AgentDrawer */
@@ -74,11 +92,11 @@ export interface AgentComposerProps {
   streaming: boolean;
   sending?: boolean;
   focusTick?: number;
-  /** Wave 25 D7: show lightweight `/flow` distill pill when current session has successful ops tools */
+  /** Show lightweight `/flow` distill pill when current session has successful ops tools */
   canDistillSession?: boolean;
-  /** Wave 28: Per-session FIFO queued prompts awaiting dispatch */
+  /** Per-session FIFO queued prompts awaiting dispatch */
   queuedPrompts?: AgentQueuedPrompt[];
-  /** Wave 28: True when auto-dispatch is paused (e.g. awaiting approval/error/abort) while items remain */
+  /** True when auto-dispatch is paused (e.g. awaiting approval/error/abort) while items remain */
   queuePaused?: boolean;
   onDraftChange?: (val: string) => void;
   onAddContextRef: (ref: AgentContextRef) => void;
@@ -88,21 +106,19 @@ export interface AgentComposerProps {
   onChangeAutonomy: (next: CanonicalAutonomyMode) => void;
   onOpenCapabilitiesModal: () => void;
   onOpenAgentSettings: () => void;
-  onSend: (draftText?: string) => void;
+  onSend: (draftText?: string, opts?: AgentComposerSendOptions) => void;
   onStop: () => void;
-  /** Wave 28: Enqueue a prompt while the Agent is running (default Enter while running) */
-  onQueuePrompt?: (draftText: string) => void;
-  /** Wave 28: Atomically interrupt current run & immediately steer (Ctrl/Cmd+Enter while running) */
-  onSteerNow?: (draftText: string) => void;
-  /** Wave 28: Immediately interrupt & send a specific queued item */
+  /** Enqueue a prompt while the Agent is running (default Enter while running) */
+  onQueuePrompt?: (draftText: string, opts?: AgentComposerSendOptions) => void;
+  /** Atomically interrupt current run & immediately steer (Ctrl/Cmd+Enter while running) */
+  onSteerNow?: (draftText: string, opts?: AgentComposerSendOptions) => void;
+  /** Immediately interrupt & send a specific queued item */
   onSendQueuedNow?: (queueId: string) => void;
-  /** Wave 28: Pull a queued item back into the composer for editing */
+  /** Pull a queued item back into the composer for editing */
   onEditQueued?: (queueId: string) => void;
-  /** Wave 28: Remove a specific queued item */
   onRemoveQueued?: (queueId: string) => void;
-  /** Wave 28: Clear all queued items for this session */
   onClearQueue?: () => void;
-  /** Wave 28: Manually send the head queued item when idle/paused */
+  /** Manually send the head queued item when idle/paused */
   onSendNextQueued?: () => void;
 }
 
@@ -116,6 +132,7 @@ interface MentionCandidate {
 function AgentComposerImpl({
   settings,
   locale,
+  mode = 'drawer',
   draft: controlledDraft,
   draftSeed = null,
   contextRefs,
@@ -150,6 +167,7 @@ function AgentComposerImpl({
   onClearQueue,
   onSendNextQueued,
 }: AgentComposerProps): React.ReactElement {
+  const isWorkspace = mode === 'workspace';
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isControlled = controlledDraft !== undefined;
   const [localDraft, setLocalDraft] = useState<string>(() => draftSeed?.text ?? '');
@@ -161,17 +179,67 @@ function AgentComposerImpl({
   const [mentionRange, setMentionRange] = useState<{ start: number; end: number } | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [suspiciousGateOpen, setSuspiciousGateOpen] = useState(false);
+  const [pendingSuspiciousAction, setPendingSuspiciousAction] = useState<'send' | 'queue' | 'steer'>(
+    'send',
+  );
+  const [remoteAirlock, setRemoteAirlock] = useState<{
+    raw: string;
+    result: AirlockPreviewResult;
+  } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const isComposingRef = useRef(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Sync external draftSeed into local state when nonce advances
   useEffect(() => {
     if (isControlled || !draftSeed) return;
     if (lastSeedNonceRef.current === draftSeed.nonce) return;
     lastSeedNonceRef.current = draftSeed.nonce;
     setLocalDraft(draftSeed.text);
   }, [isControlled, draftSeed]);
+
+  const localAirlockPreview = useMemo<AirlockPreviewResult>(
+    () => previewPromptAirlockStandalone(draft),
+    [draft],
+  );
+
+  useEffect(() => {
+    setSuspiciousGateOpen(false);
+    if (!draft.trim()) {
+      setRemoteAirlock(null);
+      return;
+    }
+    if (detectRuntimeMode() === 'standalone') {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void AgentApi.previewPromptSecrets(draft)
+        .then((res) => {
+          if (!cancelled) {
+            setRemoteAirlock({ raw: draft, result: res });
+          }
+        })
+        .catch(() => {
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [draft]);
+
+  const airlockPreview =
+    remoteAirlock && remoteAirlock.raw === draft ? remoteAirlock.result : localAirlockPreview;
+  const highConfidenceHits = useMemo(
+    () => airlockPreview.hits.filter((h) => h.confidence === 'high'),
+    [airlockPreview],
+  );
+  const suspiciousHits = useMemo(
+    () => airlockPreview.hits.filter((h) => h.confidence === 'suspicious'),
+    [airlockPreview],
+  );
+  const needsSuspiciousIntercept = Boolean(airlockPreview.hasSuspicious);
 
   const cancelMentionBlurTimer = () => {
     if (blurTimerRef.current !== null) {
@@ -193,21 +261,19 @@ function AgentComposerImpl({
   const totalCaps = capabilityEntries.length;
   const activeCaps = capabilityEntries.filter(Boolean).length;
 
-  // Auto-focus composer when drawer opens, New Chat clicked, or turn rewound
   useEffect(() => {
     if (focusTick > 0) {
       textareaRef.current?.focus();
     }
   }, [focusTick]);
 
-  // Pre-build mention index only when hosts/workflows change (not on keystrokes)
   const baseMentionCandidates = useMemo<MentionCandidate[]>(() => {
     const items: MentionCandidate[] = [];
     for (const h of hosts) {
       items.push({
         ref: { type: 'host', id: `host:${h.id}`, label: h.name, hostId: h.id },
         display: `@${h.name}`,
-        meta: stripCjkInMono(h.host),
+        meta: toStrictAsciiMono(h.host),
         searchKey: `${h.name} ${h.id} ${h.host} ${h.region}`.toLowerCase(),
       });
     }
@@ -296,43 +362,97 @@ function AgentComposerImpl({
     setMentionQuery(null);
     setMentionRange(null);
     setSlashDismissed(false);
+    setSuspiciousGateOpen(false);
+    setRemoteAirlock(null);
+  };
+
+  const buildAirlockSendOpts = (
+    sealSuspicious?: boolean,
+  ): AgentComposerSendOptions | undefined => {
+    const hasPreviewSecrets = Boolean(
+      airlockPreview.hasSecrets && airlockPreview.displayText && airlockPreview.displayText !== draft,
+    );
+    if (sealSuspicious === undefined && !hasPreviewSecrets) {
+      return undefined;
+    }
+    const opts: AgentComposerSendOptions = {};
+    if (sealSuspicious !== undefined) {
+      opts.sealSuspicious = sealSuspicious;
+    }
+    if (hasPreviewSecrets) {
+      opts.previewDisplayText = airlockPreview.displayText.trim();
+      if (highConfidenceHits.length > 0) {
+        opts.previewAirlockHits = highConfidenceHits;
+      }
+    }
+    return opts;
+  };
+
+  const dispatchSubmitAction = (
+    trimmed: string,
+    action: 'send' | 'queue' | 'steer',
+    sendOpts?: AgentComposerSendOptions,
+  ) => {
+    clearComposerAfterSubmit();
+    if (action === 'queue' && isActiveRun && onQueuePrompt) {
+      if (sendOpts) onQueuePrompt(trimmed, sendOpts);
+      else onQueuePrompt(trimmed);
+      return;
+    }
+    if (action === 'steer' && isActiveRun && onSteerNow) {
+      if (sendOpts) onSteerNow(trimmed, sendOpts);
+      else onSteerNow(trimmed);
+      return;
+    }
+    if (sendOpts) onSend(trimmed, sendOpts);
+    else onSend(trimmed);
+  };
+
+  const handleConfirmSuspiciousSend = (sealSuspicious: boolean) => {
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    const action = isActiveRun ? pendingSuspiciousAction : 'send';
+    dispatchSubmitAction(trimmed, action, buildAirlockSendOpts(sealSuspicious));
   };
 
   const triggerSend = () => {
     const trimmed = draft.trim();
     if (!trimmed) return;
-    if (isActiveRun) {
-      if (onQueuePrompt) {
-        clearComposerAfterSubmit();
-        onQueuePrompt(trimmed);
-      } else if (onSteerNow) {
-        clearComposerAfterSubmit();
-        onSteerNow(trimmed);
-      }
+    const action: 'send' | 'queue' | 'steer' = isActiveRun
+      ? onQueuePrompt
+        ? 'queue'
+        : onSteerNow
+          ? 'steer'
+          : 'send'
+      : 'send';
+    if (isActiveRun && action === 'send') return;
+    if (needsSuspiciousIntercept) {
+      setPendingSuspiciousAction(action);
+      setSuspiciousGateOpen(true);
       return;
     }
-    clearComposerAfterSubmit();
-    onSend(trimmed);
+    dispatchSubmitAction(trimmed, action, buildAirlockSendOpts(undefined));
   };
 
   const triggerSteerNow = () => {
     const trimmed = draft.trim();
     if (!trimmed) return;
-    if (isActiveRun) {
-      if (onSteerNow) {
-        clearComposerAfterSubmit();
-        onSteerNow(trimmed);
-      } else if (onQueuePrompt) {
-        clearComposerAfterSubmit();
-        onQueuePrompt(trimmed);
-      }
+    const action: 'send' | 'queue' | 'steer' = isActiveRun
+      ? onSteerNow
+        ? 'steer'
+        : onQueuePrompt
+          ? 'queue'
+          : 'send'
+      : 'send';
+    if (isActiveRun && action === 'send') return;
+    if (needsSuspiciousIntercept) {
+      setPendingSuspiciousAction(action);
+      setSuspiciousGateOpen(true);
       return;
     }
-    clearComposerAfterSubmit();
-    onSend(trimmed);
+    dispatchSubmitAction(trimmed, action, buildAirlockSendOpts(undefined));
   };
 
-  // Wave 25 Simplicity Law: ONLY ONE slash command `/flow` (strictly NO /edit or /run!)
   const trimmedSlashDraft = draft.trimStart();
   const slashQuery =
     !slashDismissed &&
@@ -363,29 +483,29 @@ function AgentComposerImpl({
   const normalizedAutonomy = normalizeAgentAutonomy(settings.agent.autonomy);
   const autonomyLabel = (mode: CanonicalAutonomyMode): string => {
     if (mode === 'auto_ops') {
-      return tFallback(locale, 'core.agent.autonomy.autoOps', '自动运维', 'Auto Ops');
+      return translateWithFallback(locale, 'core.agent.autonomy.autoOps', '自动运维', 'Auto Ops');
     }
     if (mode === 'strict') {
-      return tFallback(locale, 'core.agent.autonomy.strict', '严格确认', 'Strict');
+      return translateWithFallback(locale, 'core.agent.autonomy.strict', '严格确认', 'Strict');
     }
-    return tFallback(locale, 'core.agent.autonomy.smart', '智能免打扰', 'Smart');
+    return translateWithFallback(locale, 'core.agent.autonomy.smart', '智能免打扰', 'Smart');
   };
   const autonomyTooltip =
     normalizedAutonomy === 'auto_ops'
-      ? tFallback(
+      ? translateWithFallback(
           locale,
           'core.agent.autonomy.autoOpsDesc',
           '自动运维：常规单机变更自动执行，仅高危红线操作需人工确认',
           'Auto Ops: L0/L1 single-host ops auto-run; L2 destructive ops always require confirmation',
         )
       : normalizedAutonomy === 'strict'
-        ? tFallback(
+        ? translateWithFallback(
             locale,
             'core.agent.autonomy.strictDesc',
             '严格确认：仅只读探测免批，所有写操作均需人工确认',
             'Strict: read-only probes auto-run; every write action requires confirmation',
           )
-        : tFallback(
+        : translateWithFallback(
             locale,
             'core.agent.autonomy.smartDesc',
             '智能免打扰：只读探测免批，常规变更可按单机本会话放行，高危操作始终确认',
@@ -394,10 +514,14 @@ function AgentComposerImpl({
 
   return (
     <div
-      className="relative shrink-0 bg-[var(--rh-bg-surface)] px-2.5 pt-1.5 pb-2.5"
+      className={
+        isWorkspace
+          ? 'relative shrink-0 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-5 pt-2.5 pb-5'
+          : 'relative shrink-0 bg-[var(--rh-bg-surface)] px-2.5 pt-1.5 pb-2.5'
+      }
       data-testid="agent-composer"
     >
-      {/* Wave 25 D7: Lightweight /flow Distill Pill (shown when session has successful ops tools) */}
+      <div className={isWorkspace ? 'relative mx-auto w-full max-w-[680px]' : 'relative'}>
       {canDistillSession && !streaming && !sending && (
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
           <button
@@ -409,7 +533,7 @@ function AgentComposerImpl({
             <SparklesIcon className="h-3 w-3 shrink-0" />
             <span className="mono shrink-0 font-semibold">/flow</span>
             <span className="truncate">
-              {tFallback(
+              {translateWithFallback(
                 locale,
                 'core.agent.slash.distillPill',
                 '固化本次对话为流程',
@@ -420,16 +544,15 @@ function AgentComposerImpl({
         </div>
       )}
 
-      {/* Wave 25 Simplicity Law: Single Slash Command Popup (ONLY /flow!) */}
       {showSlashFlowMenu && (
         <div
           role="listbox"
-          aria-label={tFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
+          aria-label={translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
           data-testid="agent-slash-popover"
-          className="absolute right-2.5 bottom-full left-2.5 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
+          className="absolute right-0 bottom-full left-0 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
         >
-          <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--rh-text-muted)]">
-            {tFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
+          <div className="px-2 py-1 text-[11px] font-medium text-[var(--rh-text-muted)]">
+            {translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
           </div>
           <button
             type="button"
@@ -440,7 +563,7 @@ function AgentComposerImpl({
               e.preventDefault();
               executeSlashFlow();
             }}
-            className="flex w-full cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] bg-[var(--rh-primary-soft)] px-2.5 py-2 text-left text-[11.5px] transition-colors motion-reduce:transition-none"
+            className="flex w-full cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] bg-[var(--rh-primary-soft)] px-2.5 py-2 text-left text-[12px] transition-colors motion-reduce:transition-none"
           >
             <span className="mono shrink-0 font-semibold text-[var(--rh-brand-text)]">/flow</span>
             <span className="min-w-0 flex-1 text-[var(--rh-text-secondary)]">
@@ -449,19 +572,18 @@ function AgentComposerImpl({
           </button>
         </div>
       )}
-      {/* Live @ Mention Autocomplete Popover */}
       {mentionQuery !== null && (
         <div
           role="listbox"
           aria-label={t('core.agent.composer.mentionTitle')}
           data-testid="agent-mention-popover"
-          className="absolute right-2.5 bottom-full left-2.5 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
+          className="absolute right-0 bottom-full left-0 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
         >
-          <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+          <div className="px-2 py-1 text-[11px] font-medium text-[var(--rh-text-muted)]">
             {t('core.agent.composer.mentionTitle')}
           </div>
           {mentionCandidates.length === 0 ? (
-            <div className="px-2 py-2 text-[11.5px] text-[var(--rh-text-muted)]">
+            <div className="px-2 py-2 text-[12px] text-[var(--rh-text-muted)]">
               {t('core.agent.composer.mentionEmpty')}
             </div>
           ) : (
@@ -480,14 +602,14 @@ function AgentComposerImpl({
                       e.preventDefault();
                       applyMention(cand);
                     }}
-                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-left text-[11.5px] transition-colors motion-reduce:transition-none ${
+                    className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-left text-[12px] transition-colors motion-reduce:transition-none ${
                       highlighted
                         ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
                         : 'text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]'
                     }`}
                   >
                     <span className="truncate font-medium">{cand.display}</span>
-                    <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                    <span className="mono shrink-0 text-[11px] text-[var(--rh-text-muted)]">
                       {cand.meta}
                     </span>
                   </button>
@@ -498,7 +620,6 @@ function AgentComposerImpl({
         </div>
       )}
 
-      {/* Wave 28: AGY-Style Compact Per-Session Queue Bar Above Composer */}
       {queuedPrompts.length > 0 && (
         <div
           data-testid="agent-queue-bar"
@@ -543,14 +664,16 @@ function AgentComposerImpl({
           {queuePaused && !isActiveRun && (
             <div
               data-testid="agent-queue-paused-hint"
-              className="rounded-[var(--rh-radius-sm)] bg-[var(--rh-warning-soft)]/55 px-2 py-0.5 text-[10.5px] leading-snug text-[var(--rh-warning-text)]"
+              className="rounded-[var(--rh-radius-sm)] bg-[var(--rh-warning-soft)]/55 px-2 py-0.5 text-[11px] leading-snug text-[var(--rh-warning-text)]"
             >
               {t('agent.queue.pausedHint')}
             </div>
           )}
 
           <div className="flex max-h-[120px] flex-col gap-1 overflow-y-auto">
-            {queuedPrompts.map((item, idx) => (
+            {queuedPrompts.map((item, idx) => {
+              const queuePreviewText = item.displayText || item.text;
+              return (
               <div
                 key={item.id}
                 data-testid={`agent-queue-item-${item.id}`}
@@ -561,16 +684,16 @@ function AgentComposerImpl({
                 </span>
                 <span
                   className="min-w-0 flex-1 truncate text-[11px] text-[var(--rh-text-primary)]"
-                  title={item.text}
+                  title={queuePreviewText}
                 >
-                  {item.text}
+                  {queuePreviewText}
                 </span>
                 {item.contextRefs.length > 0 && (
                   <Badge
                     variant="neutral"
                     title={t('agent.queue.refsCount', { count: item.contextRefs.length })}
                     aria-label={t('agent.queue.refsCount', { count: item.contextRefs.length })}
-                    className="mono shrink-0 px-1 py-0 text-[9.5px]"
+                    className="mono shrink-0 px-1 py-0 text-[10px]"
                   >
                     @{item.contextRefs.length}
                   </Badge>
@@ -623,19 +746,132 @@ function AgentComposerImpl({
                   )}
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
 
-      {/* Sleek Authentic prompt-kit Floating Pill Composer (no hard divider, no empty top chip row) */}
+      {airlockPreview.hasSecrets && (
+        <div
+          data-testid="agent-composer-airlock-bar"
+          className="rh-airlock-bar mb-1.5 flex-wrap"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <LockIcon
+              className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 leading-snug text-[var(--rh-text-secondary)]">
+              {t('agent.airlock.previewSealed')}
+            </span>
+          </div>
+          {highConfidenceHits.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
+              {highConfidenceHits.map((hit, idx) => (
+                <span
+                  key={idx}
+                  className="mono rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-1.5 py-0 text-[11px] text-[var(--rh-text-muted)]"
+                >
+                  {toStrictAsciiMono(hit.hint || '****')}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {suspiciousGateOpen && needsSuspiciousIntercept && (
+        <div
+          role="alert"
+          data-testid="agent-composer-airlock-suspicious"
+          className="rh-airlock-bar is-suspicious mb-1.5 flex-col items-stretch gap-2"
+        >
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-start gap-1.5">
+              <AlertTriangleIcon
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 flex-1 leading-snug text-[var(--rh-text-primary)]">
+                {t('agent.airlock.suspiciousWarn')}
+              </span>
+            </div>
+            {suspiciousHits.length > 0 && (
+              <div className="flex shrink-0 flex-wrap items-center gap-1">
+                {suspiciousHits.map((hit, idx) => (
+                  <span
+                    key={idx}
+                    className="mono rounded border border-[var(--rh-warning-border)] bg-[var(--rh-bg-surface)] px-1.5 py-0 text-[11px] text-[var(--rh-warning)]"
+                  >
+                    {toStrictAsciiMono(hit.hint || '****')}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="agent-airlock-edit-btn"
+              onClick={() => {
+                setSuspiciousGateOpen(false);
+                textareaRef.current?.focus();
+              }}
+              className="h-7 px-2.5 text-[12px]"
+            >
+              {translateWithFallback(locale, 'agent.airlock.editPromptBtn', '返回修改', 'Edit Message')}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="agent-airlock-plain-send-btn"
+              onClick={() => handleConfirmSuspiciousSend(false)}
+              className="h-7 px-2.5 text-[12px]"
+            >
+              {translateWithFallback(
+                locale,
+                'agent.airlock.sendPlainBtn',
+                '普通内容，原样发送',
+                'Send as Plain Text',
+              )}
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="primary"
+              data-testid="agent-airlock-seal-send-btn"
+              onClick={() => handleConfirmSuspiciousSend(true)}
+              className="h-7 gap-1 px-3 text-[12px]"
+            >
+              <LockIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>
+                {translateWithFallback(
+                  locale,
+                  'agent.airlock.sealAndSendBtn',
+                  '设为密码封存并发送',
+                  'Seal as Password & Send',
+                )}
+              </span>
+            </Button>
+          </div>
+        </div>
+      )}
+
       <PromptInput
         isLoading={isActiveRun}
         allowSubmitWhileLoading={canQueueOrSteer}
         onSubmit={triggerSend}
         onCtrlEnter={triggerSteerNow}
+        className={
+          isWorkspace
+            ? 'rounded-2xl border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-3.5 py-2.5 shadow-none'
+            : undefined
+        }
       >
-        {/* Optional compact @ Context strip — renders ONLY when chips are attached */}
         {hasContextChips && (
           <div
             className="flex flex-wrap items-center gap-1.5 px-1.5 pt-0.5 pb-1"
@@ -686,13 +922,15 @@ function AgentComposerImpl({
           </div>
         )}
 
-        {/* Borderless Auto-Growing Textarea with IME Guard + rAF Resize + @ Mentions */}
         <PromptInputTextarea
           ref={textareaRef}
           composingRef={isComposingRef}
-          rows={2}
+          rows={isWorkspace ? 3 : 2}
           aria-label={t('core.agent.composer.inputLabel')}
           data-testid="agent-composer-textarea"
+          className={
+            isWorkspace ? 'px-0 py-0 text-[14px] font-normal leading-[1.55]' : undefined
+          }
           placeholder={
             isActiveRun && canQueueOrSteer
               ? t('agent.composer.runningPlaceholder')
@@ -734,6 +972,11 @@ function AgentComposerImpl({
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current) {
+              return;
+            }
+            if (suspiciousGateOpen && e.key === 'Escape') {
+              e.preventDefault();
+              setSuspiciousGateOpen(false);
               return;
             }
             if (showSlashFlowMenu) {
@@ -778,7 +1021,6 @@ function AgentComposerImpl({
           }}
         />
 
-        {/* Wave 28: Mid-Run AGY-Style Queue & Send-Now Strip (appears ONLY when running + user typed text; zero 376px squeeze) */}
         {isActiveRun && hasDraftText && canQueueOrSteer && (
           <div
             data-testid="agent-composer-midrun-actions"
@@ -817,10 +1059,8 @@ function AgentComposerImpl({
           </div>
         )}
 
-        {/* Single-Row Seamless PromptInputActions Bar (no border-t, authentic prompt-kit tooltips) */}
         <PromptInputActions className="justify-between px-1 pt-1">
           <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
-            {/* Circular + Context button moved into bottom actions bar */}
             <PromptInputAction tooltip={ctxOpen ? undefined : t('core.agent.composer.addContextTooltip')}>
               <Popover open={ctxOpen} onOpenChange={setCtxOpen}>
                 <PopoverTrigger
@@ -845,7 +1085,7 @@ function AgentComposerImpl({
                             key={h.id}
                             type="button"
                             aria-label={`${t('core.agent.composer.attachHost')} ${h.name}`}
-                            className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                            className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--rh-bg-subtle)]"
                             onClick={() => {
                               onAddContextRef({
                                 type: 'host',
@@ -857,8 +1097,8 @@ function AgentComposerImpl({
                             }}
                           >
                             <span className="truncate font-medium">@{h.name}</span>
-                            <span className="mono text-[10px] text-[var(--rh-text-muted)]">
-                              {stripCjkInMono(h.host)}
+                            <span className="mono text-[11px] text-[var(--rh-text-muted)]">
+                              {toStrictAsciiMono(h.host)}
                             </span>
                           </button>
                         ))}
@@ -867,7 +1107,7 @@ function AgentComposerImpl({
                             key={wf.id}
                             type="button"
                             aria-label={`${t('core.agent.composer.attachWorkflow')} ${wf.name}`}
-                            className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--rh-bg-subtle)]"
                             onClick={() => {
                               onAddContextRef({
                                 type: 'flow',
@@ -880,15 +1120,15 @@ function AgentComposerImpl({
                             }}
                           >
                             <span className="truncate font-medium">{wf.name}</span>
-                            <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
-                              @{stripCjkInMono(`flow:${wf.id}`)}
+                            <span className="mono shrink-0 text-[11px] text-[var(--rh-text-muted)]">
+                              @{toStrictAsciiMono(`flow:${wf.id}`)}
                             </span>
                           </button>
                         ))}
                         <button
                           type="button"
                           aria-label={t('core.agent.composer.attachSettings')}
-                          className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[11.5px] hover:bg-[var(--rh-bg-subtle)]"
+                          className="flex cursor-pointer items-center justify-between rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--rh-bg-subtle)]"
                           onClick={() => {
                             onAddContextRef({
                               type: 'settings',
@@ -999,6 +1239,7 @@ function AgentComposerImpl({
           )}
         </PromptInputActions>
       </PromptInput>
+      </div>
     </div>
   );
 }

@@ -153,6 +153,7 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		}
 		compiler := singBoxCompiler{
 			mobile:            false,
+			forSidecar:        true,
 			homeDir:           m.homeDir,
 			customSingBoxPath: strings.TrimSpace(opts.CustomSingBoxPath),
 		}

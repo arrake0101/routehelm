@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,7 +36,7 @@ func makeFlowEventEmitter(d *Deps) flow.EventEmitter {
 			return
 		}
 		switch rawEvent {
-		case "flow:run_started", "flow:canary_paused", "flow:run_finished", "flow:rescue_required":
+		case "flow:run_started", "flow:canary_paused", "flow:run_finished", "flow:rescue_required", "flow:choice_required":
 			payload := map[string]any{"event": rawEvent}
 			if m, err := toJSONMap(data); err == nil {
 				for k, v := range m {
@@ -78,6 +79,11 @@ func (a flowStoreAdapter) GetTrust(ctx context.Context, slug string) (flow.FlowT
 		CodeDigest:          rec.CodeDigest,
 		TrustedAt:           rec.TrustedAt,
 		TrustedSnapshotJSON: rec.TrustedSnapshotJSON,
+		TrustMode:           rec.TrustMode,
+		TrustedBy:           rec.TrustedBy,
+		LastAppDigest:       rec.LastAppDigest,
+		LastAppActor:        rec.LastAppActor,
+		ImportReviewed:      rec.ImportReviewed,
 	}, true, nil
 }
 
@@ -90,6 +96,11 @@ func (a flowStoreAdapter) SaveTrust(ctx context.Context, trust flow.FlowTrust) e
 		CodeDigest:          trust.CodeDigest,
 		TrustedAt:           trust.TrustedAt,
 		TrustedSnapshotJSON: trust.TrustedSnapshotJSON,
+		TrustMode:           trust.TrustMode,
+		TrustedBy:           trust.TrustedBy,
+		LastAppDigest:       trust.LastAppDigest,
+		LastAppActor:        trust.LastAppActor,
+		ImportReviewed:      trust.ImportReviewed,
 	})
 	return err
 }
@@ -99,6 +110,34 @@ func (a flowStoreAdapter) DeleteTrust(ctx context.Context, slug string) error {
 		return nil
 	}
 	return a.store.DeleteFlowTrust(ctx, slug)
+}
+
+func (a flowStoreAdapter) RecordAppWrite(ctx context.Context, slug, digest, actor string, importReviewed *bool) error {
+	if a.store == nil {
+		return nil
+	}
+	return a.store.RecordFlowAppWrite(ctx, slug, digest, actor, importReviewed)
+}
+
+func (a flowStoreAdapter) SetTrustMode(ctx context.Context, slug, mode string) (flow.FlowTrust, error) {
+	if a.store == nil {
+		return flow.FlowTrust{}, errors.New("store unavailable")
+	}
+	rec, err := a.store.SetFlowTrustMode(ctx, slug, mode)
+	if err != nil {
+		return flow.FlowTrust{}, err
+	}
+	return flow.FlowTrust{
+		Slug:                rec.Slug,
+		CodeDigest:          rec.CodeDigest,
+		TrustedAt:           rec.TrustedAt,
+		TrustedSnapshotJSON: rec.TrustedSnapshotJSON,
+		TrustMode:           rec.TrustMode,
+		TrustedBy:           rec.TrustedBy,
+		LastAppDigest:       rec.LastAppDigest,
+		LastAppActor:        rec.LastAppActor,
+		ImportReviewed:      rec.ImportReviewed,
+	}, nil
 }
 
 func (a flowStoreAdapter) GetBinding(ctx context.Context, slug string) (flow.FlowBinding, bool, error) {
@@ -512,6 +551,12 @@ type flowHostAdapter struct {
 	deps *Deps
 }
 
+func (a flowHostAdapter) CancelHostProbe(hostID string) {
+	if a.deps != nil && a.deps.HostSvc != nil {
+		a.deps.HostSvc.CancelAsyncProbe(hostID)
+	}
+}
+
 func (a flowHostAdapter) GetHost(ctx context.Context, hostID string) (flow.HostInfo, error) {
 	if a.deps == nil || a.deps.Store == nil {
 		return flow.HostInfo{}, errors.New("host store unavailable")
@@ -549,14 +594,42 @@ func (a flowHostAdapter) UpdateHostFacts(ctx context.Context, hostID string, fac
 			scrubbed = m
 		}
 	}
-	factsBytes, _ := json.Marshal(scrubbed)
+	now := time.Now().UTC().Format(time.RFC3339)
+	canonical := normalizeFlowHostFacts(scrubbed, now)
+	factsBytes, _ := json.Marshal(canonical)
 	if _, err := a.deps.Store.MergeHostProbeDimensions(
 		ctx, a.deps.Vault, cleanID, "online", -1, string(factsBytes),
-		map[string]any{"hostfacts": scrubbed}, -1,
+		map[string]any{
+			"facts":     canonical,
+			"hostfacts": canonical,
+			"probedAt":  canonical.CollectedAt,
+		}, canonical.UsedBwGB,
 	); err != nil {
 		return err
 	}
 	if rec, gerr := a.deps.Store.GetHost(ctx, cleanID); gerr == nil {
+		syncChanged := false
+		if canonical.PortRange != "" && rec.PortRange != canonical.PortRange {
+			rec.PortRange = canonical.PortRange
+			syncChanged = true
+		}
+		if canonical.NetworkMode != "" && rec.NetworkMode != canonical.NetworkMode {
+			curMode := strings.ToLower(strings.TrimSpace(rec.NetworkMode))
+			if curMode == "" || curMode == "dedicated" ||
+				(curMode == "public_ip" && (canonical.NetworkMode == "nat" || canonical.NetworkMode == "ipv6_only")) ||
+				(canonical.NetworkMode == "nat" && (canonical.IsNatEgress || canonical.PortRange != "")) {
+				rec.NetworkMode = canonical.NetworkMode
+				syncChanged = true
+			}
+		}
+		if syncChanged {
+			rec.AutoTagsJSON = ""
+			if uerr := a.deps.Store.UpsertHost(ctx, rec); uerr == nil {
+				if refreshed, rerr := a.deps.Store.GetHost(ctx, cleanID); rerr == nil {
+					rec = refreshed
+				}
+			}
+		}
 		a.deps.Emit("vps:updated", rec)
 	}
 	return nil
@@ -573,9 +646,29 @@ func (a flowHostAdapter) UpdateHostIPQuality(ctx context.Context, hostID string,
 			scrubbed = m
 		}
 	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	canonical := normalizeFlowIPQualityReport(scrubbed, now)
+	dims := map[string]any{
+		"ipQuality": canonical,
+		"probedAt":  canonical.ProbedAt,
+	}
+	if len(canonical.Unlock) > 0 {
+		dims["unlock"] = canonical.Unlock
+	}
+	for _, src := range canonical.RiskSources {
+		if !src.Degraded && src.Score >= 0 {
+			dims["fraud"] = probe.FraudReport{
+				Score:     src.Score,
+				RiskLevel: src.RiskLevel,
+				Provider:  src.Provider,
+				PublicIP:  canonical.IPv4,
+			}
+			break
+		}
+	}
 	if _, err := a.deps.Store.MergeHostProbeDimensions(
 		ctx, a.deps.Vault, cleanID, "", -1, "",
-		map[string]any{"ipQuality": scrubbed}, -1,
+		dims, -1,
 	); err != nil {
 		return err
 	}
@@ -583,6 +676,500 @@ func (a flowHostAdapter) UpdateHostIPQuality(ctx context.Context, hostID string,
 		a.deps.Emit("vps:updated", rec)
 	}
 	return nil
+}
+
+var reLeadingASN = regexp.MustCompile(`(?i)^(AS\d+)(?:\s+(.*))?$`)
+var reDigitsOnly = regexp.MustCompile(`^\d+$`)
+
+func normalizeFlowNetworkMode(raw string, isNat bool, portRange, pubV4, pubV6 string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "nat":
+		return "nat"
+	case "ipv6_only", "ipv6":
+		return "ipv6_only"
+	case "public_ip", "dedicated", "public":
+		if isNat || strings.TrimSpace(portRange) != "" {
+			return "nat"
+		}
+		if strings.TrimSpace(pubV4) == "" && strings.TrimSpace(pubV6) != "" {
+			return "ipv6_only"
+		}
+		return "public_ip"
+	}
+	if isNat || strings.TrimSpace(portRange) != "" {
+		return "nat"
+	}
+	if strings.TrimSpace(pubV4) == "" && strings.TrimSpace(pubV6) != "" {
+		return "ipv6_only"
+	}
+	if strings.TrimSpace(pubV4) != "" {
+		return "public_ip"
+	}
+	return ""
+}
+
+func normalizeFlowHostFacts(raw map[string]any, now string) probe.HostFacts {
+	cleanVal := func(keys ...string) string {
+		for _, k := range keys {
+			if s := strings.TrimSpace(mapStr(raw, k)); s != "" && !strings.EqualFold(s, "unknown") && !strings.EqualFold(s, "null") {
+				return s
+			}
+		}
+		return ""
+	}
+	pubIP := cleanVal("publicIp", "publicIP")
+	pubV4 := cleanVal("publicIPv4", "publicIpv4")
+	pubV6 := cleanVal("publicIPv6", "publicIpv6")
+	if pubIP != "" {
+		if ip := net.ParseIP(pubIP); ip != nil {
+			if ip.To4() != nil && pubV4 == "" {
+				pubV4 = ip.To4().String()
+			} else if ip.To4() == nil && pubV6 == "" {
+				pubV6 = ip.String()
+			}
+		}
+	}
+	if pubIP == "" {
+		pubIP = firstNonEmptyStr(pubV4, pubV6)
+	}
+	isNat := mapBool(raw, "isNatEgress")
+	portRange := cleanVal("portRange")
+	netMode := normalizeFlowNetworkMode(cleanVal("networkMode"), isNat, portRange, pubV4, pubV6)
+	if netMode == "nat" {
+		isNat = true
+	}
+
+	var dnsServers []string
+	if v, ok := raw["dnsServers"]; ok && v != nil {
+		dnsServers = toCleanStringSlice(v)
+	}
+	if len(dnsServers) == 0 {
+		if dnsRaw := cleanVal("dns"); dnsRaw != "" {
+			for _, part := range strings.FieldsFunc(dnsRaw, func(r rune) bool {
+				return r == ',' || r == ' ' || r == '\t' || r == ';'
+			}) {
+				if t := strings.TrimSpace(part); t != "" {
+					dnsServers = append(dnsServers, t)
+				}
+			}
+		}
+	}
+
+	var tools map[string]bool
+	if rawTools, ok := raw["tools"].(map[string]any); ok && len(rawTools) > 0 {
+		tools = make(map[string]bool, len(rawTools))
+		for k, v := range rawTools {
+			tools[k] = anyToBool(v)
+		}
+	} else if rawToolsBool, ok := raw["tools"].(map[string]bool); ok && len(rawToolsBool) > 0 {
+		tools = rawToolsBool
+	}
+
+	collectedAt := cleanVal("collectedAt")
+	if collectedAt == "" {
+		collectedAt = now
+	}
+	virt := strings.TrimSpace(firstNonEmptyStr(mapStr(raw, "virt"), mapStr(raw, "virtualization")))
+	svcMgr := strings.TrimSpace(firstNonEmptyStr(mapStr(raw, "serviceManager"), mapStr(raw, "initSystem"), mapStr(raw, "init")))
+
+	return probe.HostFacts{
+		OS:             firstNonEmptyStr(mapStr(raw, "os"), mapStr(raw, "distro"), mapStr(raw, "prettyName")),
+		Kernel:         strings.TrimSpace(mapStr(raw, "kernel")),
+		Arch:           strings.TrimSpace(mapStr(raw, "arch")),
+		Virt:           virt,
+		ServiceManager: svcMgr,
+		PrivilegeCmd:   strings.TrimSpace(mapStr(raw, "privilegeCmd")),
+		CPUCores:       mapInt(raw, "cpuCores"),
+		CPUModel:       strings.TrimSpace(mapStr(raw, "cpuModel")),
+		CPUUsagePct:    mapFloat(raw, "cpuUsagePct"),
+		RAMUsedMB:      mapInt(raw, "ramUsedMb"),
+		RAMTotalMB:     mapInt(raw, "ramTotalMb"),
+		SwapUsedMB:     mapInt(raw, "swapUsedMb"),
+		SwapTotalMB:    mapInt(raw, "swapTotalMb"),
+		DiskUsedGB:     mapFloat(raw, "diskUsedGb"),
+		DiskTotalGB:    mapFloat(raw, "diskTotalGb"),
+		BBRStatus:      strings.TrimSpace(mapStr(raw, "bbrStatus")),
+		PublicIP:       pubIP,
+		PublicIPv4:     pubV4,
+		PublicIPv6:     pubV6,
+		LocalIPv4:      cleanVal("localIpv4", "localIPv4"),
+		IsNatEgress:    isNat,
+		DNSServers:     dnsServers,
+		DNSWarning:     strings.TrimSpace(mapStr(raw, "dnsWarning")),
+		Tools:          tools,
+		UsedBwGB:       mapFloat(raw, "usedBwGb"),
+		MonthlyBwGB:    mapFloat(raw, "monthlyBwGb"),
+		NetworkMode:    netMode,
+		PortRange:      portRange,
+		CollectedAt:    collectedAt,
+	}
+}
+
+func normalizeFlowIPQualityReport(raw map[string]any, now string) probe.IPQualityReport {
+	cleanVal := func(keys ...string) string {
+		for _, k := range keys {
+			s := strings.TrimSpace(mapStr(raw, k))
+			if s != "" && !strings.EqualFold(s, "unknown") && !strings.EqualFold(s, "n/a") && !strings.EqualFold(s, "null") {
+				return s
+			}
+		}
+		return ""
+	}
+
+	country := cleanVal("country", "countryCode")
+	region := cleanVal("region")
+	if region == "" {
+		region = country
+	}
+	city := cleanVal("city")
+	org := cleanVal("org", "asOrganization", "isp")
+	asn := cleanVal("asn")
+	if asn != "" {
+		if reDigitsOnly.MatchString(asn) {
+			asn = "AS" + asn
+		} else {
+			asn = strings.ToUpper(asn)
+		}
+	} else if m := reLeadingASN.FindStringSubmatch(org); len(m) >= 2 {
+		asn = strings.ToUpper(m[1])
+		if len(m) >= 3 && strings.TrimSpace(m[2]) != "" {
+			org = strings.TrimSpace(m[2])
+		}
+	}
+
+	isRes := mapBool(raw, "isResidential")
+	isBroad := mapBool(raw, "isBroadcast")
+	ipTypeTag := strings.TrimSpace(firstNonEmptyStr(mapStr(raw, "ipTypeTag"), mapStr(raw, "lineType")))
+	rawIPType := strings.ToLower(strings.TrimSpace(mapStr(raw, "ipType")))
+	rawUsage := strings.ToLower(strings.TrimSpace(mapStr(raw, "usageType")))
+
+	var isNativePtr *bool
+	if b, ok := raw["isNative"].(bool); ok {
+		v := b
+		isNativePtr = &v
+	}
+
+	ipType := rawIPType
+	usageType := rawUsage
+	switch {
+	case isRes || ipTypeTag == "住宅原生" || ipTypeTag == "家宽" || usageType == "residential":
+		usageType = "residential"
+		if ipType == "" || ipType == "unknown" {
+			ipType = "native"
+		}
+		if isNativePtr == nil {
+			v := true
+			isNativePtr = &v
+		}
+	case isBroad || ipTypeTag == "广播IP" || ipType == "broadcast":
+		ipType = "broadcast"
+		if isNativePtr == nil {
+			v := false
+			isNativePtr = &v
+		}
+		if usageType == "" {
+			usageType = "datacenter"
+		}
+	case ipTypeTag == "原生IP" || ipType == "native" || (isNativePtr != nil && *isNativePtr):
+		ipType = "native"
+		if isNativePtr == nil {
+			v := true
+			isNativePtr = &v
+		}
+		if usageType == "" {
+			usageType = "isp"
+		}
+	case ipTypeTag == "机房IP" || usageType == "datacenter" || usageType == "hosting":
+		if usageType == "" {
+			usageType = "datacenter"
+		}
+		if ipType == "" {
+			ipType = "unknown"
+		}
+	}
+	if ipType == "" {
+		ipType = "unknown"
+	}
+	if usageType == "" {
+		usageType = "unknown"
+	}
+	nativeLabel := strings.TrimSpace(mapStr(raw, "nativeLabel"))
+	if nativeLabel == "" {
+		switch ipType {
+		case "native":
+			nativeLabel = "Native"
+		case "broadcast":
+			nativeLabel = "Broadcast"
+		default:
+			nativeLabel = "Unknown"
+		}
+	}
+
+	riskSources := make([]probe.IPRiskSource, 0, 2)
+	if rawList, ok := raw["riskSources"].([]any); ok && len(rawList) > 0 {
+		for _, el := range rawList {
+			m, ok := el.(map[string]any)
+			if !ok {
+				continue
+			}
+			prov := strings.TrimSpace(mapStr(m, "provider"))
+			if prov == "" {
+				continue
+			}
+			sc, hasSc := mapIntPresent(m, "score")
+			if !hasSc {
+				sc = -1
+			}
+			deg := mapBool(m, "degraded") || sc < 0
+			lvl := strings.ToLower(strings.TrimSpace(mapStr(m, "riskLevel")))
+			if lvl == "" || lvl == "unknown" {
+				lvl = fraudScoreToRiskLevel(sc)
+			}
+			riskSources = append(riskSources, probe.IPRiskSource{
+				Provider:  prov,
+				Score:     sc,
+				RiskLevel: lvl,
+				Degraded:  deg,
+				Error:     strings.TrimSpace(mapStr(m, "error")),
+			})
+		}
+	} else if typedList, ok := raw["riskSources"].([]probe.IPRiskSource); ok && len(typedList) > 0 {
+		riskSources = append(riskSources, typedList...)
+	}
+
+	fraudScore, hasFraudScore := mapIntPresent(raw, "fraudScore")
+	if len(riskSources) == 0 && hasFraudScore {
+		if fraudScore >= 0 {
+			if fraudScore > 100 {
+				fraudScore = 100
+			}
+			riskSources = append(riskSources, probe.IPRiskSource{
+				Provider:  "IPPure",
+				Score:     fraudScore,
+				RiskLevel: fraudScoreToRiskLevel(fraudScore),
+				Degraded:  false,
+			})
+		} else {
+			riskSources = append(riskSources, probe.IPRiskSource{
+				Provider:  "IPPure",
+				Score:     -1,
+				RiskLevel: "unknown",
+				Degraded:  true,
+				Error:     "source unavailable",
+			})
+		}
+	}
+
+	var blacklist probe.IPBlacklistSummary
+	blacklistClean := false
+	blacklistCount := mapInt(raw, "blacklistCount")
+	blacklistChecked := mapInt(raw, "blacklistChecked")
+	if blMap, ok := raw["blacklist"].(map[string]any); ok {
+		blacklist = probe.IPBlacklistSummary{
+			Total:    mapInt(blMap, "total"),
+			Clean:    mapInt(blMap, "clean"),
+			Listed:   mapInt(blMap, "listed"),
+			Degraded: mapBool(blMap, "degraded"),
+		}
+		if blacklistChecked == 0 {
+			blacklistChecked = blacklist.Total
+		}
+		if blacklistCount == 0 {
+			blacklistCount = blacklist.Listed
+		}
+		if explicitClean, ok := raw["blacklistClean"].(bool); ok {
+			blacklistClean = explicitClean
+		} else {
+			blacklistClean = !blacklist.Degraded && blacklist.Listed == 0
+		}
+	} else if explicitClean, ok := raw["blacklistClean"].(bool); ok {
+		blacklistClean = explicitClean
+		if blacklistChecked == 0 {
+			blacklistChecked = 1
+		}
+		if !blacklistClean && blacklistCount == 0 {
+			blacklistCount = 1
+		}
+		blacklist = probe.IPBlacklistSummary{
+			Total:  blacklistChecked,
+			Clean:  blacklistChecked - blacklistCount,
+			Listed: blacklistCount,
+		}
+	} else if hasFraudScore && fraudScore >= 0 {
+		blacklistClean = fraudScore < 70
+		blacklistChecked = 1
+		if blacklistClean {
+			blacklistCount = 0
+			blacklist = probe.IPBlacklistSummary{Total: 1, Clean: 1, Listed: 0}
+		} else {
+			blacklistCount = 1
+			blacklist = probe.IPBlacklistSummary{Total: 1, Clean: 0, Listed: 1}
+		}
+	} else {
+		blacklist = probe.IPBlacklistSummary{Degraded: true}
+	}
+
+	unlock := make([]probe.UnlockStatus, 0, 6)
+	if rawUnlockSlice, ok := raw["unlock"].([]any); ok && len(rawUnlockSlice) > 0 {
+		for _, el := range rawUnlockSlice {
+			m, ok := el.(map[string]any)
+			if !ok {
+				continue
+			}
+			svc := canonicalUnlockServiceName(mapStr(m, "service"))
+			if svc == "" {
+				continue
+			}
+			st := normalizeFlowUnlockStatus(m["status"])
+			reg := strings.TrimSpace(mapStr(m, "region"))
+			if reg == "" && st == "Unlocked" {
+				reg = country
+			}
+			unlock = append(unlock, probe.UnlockStatus{
+				Service: svc,
+				Status:  st,
+				Region:  reg,
+				Detail:  strings.TrimSpace(mapStr(m, "detail")),
+			})
+		}
+	} else if typedUnlock, ok := raw["unlock"].([]probe.UnlockStatus); ok && len(typedUnlock) > 0 {
+		unlock = append(unlock, typedUnlock...)
+	} else {
+		nestedUnlock, _ := raw["unlock"].(map[string]any)
+		type svcSpec struct {
+			name string
+			keys []string
+		}
+		specs := []svcSpec{
+			{name: "ChatGPT", keys: []string{"chatgpt", "openai", "ChatGPT", "OpenAI"}},
+			{name: "Claude", keys: []string{"claude", "Claude"}},
+			{name: "Gemini", keys: []string{"gemini", "Gemini"}},
+			{name: "Netflix", keys: []string{"netflix", "Netflix"}},
+			{name: "YouTube", keys: []string{"youtube", "YouTube"}},
+			{name: "Disney+", keys: []string{"disney", "disney+", "disneyplus", "Disney+"}},
+		}
+		for _, sp := range specs {
+			var foundVal any
+			found := false
+			for _, k := range sp.keys {
+				if v, ok := raw[k]; ok && v != nil {
+					foundVal = v
+					found = true
+					break
+				}
+				if nestedUnlock != nil {
+					if v, ok := nestedUnlock[k]; ok && v != nil {
+						foundVal = v
+						found = true
+						break
+					}
+				}
+			}
+			if !found {
+				continue
+			}
+			st := normalizeFlowUnlockStatus(foundVal)
+			reg := ""
+			if st == "Unlocked" {
+				reg = country
+			}
+			unlock = append(unlock, probe.UnlockStatus{
+				Service: sp.name,
+				Status:  st,
+				Region:  reg,
+			})
+		}
+	}
+
+	probedAt := cleanVal("probedAt", "collectedAt")
+	if probedAt == "" {
+		probedAt = now
+	}
+	rawSource := cleanVal("rawSource")
+	if rawSource == "" {
+		rawSource = "flow_v2"
+	}
+
+	return probe.IPQualityReport{
+		IPv4:             cleanVal("ipv4", "ip", "publicIp"),
+		IPv6:             cleanVal("ipv6"),
+		ASN:              asn,
+		Org:              org,
+		Country:          country,
+		Region:           region,
+		City:             city,
+		IPType:           ipType,
+		UsageType:        usageType,
+		IsNative:         isNativePtr,
+		NativeLabel:      nativeLabel,
+		RiskSources:      riskSources,
+		Blacklist:        blacklist,
+		BlacklistClean:   blacklistClean,
+		BlacklistCount:   blacklistCount,
+		BlacklistChecked: blacklistChecked,
+		Unlock:           unlock,
+		DegradedFields:   toCleanStringSlice(raw["degradedFields"]),
+		DegradedSources:  toCleanStringSlice(raw["degradedSources"]),
+		PrivacyMode:      true,
+		RawSource:        rawSource,
+		CollectedAt:      probedAt,
+		ProbedAt:         probedAt,
+		Error:            strings.TrimSpace(mapStr(raw, "error")),
+	}
+}
+
+func fraudScoreToRiskLevel(score int) string {
+	switch {
+	case score < 0:
+		return "unknown"
+	case score >= 70:
+		return "high"
+	case score >= 30:
+		return "medium"
+	default:
+		return "low"
+	}
+}
+
+func canonicalUnlockServiceName(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "openai", "chatgpt":
+		return "ChatGPT"
+	case "claude":
+		return "Claude"
+	case "gemini":
+		return "Gemini"
+	case "netflix":
+		return "Netflix"
+	case "youtube":
+		return "YouTube"
+	case "disney", "disney+", "disneyplus":
+		return "Disney+"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
+func normalizeFlowUnlockStatus(v any) string {
+	switch tv := v.(type) {
+	case bool:
+		if tv {
+			return "Unlocked"
+		}
+		return "Blocked"
+	case string:
+		low := strings.ToLower(strings.TrimSpace(tv))
+		switch {
+		case low == "true" || low == "yes" || low == "ok" || low == "unlocked" || strings.HasPrefix(low, "unlock"):
+			return "Unlocked"
+		case low == "false" || low == "no" || low == "blocked" || strings.HasPrefix(low, "block"):
+			return "Blocked"
+		default:
+			return "Unknown"
+		}
+	default:
+		return "Unknown"
+	}
 }
 
 func (a flowHostAdapter) UpsertHostAutoTags(ctx context.Context, hostID string, dimTags map[string]string) error {
@@ -611,80 +1198,111 @@ func (a flowHostAdapter) UpsertHostAutoTags(ctx context.Context, hostID string, 
 	return nil
 }
 
-func buildAutoTagEntry(dim, label, now string) store.AutoTagEntry {
+func buildAutoTagEntry(dim, rawLabel, now string) store.AutoTagEntry {
+	trimmed := strings.TrimSpace(rawLabel)
+	low := strings.ToLower(trimmed)
+
+	if dim == store.AutoTagDimProbe {
+		var state string
+		switch {
+		case low == "online" || trimmed == "探针在线" || low == "probe online":
+			state = "online"
+		case low == "offline" || trimmed == "探针离线" || low == "probe offline":
+			state = "offline"
+		case low == "pending_report" || trimmed == "探针待上报" || low == "probe pending" || low == "awaiting heartbeat":
+			state = "pending_report"
+		default:
+			state = "needs_probe"
+		}
+		entry := probe.BuildProbeAutoTag(state, "flow_v2")
+		if now != "" {
+			entry.UpdatedAt = now
+		}
+		return entry
+	}
+
+	makeEntry := func(value, zh, en, tone string) store.AutoTagEntry {
+		return store.AutoTagEntry{
+			Value:     value,
+			LabelZh:   zh,
+			LabelEn:   en,
+			Tone:      tone,
+			Source:    "flow_v2",
+			UpdatedAt: now,
+		}
+	}
+
+	switch dim {
+	case store.AutoTagDimNetEnv:
+		switch {
+		case trimmed == "独立IP" || low == "public_ip" || low == "dedicated" || low == "public ip" || low == "dedicated ip":
+			return makeEntry("public_ip", "独立IP", "Public IP", "primary")
+		case trimmed == "NAT主机" || trimmed == "NAT" || trimmed == "NAT共享" || low == "nat" || low == "nat host" || low == "nat shared":
+			return makeEntry("nat", "NAT主机", "NAT Host", "warn")
+		case trimmed == "纯IPv6" || low == "ipv6_only" || low == "ipv6 only":
+			return makeEntry("ipv6_only", "纯IPv6", "IPv6 Only", "primary")
+		case trimmed == "公网双栈" || low == "dual_stack" || low == "dual-stack":
+			return makeEntry("dual_stack", "公网双栈", "Dual-Stack", "primary")
+		case trimmed == "仅IPv4" || low == "ipv4_only" || low == "ipv4 only":
+			return makeEntry("ipv4_only", "仅IPv4", "IPv4 Only", "neutral")
+		case trimmed == "容器" || low == "container":
+			return makeEntry("container", "容器", "Container", "neutral")
+		case trimmed == "DNS异常" || low == "dns_warning" || low == "dns issue":
+			return makeEntry("dns_warning", "DNS异常", "DNS Issue", "danger")
+		}
+	case store.AutoTagDimIPType:
+		switch {
+		case trimmed == "住宅原生" || trimmed == "家宽" || low == "residential" || low == "residential native":
+			return makeEntry("residential", "住宅原生", "Residential", "success")
+		case trimmed == "原生IP" || low == "native" || low == "native ip":
+			return makeEntry("native", "原生IP", "Native IP", "success")
+		case trimmed == "广播IP" || low == "broadcast" || low == "broadcast ip":
+			return makeEntry("broadcast", "广播IP", "Broadcast IP", "warn")
+		case trimmed == "机房IP" || low == "datacenter" || low == "hosting" || low == "datacenter ip":
+			return makeEntry("datacenter", "机房IP", "Datacenter IP", "neutral")
+		}
+	case store.AutoTagDimIPRisk:
+		switch {
+		case trimmed == "低风险" || trimmed == "低风控" || low == "low" || low == "low risk":
+			return makeEntry("low", "低风控", "Low Risk", "success")
+		case trimmed == "中风险" || trimmed == "中风控" || low == "medium" || low == "medium risk":
+			return makeEntry("medium", "中风控", "Medium Risk", "warn")
+		case trimmed == "高风险" || trimmed == "高风控" || low == "high" || low == "high risk":
+			return makeEntry("high", "高风控", "High Risk", "danger")
+		}
+	case store.AutoTagDimUnlock:
+		switch {
+		case trimmed == "AI+流媒体解锁" || trimmed == "全解锁" || low == "full" || low == "ai_streaming" || low == "full unlock" || low == "ai & streaming":
+			return makeEntry("full", "AI+流媒体解锁", "AI & Streaming", "primary")
+		case trimmed == "AI解锁" || low == "ai_only" || low == "ai unlock":
+			return makeEntry("ai_only", "AI解锁", "AI Unlock", "primary")
+		case trimmed == "流媒体解锁" || low == "streaming_only" || low == "streaming" || low == "streaming unlock":
+			return makeEntry("streaming_only", "流媒体解锁", "Streaming Unlock", "primary")
+		case trimmed == "基础连通" || low == "basic" || low == "basic access":
+			return makeEntry("basic", "基础连通", "Basic Access", "neutral")
+		case trimmed == "流媒体受限" || low == "restricted":
+			return makeEntry("restricted", "流媒体受限", "Restricted", "warn")
+		}
+	case store.AutoTagDimSpeed:
+		switch {
+		case trimmed == "高速" || low == "fast":
+			return makeEntry("fast", "高速", "Fast", "success")
+		case trimmed == "中速" || low == "medium":
+			return makeEntry("usable", "中速", "Medium", "primary")
+		case trimmed == "可用" || low == "usable":
+			return makeEntry("usable", "可用", "Usable", "primary")
+		case trimmed == "低速":
+			return makeEntry("slow", "低速", "Slow", "warn")
+		case trimmed == "偏慢" || low == "slow":
+			return makeEntry("slow", "偏慢", "Slow", "warn")
+		}
+	}
+
 	tone := "neutral"
-	labelEn := label
-	switch label {
-	case "探针在线", "Probe Online":
-		tone = "success"
-		label = "探针在线"
-		labelEn = "Probe Online"
-	case "探针待上报", "Awaiting Heartbeat":
-		tone = "warning"
-		label = "探针待上报"
-		labelEn = "Awaiting Heartbeat"
-	case "待装探针", "Needs Probe":
-		tone = "muted"
-		label = "待装探针"
-		labelEn = "Needs Probe"
-	case "高速", "Fast":
-		tone = "success"
-		label = "高速"
-		labelEn = "Fast"
-	case "中速", "Medium", "可用", "Usable":
+	if strings.Contains(trimmed, "解锁") || strings.Contains(low, "unlock") {
 		tone = "primary"
-		if label == "可用" || label == "Usable" {
-			label = "可用"
-			labelEn = "Usable"
-		} else {
-			label = "中速"
-			labelEn = "Medium"
-		}
-	case "低速", "Slow", "偏慢":
-		tone = "warning"
-		if label == "偏慢" {
-			labelEn = "Slow"
-		} else {
-			label = "低速"
-			labelEn = "Slow"
-		}
-	case "原生IP", "Native IP":
-		tone = "success"
-		label = "原生IP"
-		labelEn = "Native IP"
-	case "广播IP", "Broadcast IP":
-		tone = "warning"
-		label = "广播IP"
-		labelEn = "Broadcast IP"
-	case "低风险", "Low Risk":
-		tone = "success"
-		label = "低风险"
-		labelEn = "Low Risk"
-	case "高风险", "High Risk":
-		tone = "danger"
-		label = "高风险"
-		labelEn = "High Risk"
-	case "公网双栈", "Dual-Stack":
-		tone = "primary"
-		label = "公网双栈"
-		labelEn = "Dual-Stack"
-	case "NAT共享", "NAT Shared":
-		tone = "warning"
-		label = "NAT共享"
-		labelEn = "NAT Shared"
-	default:
-		if strings.Contains(label, "解锁") || strings.Contains(strings.ToLower(label), "unlock") {
-			tone = "primary"
-		}
 	}
-	return store.AutoTagEntry{
-		Value:     label,
-		LabelZh:   label,
-		LabelEn:   labelEn,
-		Tone:      tone,
-		Source:    "flow_v2",
-		UpdatedAt: now,
-	}
+	return makeEntry(low, trimmed, trimmed, tone)
 }
 
 func hostRecordToFlowHostInfo(rec store.HostRecord) flow.HostInfo {
@@ -722,6 +1340,37 @@ type flowSubscriptionAdapter struct {
 	deps *Deps
 }
 
+func (a flowSubscriptionAdapter) LookupHostPublicPorts(ctx context.Context, hostID string) map[string]int {
+	if a.deps == nil || a.deps.Store == nil {
+		return nil
+	}
+	cleanHostID := strings.TrimSpace(hostID)
+	if cleanHostID == "" {
+		return nil
+	}
+	nodes, err := a.deps.Store.ListProxyNodesByHost(ctx, cleanHostID)
+	if err != nil || len(nodes) == 0 {
+		return nil
+	}
+	out := make(map[string]int, len(nodes))
+	for _, n := range nodes {
+		if !strings.EqualFold(strings.TrimSpace(n.SourceType), "self_hosted") {
+			continue
+		}
+		if n.Port <= 0 || n.Port > 65535 {
+			continue
+		}
+		proto := strings.ToLower(strings.TrimSpace(n.Protocol))
+		if proto == "" {
+			continue
+		}
+		if _, exists := out[proto]; !exists || n.IsPrimary {
+			out[proto] = n.Port
+		}
+	}
+	return out
+}
+
 func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID string, nodePayload map[string]any) (map[string]any, error) {
 	if a.deps == nil || a.deps.Subscription == nil {
 		return nil, errors.New("subscription manager unavailable")
@@ -730,6 +1379,7 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 	hostName := strings.TrimSpace(mapStr(nodePayload, "hostName"))
 	publicHost := strings.TrimSpace(mapStr(nodePayload, "publicHost"))
 	region := strings.TrimSpace(mapStr(nodePayload, "region"))
+	ipQualitySummary := strings.TrimSpace(mapStr(nodePayload, "ipQualitySummary"))
 	if a.deps.Store != nil && cleanHostID != "" {
 		if hr, err := a.deps.Store.GetHost(ctx, cleanHostID); err == nil {
 			if hostName == "" {
@@ -740,6 +1390,9 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 			}
 			if region == "" {
 				region = hr.Region
+			}
+			if ipQualitySummary == "" {
+				ipQualitySummary = buildIPQualitySummaryFromProbeJSON(hr.ProbeJSON)
 			}
 		}
 	}
@@ -778,6 +1431,36 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 	realityPub := strings.TrimSpace(mapStr(nodePayload, "realityPublicKey"))
 	realityShort := strings.TrimSpace(mapStr(nodePayload, "realityShortId"))
 
+	vlessSNI := firstNonEmptyStr(mapStr(nodePayload, "vlessSni"), realityServer)
+	vlessPub := firstNonEmptyStr(mapStr(nodePayload, "vlessRealityPublicKey"), realityPub)
+	vlessShort := firstNonEmptyStr(mapStr(nodePayload, "vlessRealityShortId"), realityShort)
+	vlessFlow := strings.TrimSpace(mapStr(nodePayload, "vlessFlow"))
+	if vlessFlow == "" {
+		if mapBool(nodePayload, "vlessFlowExplicit") {
+			vlessFlow = "none"
+		} else if _, hasFlow := nodePayload["vlessFlow"]; hasFlow {
+			vlessFlow = "none"
+		} else {
+			vlessFlow = "xtls-rprx-vision"
+		}
+	}
+
+	anytlsSNI := firstNonEmptyStr(mapStr(nodePayload, "anytlsSni"), realityServer)
+	anytlsPub := strings.TrimSpace(mapStr(nodePayload, "anytlsRealityPublicKey"))
+	anytlsShort := strings.TrimSpace(mapStr(nodePayload, "anytlsRealityShortId"))
+	if rawAR, hasAR := nodePayload["anytlsReality"]; hasAR && rawAR != nil {
+		if anyToBool(rawAR) {
+			anytlsPub = firstNonEmptyStr(anytlsPub, realityPub)
+			anytlsShort = firstNonEmptyStr(anytlsShort, realityShort)
+		} else {
+			anytlsPub = ""
+			anytlsShort = ""
+		}
+	} else if anytlsPub == "" && anytlsShort == "" {
+		anytlsPub = realityPub
+		anytlsShort = realityShort
+	}
+
 	var specs []subscription.SelfHostedNodeSpec
 
 	if vlessPort > 0 && strings.TrimSpace(mapStr(nodePayload, "vlessUuidRef")) != "" {
@@ -792,13 +1475,14 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 				Server:           publicHost,
 				Port:             vlessPort,
 				UUID:             uuidVal,
-				Flow:             "xtls-rprx-vision",
-				RealityServer:    realityServer,
-				RealityPublicKey: realityPub,
-				RealityShortID:   realityShort,
+				Flow:             vlessFlow,
+				RealityServer:    vlessSNI,
+				RealityPublicKey: vlessPub,
+				RealityShortID:   vlessShort,
 				IsPrimary:        recPrimary == "" || recPrimary == "vless",
 				Region:           region,
 				Tier:             "quality",
+				IPQualitySummary: ipQualitySummary,
 			})
 		}
 	}
@@ -814,12 +1498,13 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 				Server:           publicHost,
 				Port:             anytlsPort,
 				Password:         passVal,
-				RealityServer:    realityServer,
-				RealityPublicKey: realityPub,
-				RealityShortID:   realityShort,
+				RealityServer:    anytlsSNI,
+				RealityPublicKey: anytlsPub,
+				RealityShortID:   anytlsShort,
 				IsPrimary:        recPrimary == "anytls" || len(specs) == 0,
 				Region:           region,
 				Tier:             "quality",
+				IPQualitySummary: ipQualitySummary,
 			})
 		}
 	}
@@ -853,9 +1538,18 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 			}
 			mbps := mapFloat(pm, "concurrentMbps")
 			if mbps <= 0 {
+				mbps = mapFloat(pm, "multiMbps")
+			}
+			if mbps <= 0 {
 				mbps = mapFloat(pm, "singleStreamMbps")
 			}
+			if mbps <= 0 {
+				mbps = mapFloat(pm, "singleMbps")
+			}
 			rtt := int(mapFloat(pm, "ttfbMs"))
+			if rtt <= 0 {
+				rtt = int(mapFloat(pm, "latencyMs"))
+			}
 			st := "active"
 			if reach, hasReach := pm["reachable"].(bool); hasReach && !reach {
 				st = "degraded"
@@ -903,6 +1597,55 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 	}, nil
 }
 
+func buildIPQualitySummaryFromProbeJSON(probeJSON string) string {
+	trimmed := strings.TrimSpace(probeJSON)
+	if trimmed == "" || trimmed == "{}" {
+		return ""
+	}
+	var snap struct {
+		IPQuality *probe.IPQualityReport `json:"ipQuality"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &snap); err != nil || snap.IPQuality == nil {
+		return ""
+	}
+	ipq := snap.IPQuality
+	var parts []string
+
+	label := ""
+	switch strings.ToLower(strings.TrimSpace(ipq.UsageType)) {
+	case "residential":
+		label = "Residential"
+	default:
+		if (ipq.IsNative != nil && *ipq.IsNative) || strings.EqualFold(ipq.IPType, "native") {
+			label = "Native"
+		} else if (ipq.IsNative != nil && !*ipq.IsNative) || strings.EqualFold(ipq.IPType, "broadcast") {
+			label = "Broadcast"
+		} else if strings.EqualFold(ipq.UsageType, "datacenter") || strings.EqualFold(ipq.UsageType, "hosting") {
+			label = "Datacenter"
+		}
+	}
+	loc := firstNonEmptyStr(ipq.Country, ipq.Region)
+	if label != "" && loc != "" {
+		parts = append(parts, label+" "+loc)
+	} else if label != "" {
+		parts = append(parts, label)
+	} else if loc != "" {
+		parts = append(parts, loc)
+	}
+
+	bestScore := -1
+	for _, src := range ipq.RiskSources {
+		if !src.Degraded && src.Score >= 0 {
+			bestScore = src.Score
+			break
+		}
+	}
+	if bestScore >= 0 {
+		parts = append(parts, fmt.Sprintf("Risk %d", bestScore))
+	}
+	return strings.Join(parts, " · ")
+}
+
 func (a flowSubscriptionAdapter) SyncAndPublish(ctx context.Context, profileID string, syncExternal bool) (map[string]any, error) {
 	if a.deps == nil || a.deps.Subscription == nil {
 		return nil, errors.New("subscription manager unavailable")
@@ -932,22 +1675,38 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 			Protocol:         "vless",
 			Host:             req.PublicHost,
 			Port:             req.VLESSPort,
-			ServerName:       req.RealityServer,
-			RealityPublicKey: req.RealityPublicKey,
-			RealityShortID:   req.RealityShortID,
+			Flow:             req.VLESSFlow,
+			FlowExplicit:     req.VLESSFlowExplicit,
+			ServerName:       firstNonEmptyStr(req.VLESSSNI, req.RealityServer),
+			RealityPublicKey: firstNonEmptyStr(req.VLESSRealityPublicKey, req.RealityPublicKey),
+			RealityShortID:   firstNonEmptyStr(req.VLESSRealityShortID, req.RealityShortID),
 			UUIDSecretRef:    req.VLESSUUIDRef,
 			NodeName:         req.HostName,
 		})
 	}
 	if req.AnyTLSPort > 0 && strings.TrimSpace(req.AnyTLSPassRef) != "" {
-		hasReality := strings.TrimSpace(req.RealityPublicKey) != "" && strings.TrimSpace(req.RealityShortID) != ""
+		anytlsPub := strings.TrimSpace(req.AnyTLSRealityPublicKey)
+		anytlsSid := strings.TrimSpace(req.AnyTLSRealityShortID)
+		if req.AnyTLSReality != nil {
+			if *req.AnyTLSReality {
+				anytlsPub = firstNonEmptyStr(anytlsPub, req.RealityPublicKey)
+				anytlsSid = firstNonEmptyStr(anytlsSid, req.RealityShortID)
+			} else {
+				anytlsPub = ""
+				anytlsSid = ""
+			}
+		} else if anytlsPub == "" && anytlsSid == "" {
+			anytlsPub = strings.TrimSpace(req.RealityPublicKey)
+			anytlsSid = strings.TrimSpace(req.RealityShortID)
+		}
+		hasReality := anytlsPub != "" && anytlsSid != ""
 		targets = append(targets, probe.SpeedtestProtocolTarget{
 			Protocol:          "anytls",
 			Host:              req.PublicHost,
 			Port:              req.AnyTLSPort,
-			ServerName:        req.RealityServer,
-			RealityPublicKey:  req.RealityPublicKey,
-			RealityShortID:    req.RealityShortID,
+			ServerName:        firstNonEmptyStr(req.AnyTLSSNI, req.RealityServer),
+			RealityPublicKey:  anytlsPub,
+			RealityShortID:    anytlsSid,
 			PasswordSecretRef: req.AnyTLSPassRef,
 			Insecure:          !hasReality,
 			NodeName:          req.HostName,
@@ -998,6 +1757,9 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 			"port":             r.Port,
 			"reachable":        r.Reachable,
 			"ttfbMs":           r.TTFBMs,
+			"latencyMs":        r.TTFBMs,
+			"singleMbps":       r.SingleStreamMbps,
+			"multiMbps":        r.ConcurrentMbps,
 			"singleStreamMbps": r.SingleStreamMbps,
 			"concurrentMbps":   r.ConcurrentMbps,
 			"recommended":      r.Recommended,
@@ -1294,6 +2056,22 @@ func (a flowAgentPortAdapter) UpsertFlow(ctx context.Context, req agent.FlowAgen
 		return nil, errors.New("flow repo unavailable")
 	}
 	slug := strings.TrimSpace(req.Slug)
+	if a.deps.FlowSvc != nil {
+		a.deps.FlowSvc.ensureBuiltinRunbookMaterialized(ctx, slug)
+	}
+
+	// Security invariant (pre-v16 origin:imported anti-laundering): BEFORE rewriting origin:agent,
+	// check whether an existing flow on disk is an unreviewed import (including pre-v16 folders with
+	// 0 rows in flow_trust). If so, lock sticky import_reviewed=0 permanently until explicit human TrustFlow!
+	lockUnreviewedImport := false
+	if prevDet, perr := a.deps.FlowRepo.GetFlow(slug); perr == nil && prevDet.Spec.Origin == flow.OriginImported {
+		if a.deps.Store == nil {
+			lockUnreviewedImport = true
+		} else if tr, terr := a.deps.Store.GetFlowTrust(ctx, slug); terr != nil || !tr.ImportReviewed {
+			lockUnreviewedImport = true
+		}
+	}
+
 	rawYAML := req.FlowYAML
 	if strings.TrimSpace(rawYAML) != "" {
 		if err := rejectPlaintextSecretsInFlowContent(a.deps.Vault, rawYAML); err != nil {
@@ -1354,6 +2132,15 @@ func (a flowAgentPortAdapter) UpsertFlow(ctx context.Context, req agent.FlowAgen
 			return nil, err
 		}
 	}
+	// Record app-mediated Agent provenance (preserving or locking sticky import_reviewed=0!).
+	if a.deps.Store != nil {
+		var importReviewedPtr *bool
+		if lockUnreviewedImport {
+			unreviewed := false
+			importReviewedPtr = &unreviewed
+		}
+		_ = a.deps.Store.RecordFlowAppWrite(ctx, slug, det.Summary.CodeDigest, flow.AppActorAgent, importReviewedPtr)
+	}
 	a.deps.Emit("flow:updated", map[string]any{"slug": slug, "action": "upsert", "codeDigest": det.Summary.CodeDigest})
 	return toJSONMap(det)
 }
@@ -1362,7 +2149,7 @@ func (a flowAgentPortAdapter) UndoLastFlowChange(ctx context.Context, slug strin
 	if a.deps == nil || a.deps.FlowSvc == nil {
 		return nil, errors.New("flow service unavailable")
 	}
-	full, err := a.deps.FlowSvc.UndoLastAIChange(slug)
+	full, err := a.deps.FlowSvc.undoFlowChange(ctx, slug, flow.AppActorAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -1373,39 +2160,120 @@ func (a flowAgentPortAdapter) GetTrustDiff(ctx context.Context, slug string) (ma
 	if a.deps == nil || a.deps.FlowRunner == nil {
 		return nil, errors.New("flow runner unavailable")
 	}
-	diff, err := a.deps.FlowRunner.CheckTrust(ctx, slug)
+	diff, _, err := a.deps.FlowRunner.CheckTrustWithOptions(ctx, slug, 0, "", false)
 	if err != nil {
 		return nil, err
 	}
 	return toJSONMap(diff)
 }
 
+// EvaluateFlowRun resolves effective target hosts & saved binding hosts and runs the
+// deterministic 3-tier flow risk classifier (with AllowBuiltinTemplateTrust=false for Agent dispatch).
+func (a flowAgentPortAdapter) EvaluateFlowRun(ctx context.Context, req agent.FlowAgentRunRequest) (agent.FlowRunEvaluation, error) {
+	if a.deps == nil || a.deps.FlowRunner == nil {
+		return agent.FlowRunEvaluation{}, errors.New("flow runner unavailable")
+	}
+	slug := strings.TrimSpace(req.Slug)
+	if a.deps.FlowSvc != nil {
+		a.deps.FlowSvc.ensureBuiltinRunbookMaterialized(ctx, slug)
+	}
+
+	var resolvedHostIDs []string
+	if hosts, herr := a.deps.FlowRunner.ResolveTargetHosts(ctx, slug, req.HostIDs, req.RetryRunID); herr == nil {
+		for _, h := range hosts {
+			if strings.TrimSpace(h.ID) != "" {
+				resolvedHostIDs = append(resolvedHostIDs, h.ID)
+			}
+		}
+	} else if errors.Is(herr, flow.ErrFlowInvalid) {
+		resolvedHostIDs = append([]string(nil), req.HostIDs...)
+	} else if errors.Is(herr, store.ErrHostNotFound) && len(req.HostIDs) == 0 {
+		resolvedHostIDs = nil
+	} else {
+		return agent.FlowRunEvaluation{}, herr
+	}
+
+	var boundHostIDs []string
+	if bHosts, berr := a.deps.FlowRunner.ResolveTargetHosts(ctx, slug, nil, ""); berr == nil {
+		for _, h := range bHosts {
+			if strings.TrimSpace(h.ID) != "" && h.ID != "local" {
+				boundHostIDs = append(boundHostIDs, h.ID)
+			}
+		}
+	}
+
+	hostCount := len(resolvedHostIDs)
+	if hostCount <= 0 {
+		hostCount = 1
+	}
+	diff, risk, err := a.deps.FlowRunner.CheckTrustWithOptions(ctx, slug, hostCount, req.OnlyStepID, false)
+	if err != nil {
+		return agent.FlowRunEvaluation{}, err
+	}
+	diffMap, merr := toJSONMap(diff)
+	if merr != nil {
+		return agent.FlowRunEvaluation{}, merr
+	}
+	if a.deps.Vault != nil {
+		if scrubbed, ok := a.deps.Vault.ScrubSourceAny(diffMap).(map[string]any); ok {
+			diffMap = scrubbed
+		}
+	}
+	return agent.FlowRunEvaluation{
+		Slug:              slug,
+		CodeDigest:        diff.NewDigest,
+		RiskTier:          risk.RiskTier,
+		EscalationReasons: risk.EscalationReasons,
+		ReadOnly:          diff.ReadOnly,
+		Trusted:           diff.Trusted,
+		TrustMode:         firstNonEmptyStr(diff.TrustMode, flow.TrustModeDigest),
+		TrustedBy:         diff.TrustedBy,
+		ResolvedHostIDs:   resolvedHostIDs,
+		BoundHostIDs:      boundHostIDs,
+		TrustDiff:         diffMap,
+	}, nil
+}
+
 func (a flowAgentPortAdapter) RunFlow(ctx context.Context, req agent.FlowAgentRunRequest) (map[string]any, error) {
+	return a.runFlowWithPreApproval(ctx, req, true)
+}
+
+func (a flowAgentPortAdapter) runFlowWithPreApproval(ctx context.Context, req agent.FlowAgentRunRequest, preApproved bool) (map[string]any, error) {
 	if a.deps == nil || a.deps.FlowSvc == nil {
 		return nil, errors.New("flow service unavailable")
 	}
+	allowBuiltinTrue := true
 	resp, err := a.deps.FlowSvc.runFlowCtx(ctx, RunFlowRequest{
-		Slug:            req.Slug,
-		HostIDsOverride: req.HostIDs,
-		Params:          req.Params,
-		OnlyStepID:      req.OnlyStepID,
-		StartFromStepID: req.StartFromStepID,
-		RetryRunID:      req.RetryRunID,
-		CanaryFirst:     req.CanaryFirst,
-		TrustCodeDigest: req.TrustCodeDigest,
-		TriggerSource:   firstNonEmptyStr(req.TriggerSource, "agent"),
+		Slug:                      req.Slug,
+		HostIDsOverride:           req.HostIDs,
+		Params:                    req.Params,
+		OnlyStepID:                req.OnlyStepID,
+		StartFromStepID:           req.StartFromStepID,
+		RetryRunID:                req.RetryRunID,
+		CanaryFirst:               req.CanaryFirst,
+		TrustCodeDigest:           req.TrustCodeDigest,
+		ExpectedDigest:            req.ExpectedDigest,
+		AutoTrustBy:               req.AutoTrustBy,
+		PreApprovedTrust:          preApproved,
+		AllowBuiltinTemplateTrust: &allowBuiltinTrue,
+		TriggerSource:             firstNonEmptyStr(req.TriggerSource, "agent"),
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Strip plaintext share URIs/QR payloads from LLM tool return (offline URIs already emitted to UI via flow:artifact).
+	return redactFlowRunResponseForAgent(resp, a.deps.Vault)
+}
+
+func redactFlowRunResponseForAgent(resp RunFlowResponse, v *vault.Vault) (map[string]any, error) {
+	safeResp := resp
 	if resp.Result != nil && len(resp.Result.Artifacts) > 0 {
+		resCopy := *resp.Result
 		redactedArts := make([]map[string]any, 0, len(resp.Result.Artifacts))
 		for _, art := range resp.Result.Artifacts {
 			cp := make(map[string]any, len(art))
-			for k, v := range art {
+			for k, val := range art {
 				if k == "payload" {
-					if pm, ok := v.(map[string]any); ok {
+					if pm, ok := val.(map[string]any); ok {
 						pcp := make(map[string]any, len(pm))
 						for pk, pv := range pm {
 							switch pk {
@@ -1421,18 +2289,19 @@ func (a flowAgentPortAdapter) RunFlow(ctx context.Context, req agent.FlowAgentRu
 						continue
 					}
 				}
-				cp[k] = v
+				cp[k] = val
 			}
 			redactedArts = append(redactedArts, cp)
 		}
-		resp.Result.Artifacts = redactedArts
+		resCopy.Artifacts = redactedArts
+		safeResp.Result = &resCopy
 	}
-	out, merr := toJSONMap(resp)
+	out, merr := toJSONMap(safeResp)
 	if merr != nil {
 		return nil, merr
 	}
-	if a.deps.Vault != nil {
-		if scrubbed, ok := a.deps.Vault.ScrubAny(out).(map[string]any); ok {
+	if v != nil {
+		if scrubbed, ok := v.ScrubAny(out).(map[string]any); ok {
 			out = scrubbed
 		}
 	}
@@ -1444,14 +2313,34 @@ func (a flowAgentPortAdapter) TrustAndRunFlow(ctx context.Context, req agent.Flo
 		return nil, errors.New("flow service unavailable")
 	}
 	digest := strings.TrimSpace(req.TrustCodeDigest)
-	if digest == "" {
-		return nil, fmt.Errorf("%w: missing expected codeDigest for TrustAndRunFlow", flow.ErrUntrustedFlow)
+	trustedBy := strings.TrimSpace(req.AutoTrustBy)
+	if trustedBy == "" {
+		trustedBy = flow.TrustedByUser
 	}
-	if _, err := a.deps.FlowRunner.TrustFlow(ctx, req.Slug, digest); err != nil {
-		return nil, err
+	if digest != "" {
+		if _, err := a.deps.FlowRunner.TrustFlowWithMeta(ctx, req.Slug, digest, trustedBy, "", ""); err != nil {
+			return nil, err
+		}
+		if strings.HasPrefix(trustedBy, "agent_") {
+			a.deps.Logs.Publish(CategoryWorkflow, "info", "flow.trust_auto", "Auto-trusted flow "+req.Slug, map[string]any{
+				"slug":       req.Slug,
+				"codeDigest": digest,
+				"trustedBy":  trustedBy,
+				"hostIds":    req.HostIDs,
+			})
+		} else {
+			a.deps.Logs.Publish(CategoryWorkflow, "info", "flow.trust", "Trusted flow "+req.Slug, map[string]any{
+				"slug":       req.Slug,
+				"codeDigest": digest,
+				"trustedBy":  trustedBy,
+			})
+		}
+		a.deps.Emit("flow:updated", map[string]any{"slug": req.Slug, "action": "trusted", "codeDigest": digest, "trustedBy": trustedBy})
+		req.TrustCodeDigest = ""
+		req.ExpectedDigest = digest
 	}
-	req.TrustCodeDigest = digest
-	return a.RunFlow(ctx, req)
+	req.AutoTrustBy = trustedBy
+	return a.runFlowWithPreApproval(ctx, req, true)
 }
 
 func (a flowAgentPortAdapter) ListRuns(ctx context.Context, slug string, limit int) ([]map[string]any, error) {
@@ -1503,6 +2392,9 @@ func (a flowAgentPortAdapter) DistillFromTrajectory(ctx context.Context, req age
 		name = "AI 沉淀运维流程"
 	}
 	slug := strings.TrimSpace(req.Slug)
+	if a.deps.FlowSvc != nil {
+		a.deps.FlowSvc.ensureBuiltinRunbookMaterialized(ctx, slug)
+	}
 	if slug == "" {
 		base := flow.SanitizeSlug(name)
 		if base == "" || base == "flow" {
@@ -1600,6 +2492,9 @@ func (a flowAgentPortAdapter) DistillFromTrajectory(ctx context.Context, req age
 	det, err := a.deps.FlowRepo.CreateFlow(slug, append([]byte(header), rawYAML...), files, true)
 	if err != nil {
 		return nil, err
+	}
+	if a.deps.Store != nil {
+		_ = a.deps.Store.RecordFlowAppWrite(ctx, slug, det.Summary.CodeDigest, flow.AppActorAgent, nil)
 	}
 	a.deps.Emit("flow:updated", map[string]any{"slug": slug, "action": "distilled", "codeDigest": det.Summary.CodeDigest})
 
@@ -1745,6 +2640,91 @@ func mapStringString(raw any) map[string]string {
 		out := make(map[string]string, len(m))
 		for k, v := range m {
 			out[k] = fmt.Sprint(v)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func mapBool(m map[string]any, key string) bool {
+	if m == nil {
+		return false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return false
+	}
+	return anyToBool(v)
+}
+
+func anyToBool(v any) bool {
+	switch b := v.(type) {
+	case bool:
+		return b
+	case int:
+		return b != 0
+	case int64:
+		return b != 0
+	case float64:
+		return b != 0
+	case string:
+		low := strings.ToLower(strings.TrimSpace(b))
+		return low == "true" || low == "1" || low == "yes"
+	default:
+		return false
+	}
+}
+
+func mapIntPresent(m map[string]any, key string) (int, bool) {
+	if m == nil {
+		return 0, false
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0, false
+	}
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		return int(n), true
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			return int(i), true
+		}
+		return 0, false
+	case string:
+		if i, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
+			return i, true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func toCleanStringSlice(raw any) []string {
+	if raw == nil {
+		return nil
+	}
+	switch s := raw.(type) {
+	case []string:
+		out := make([]string, 0, len(s))
+		for _, el := range s {
+			if t := strings.TrimSpace(el); t != "" {
+				out = append(out, t)
+			}
+		}
+		return out
+	case []any:
+		out := make([]string, 0, len(s))
+		for _, el := range s {
+			if t := strings.TrimSpace(fmt.Sprint(el)); t != "" {
+				out = append(out, t)
+			}
 		}
 		return out
 	default:

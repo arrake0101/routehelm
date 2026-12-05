@@ -3,9 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { HostsApi, type HostRecord, type PhysicalNICInfo, type ProbeSnapshot } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
+import { resetRuntimeStores, setHostProbeStage } from '@/lib/runtime-stores';
+import { MonitorDetailDialog } from '@/features/monitor/MonitorDetailDialog';
+import type { MonitorItem } from '@/features/monitor/monitorUtils';
 import { AddHostModal } from '../AddHostModal';
 import { EditHostModal } from '../EditHostModal';
-import { HostOverviewTab } from '../HostOverviewTab';
+import { HostOverviewTab, parseSafeHttpUrl } from '../HostOverviewTab';
+import { TelemetrySparkline } from '../TelemetrySparkline';
+import { VpsTreeSidebar } from '../VpsTreeSidebar';
 
 function assertNoCjkInMonoElements(container: HTMLElement): void {
   const monoNodes = container.querySelectorAll('.mono, .rh-term, code, pre, kbd');
@@ -415,19 +420,23 @@ describe('Wave 17 Host Pipeline UI (SSH 4-Mode Route, Physical NIC Direct, Podma
     });
   });
 
-  it('end-to-end Host Overview -> 5-Step Provisioning (①->⑤) jumps straight to Flow v2 vps-5step-onboarding pre-selecting target host without legacy LaunchModal', { timeout: 15000 }, async () => {
+  it('end-to-end Host Overview -> 4-Step Onboarding (①->④) jumps straight to Flow v2 vps-onboarding pre-selecting target host without legacy LaunchModal', { timeout: 15000 }, async () => {
     render(<App initialRoute="hosts" />);
 
     // Select second host sg-bgp-02 (NOT the default first host!) to prove pre-selection targets the exact host
     fireEvent.click(await screen.findByTestId('vps-item-sg-bgp-02'));
-    const fiveStepBtn = await screen.findByTestId('host-launch-five-step-btn');
-    fireEvent.click(fiveStepBtn);
+    const onboardingBtn = await screen.findByTestId('host-launch-five-step-btn');
+    expect(onboardingBtn.textContent).toContain('4 步上线');
+    expect(onboardingBtn.textContent).not.toMatch(/\bVPS\b|物理网卡/);
+    fireEvent.click(onboardingBtn);
 
-    // Switches straight to Flow v2 workspace, materializes vps-5step-onboarding, and binds sg-bgp-02 with 0 modal ceremony
+    // Switches straight to Flow v2 workspace, materializes canonical 4-step vps-onboarding, and binds sg-bgp-02 with 0 modal ceremony
     await screen.findByTestId('flow-workspace', undefined, { timeout: 5000 });
     expect(screen.queryByTestId('workflow-launch-modal')).not.toBeInTheDocument();
     await screen.findByTestId('flow-step-row-01-inspect');
-    await screen.findByTestId('flow-step-row-05-install-probe');
+    await screen.findByTestId('flow-step-row-03-reconcile-singbox');
+    await screen.findByTestId('flow-step-row-04-speedtest');
+    expect(screen.queryByTestId('flow-step-row-05-install-probe')).not.toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByTestId('flow-hosts-bar').textContent).toContain('SG-BGP-02');
     });
@@ -438,5 +447,218 @@ describe('Wave 17 Host Pipeline UI (SSH 4-Mode Route, Physical NIC Direct, Podma
     fireEvent.click(screen.getByTestId('rail-workflows'));
     await screen.findByTestId('flow-workspace');
     expect(screen.queryByTestId('workflow-launch-modal')).not.toBeInTheDocument();
+  });
+
+  it('Option A Host Preview & MonitorDetailDialog: Disk/Live RAM, dynamic unlock denominator, clickable consoleUrl/notes, CPU/Net sparkline fallback, 3-tag sidebar Popover, and non-duplicated MonitorDetailDialog charts', () => {
+    resetRuntimeStores();
+
+    // 1. Strict parseSafeHttpUrl guard
+    expect(parseSafeHttpUrl('https://panel.example.com/vm/88')).toBe('https://panel.example.com/vm/88');
+    expect(parseSafeHttpUrl('javascript:alert(1)')).toBeNull();
+    expect(parseSafeHttpUrl('data:text/html,hi')).toBeNull();
+    expect(parseSafeHttpUrl('not-a-url')).toBeNull();
+
+    // 2. HostOverviewTab Option A: Disk + Live RAM + dynamic unlock denominator (7/7, never 7/6!) + notes + clickable consoleUrl + progressive probeStage chip
+    setHostProbeStage('host-opt-a', {
+      stage: 'ip_quality',
+      probing: true,
+      probeSeq: 2,
+      updatedAt: Date.now(),
+    });
+    const hostWithExtraUnlock = makeHost({
+      id: 'host-opt-a',
+      notes: 'Tokyo primary landing node',
+      consoleUrl: 'https://panel.example.com/vm/88',
+      probeJson: JSON.stringify(
+        makeProbeSnapshot({
+          ipQuality: {
+            ipv4: '203.0.113.88',
+            asn: 'AS24940',
+            region: 'JP-Tokyo',
+            isNative: true,
+            unlock: [
+              { service: 'ChatGPT', status: 'unlocked', region: 'JP' },
+              { service: 'Claude', status: 'unlocked', region: 'JP' },
+              { service: 'Gemini', status: 'unlocked', region: 'JP' },
+              { service: 'Netflix', status: 'unlocked', region: 'Full' },
+              { service: 'YouTube', status: 'unlocked', region: 'JP' },
+              { service: 'Disney+', status: 'blocked' },
+              { service: 'TikTok', status: 'unlocked', region: 'JP' },
+            ],
+          },
+        }),
+      ),
+    });
+
+    const { container, unmount } = render(
+      <HostOverviewTab
+        host={hostWithExtraUnlock}
+        locale="zh-CN"
+        probing={false}
+        telemetry={{
+          hostId: 'host-opt-a',
+          reportedAt: '2026-12-04T11:30:00Z',
+          online: true,
+          uptimeSec: 7200,
+          cpuPct: 33,
+          memUsedMb: 1024,
+          memTotalMb: 2048,
+          swapUsedMb: 0,
+          diskUsedPct: 45,
+          netRxBps: 2 * 1024 * 1024,
+          netTxBps: 1024 * 1024,
+          monthRxBytes: 0,
+          monthTxBytes: 0,
+          carrierRttMs: { CT: 0, CU: 0, CM: 0 },
+          lossPct: 0,
+          agentVersion: 'cfsm-1.5.0',
+          sparkline: [
+            { ts: '2026-12-04T11:29:00Z', CT: 0, CU: 0, CM: 0, cpuPct: 28, rxBps: 1024 * 1024 },
+            { ts: '2026-12-04T11:30:00Z', CT: 0, CU: 0, CM: 0, cpuPct: 33, rxBps: 2 * 1024 * 1024 },
+          ],
+        }}
+        onProbe={vi.fn()}
+        onRunReadOnlyAudit={vi.fn()}
+        onLaunchFiveStepProvision={vi.fn()}
+        onManageVault={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByTestId('host-probe-stage-chip')).toBeInTheDocument();
+    expect(screen.getByTestId('host-live-ram-pct').textContent).toBe('50%');
+    expect(screen.getByTestId('host-live-disk-pct').textContent).toBe('45%');
+    expect(screen.getByTestId('host-cpu-ram-value').textContent).toContain('Disk 4.0/20.0 GB');
+    expect(screen.getByTestId('host-console-url-link')).toBeInTheDocument();
+    expect(screen.getByTestId('host-notes-value').textContent).toContain('Tokyo primary landing node');
+    expect(screen.getByTestId('host-ipq-unlock-count').textContent).toContain('7/7');
+    expect(screen.getByTestId('host-telemetry-sparkline-svg')).toHaveAttribute('data-mode', 'cpu-net');
+    assertNoCjkInMonoElements(container);
+    unmount();
+
+    // Unsafe consoleUrl renders plain text, NOT interactive link
+    const unsafeHost = makeHost({ id: 'host-unsafe-url', consoleUrl: 'javascript:alert(1)' });
+    const unsafeView = render(
+      <HostOverviewTab host={unsafeHost} locale="en-US" probing={false} onProbe={vi.fn()} onManageVault={vi.fn()} />,
+    );
+    expect(screen.queryByTestId('host-console-url-link')).not.toBeInTheDocument();
+    expect(screen.getByTestId('host-console-url-plain')).toBeInTheDocument();
+    assertNoCjkInMonoElements(unsafeView.container);
+    unsafeView.unmount();
+
+    // 3. TelemetrySparkline standalone CPU/Net fallback vs empty
+    const sparkView = render(
+      <TelemetrySparkline
+        points={[
+          { ts: '2026-12-04T11:29:00Z', CT: 0, CU: 0, CM: 0, cpuPct: 18, rxBps: 500000 },
+          { ts: '2026-12-04T11:30:00Z', CT: 0, CU: 0, CM: 0, cpuPct: 24, rxBps: 900000 },
+        ]}
+        locale="en-US"
+        data-testid="cpu-fallback-spark"
+      />,
+    );
+    expect(screen.getByTestId('cpu-fallback-spark-svg')).toHaveAttribute('data-mode', 'cpu-net');
+    assertNoCjkInMonoElements(sparkView.container);
+    sparkView.unmount();
+
+    // 4. VpsTreeSidebar 3-tag inline cap + Popover overflow
+    const taggedHost = makeHost({
+      id: 'h-many-tags',
+      tagsJson: '["tag-a","tag-b","tag-c","tag-d","tag-e"]',
+    });
+    const sidebarView = render(
+      <VpsTreeSidebar
+        hosts={[taggedHost]}
+        selectedHostId="h-many-tags"
+        checkedHostIds={new Set()}
+        activeSshHostIds={new Set()}
+        searchQuery=""
+        tagFilter="all"
+        collapsed={false}
+        locale="en-US"
+        onToggleCollapse={vi.fn()}
+        onSelectHost={vi.fn()}
+        onToggleCheck={vi.fn()}
+        onToggleCheckAllVisible={vi.fn()}
+        onSearchChange={vi.fn()}
+        onTagFilterChange={vi.fn()}
+        onOpenAddModal={vi.fn()}
+        onEditHost={vi.fn()}
+        onProbeHost={vi.fn()}
+        onOpenSsh={vi.fn()}
+        onDeleteHost={vi.fn()}
+        onBatchWorkflow={vi.fn()}
+        onBatchAgent={vi.fn()}
+      />,
+    );
+    const moreBtn = screen.getByTestId('vps-tag-more-btn');
+    expect(moreBtn.textContent).toBe('+2');
+    fireEvent.click(moreBtn);
+    expect(screen.getByTestId('vps-tag-more-popover')).toBeInTheDocument();
+    sidebarView.unmount();
+
+    // 5. MonitorDetailDialog: compact RTT summary (no duplicated CPU chart) + consoleUrl & notes in Facts
+    const mockMonitorItem: MonitorItem = {
+      key: 'host:host-opt-a',
+      bound: true,
+      hostId: 'host-opt-a',
+      hostRecord: hostWithExtraUnlock,
+      nodes: [],
+      name: 'JP-NAT-Podman',
+      ip: '203.0.113.88',
+      region: 'Tokyo',
+      provider: 'NarwhalCloud',
+      os: 'Alpine Linux 3.21',
+      arch: 'x86_64',
+      virt: 'podman',
+      isSharedContainer: true,
+      cpuCores: 2,
+      agentVersion: 'cfsm-1.5.0',
+      lastReportAt: '2026-12-04T11:30:00Z',
+      online: true,
+      hasTelemetry: true,
+      cpuPct: 33,
+      memPct: 50,
+      memUsedMb: 1024,
+      memTotalMb: 2048,
+      diskUsedPct: 45,
+      diskUsedGb: 9,
+      diskTotalGb: 20,
+      netRxBps: 2 * 1024 * 1024,
+      netTxBps: 1024 * 1024,
+      monthRxBytes: 0,
+      monthTxBytes: 0,
+      monthlyQuotaGb: 1000,
+      quotaPct: 12,
+      quotaWarn: false,
+      highLoad: false,
+      hasWarning: false,
+      uptimeSec: 7200,
+      lossPct: 0,
+      carrierRttMs: { CT: 0, CU: 0, CM: 0 },
+      avgRttMs: 0,
+      sparkline: [
+        { ts: '2026-12-04T11:29:00Z', CT: 0, CU: 0, CM: 0, cpuPct: 28, rxBps: 1024 * 1024 },
+        { ts: '2026-12-04T11:30:00Z', CT: 0, CU: 0, CM: 0, cpuPct: 33, rxBps: 2 * 1024 * 1024 },
+      ],
+      tags: ['Tokyo'],
+      searchHaystack: 'jp-nat-podman',
+    };
+    const detailView = render(
+      <MonitorDetailDialog
+        item={mockMonitorItem}
+        panelUrl="https://monitor.example.com"
+        locale="en-US"
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('monitor-detail-rtt-chart')).toHaveAttribute('data-mode', 'summary');
+    expect(screen.getByTestId('monitor-detail-cpu-chart')).toBeInTheDocument();
+    expect(screen.getByTestId('monitor-detail-copy-ip-btn')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('monitor-detail-tab-facts'));
+    expect(screen.getByTestId('monitor-detail-console-url-link')).toBeInTheDocument();
+    expect(screen.getByTestId('monitor-detail-host-notes').textContent).toContain('Tokyo primary landing node');
+    assertNoCjkInMonoElements(detailView.baseElement);
+    detailView.unmount();
+    resetRuntimeStores();
   });
 });

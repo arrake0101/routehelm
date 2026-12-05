@@ -3,6 +3,7 @@ import {
   ArrowLeftIcon,
   CheckIcon,
   HistoryIcon,
+  Maximize2Icon,
   PencilIcon,
   PlayIcon,
   PlusIcon,
@@ -24,6 +25,7 @@ import type {
   AgentSessionCategory,
   AgentSessionDetail,
   AgentStreamEvent,
+  AirlockHit,
   MagpieStatus,
   ModelsDevCatalog,
   ResolveSecretInputPayload,
@@ -37,23 +39,28 @@ import {
   FlowApi,
   HostsApi,
   LogsApi,
+  previewPromptAirlockStandalone,
   SettingsApi,
   VaultApi,
   type AgentSessionUpdatedPayload,
   type CredentialMeta,
+  type FlowRunResult,
   type HostRecord,
 } from '@/lib/bridge';
-import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import { hasCjk, translate, translateWithFallback } from '@/lib/i18n';
+import { isFlowStatusFailed, isZhLocale, toStrictAsciiMono } from '@/lib/runbook-utils';
 import type { AgentCapabilities, HITLApprovalCard, Settings } from '@/lib/settings-schema';
 import { AgentCapabilitiesModal } from './AgentCapabilitiesModal';
 import {
   AgentComposer,
+  type AgentComposerSendOptions,
   type AgentQueuedPrompt,
   type CanonicalAutonomyMode,
 } from './AgentComposer';
 import { AgentHistoryView } from './AgentHistoryView';
 import { AgentMessageList } from './AgentMessageList';
 import { AgentHitlActionContext, type HitlRiskTier } from './HitlApprovalCard';
+import { findPendingRunbookChoice, parseRunbookChoiceReply } from './RunbookSheetCard';
 import { AgentWorkflowCardContext } from './ToolTraceCollapsible';
 
 export interface AgentUiNavDirective {
@@ -66,29 +73,50 @@ export interface AgentUiNavDirective {
 
 export interface AgentDrawerProps {
   open: boolean;
+  mode?: 'drawer' | 'workspace';
   settings: Settings;
   locale: string;
   credentials?: CredentialMeta[];
   focusedHostId?: string;
-  /** Wave 25/29: Currently active flow in Flows workspace for implicit `@flow:<slug>` awareness & NL editing */
+  /** Currently selected host from the workspace sidebar; replaces previous sidebar-injected host ref */
+  sidebarHost?: HostRecord | null;
+  /** Hide duplicate workspace header New Chat button on desktop (`>=768px`) when left sidebar hosts it */
+  hideDesktopNewChat?: boolean;
+  /** Optional mobile-only leading control in workspace header (e.g. hosts drawer trigger) */
+  mobileHeaderLeft?: React.ReactNode;
+  /** Currently active flow in Flows workspace for implicit `@flow:<slug>` awareness & NL editing */
   activeWorkflow?: { id: string; name: string } | null;
-  /** Wave 29 alias for activeWorkflow using canonical Flow v2 slug */
+  /** Alias for activeWorkflow using canonical Flow slug */
   activeFlow?: { slug: string; name: string } | null;
   contextSeed?: AgentContextSeed | null;
   legacyPromptSeed?: string;
+  sharedSessionId?: string;
+  initialDraft?: string;
+  sharedContextRefs?: AgentContextRef[];
+  externalFocusTick?: number;
+  hostsRefreshTick?: number;
   onClose: () => void;
+  onNewChat?: () => void;
+  onClearSidebarHost?: () => void;
+  onExpandToWorkspace?: () => void;
   onOpenAgentSettings: () => void;
   onJumpToHost?: (hostId: string) => boolean | void;
+  onOpenSubscriptions?: () => void;
   onJumpToWorkflow?: (workflowId: string, nodeId?: string) => boolean | void | Promise<boolean | void>;
-  /** Wave 29 alias for onJumpToWorkflow */
+  /** Alias for onJumpToWorkflow */
   onJumpToFlow?: (slug: string, stepId?: string) => boolean | void | Promise<boolean | void>;
-  /** Wave 25/29: Opens run details in Flows workspace for a flow run triggered from Agent chat */
+  /** Opens run details in Flows workspace for a flow run triggered from Agent chat */
   onOpenWorkflowRun?: (workflowId: string, runId: string) => void;
-  /** Wave 29 alias for onOpenWorkflowRun */
+  /** Alias for onOpenWorkflowRun */
   onOpenFlowRun?: (slug: string, runId: string) => void;
   onUiNav?: (directive: AgentUiNavDirective) => void;
   onUnreadCronChange?: (count: number) => void;
   onSettingsHitlRequired?: (card: HITLApprovalCard) => void;
+  onActiveSessionChange?: (sessionId: string) => void;
+  onDraftChange?: (draft: string) => void;
+  onContextRefsChange?: (refs: AgentContextRef[]) => void;
+  onConsumeSeed?: (nonce: number) => void;
+  onHostsLoaded?: (hosts: HostRecord[]) => void;
 }
 
 const MAGPIE_PROBE_TTL_MS = 15_000;
@@ -99,11 +127,11 @@ const AGENT_DRAWER_SUBSCRIBE_EVENTS = [
   'agent:hitl',
   'agent:secret_prompt',
   'vault:updated',
+  'vps:updated',
   'flow:updated',
   'agent:session',
   'agent:session_updated',
   'agent:providers',
-  'agent:ui_nav',
   'sse:reconnected',
 ] as const;
 
@@ -196,45 +224,45 @@ type AgentApiWave25 = typeof AgentApi & {
   ) => Promise<AgentHITLState[]>;
 };
 
-function tFallback(
-  locale: string,
-  key: string,
-  zhFallback: string,
-  enFallback: string,
-  vars?: Record<string, string | number>,
-): string {
-  const resolved = translate(locale, key, vars);
-  if (resolved !== key) return resolved;
-  let out = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      out = out.replaceAll(`{{${k}}}`, String(v)).replaceAll(`{${k}}`, String(v));
-    }
-  }
-  return out;
-}
-
 function AgentDrawerImpl({
   open,
+  mode = 'drawer',
   settings,
   locale,
   credentials,
   focusedHostId = '',
+  sidebarHost,
+  hideDesktopNewChat = false,
+  mobileHeaderLeft,
   activeWorkflow = null,
   activeFlow = null,
   contextSeed,
   legacyPromptSeed,
+  sharedSessionId = '',
+  initialDraft = '',
+  sharedContextRefs,
+  externalFocusTick = 0,
+  hostsRefreshTick = 0,
   onClose,
+  onNewChat,
+  onClearSidebarHost,
+  onExpandToWorkspace,
   onOpenAgentSettings,
   onJumpToHost,
+  onOpenSubscriptions,
   onJumpToWorkflow,
   onJumpToFlow,
   onOpenWorkflowRun,
   onOpenFlowRun,
-  onUiNav,
   onUnreadCronChange,
   onSettingsHitlRequired,
+  onActiveSessionChange,
+  onDraftChange,
+  onContextRefsChange,
+  onConsumeSeed,
+  onHostsLoaded,
 }: AgentDrawerProps): React.ReactElement {
+  const isWorkspace = mode === 'workspace';
   const resolvedActiveFlow = useMemo(
     () =>
       activeFlow
@@ -261,12 +289,31 @@ function AgentDrawerImpl({
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [messages, setMessages] = useState<UIMessage[]>([]);
   const [draftSeed, setDraftSeed] = useState<{ nonce: number; text: string } | null>(() =>
-    legacyPromptSeed ? { nonce: 1, text: legacyPromptSeed } : null,
+    legacyPromptSeed
+      ? { nonce: 1, text: legacyPromptSeed }
+      : initialDraft
+        ? { nonce: 1, text: initialDraft }
+        : null,
   );
   const draftSeedNonceRef = useRef(1);
+  const onDraftChangeRef = useRef(onDraftChange);
+  onDraftChangeRef.current = onDraftChange;
+  const onActiveSessionChangeRef = useRef(onActiveSessionChange);
+  onActiveSessionChangeRef.current = onActiveSessionChange;
+  const onContextRefsChangeRef = useRef(onContextRefsChange);
+  onContextRefsChangeRef.current = onContextRefsChange;
+  const onConsumeSeedRef = useRef(onConsumeSeed);
+  onConsumeSeedRef.current = onConsumeSeed;
+  const onHostsLoadedRef = useRef(onHostsLoaded);
+  onHostsLoadedRef.current = onHostsLoaded;
+  const onClearSidebarHostRef = useRef(onClearSidebarHost);
+  onClearSidebarHostRef.current = onClearSidebarHost;
+  const sharedSessionIdRef = useRef(sharedSessionId);
+  sharedSessionIdRef.current = sharedSessionId;
   const applyDraftSeed = useCallback((text: string) => {
     draftSeedNonceRef.current += 1;
     setDraftSeed({ nonce: draftSeedNonceRef.current, text });
+    onDraftChangeRef.current?.(text);
   }, []);
   const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
   const [rescueContext, setRescueContext] = useState<{
@@ -274,7 +321,9 @@ function AgentDrawerImpl({
     flowRunId?: string;
     flowStepId?: string;
   } | null>(null);
-  const [contextRefs, setContextRefs] = useState<AgentContextRef[]>([]);
+  const [contextRefs, setContextRefs] = useState<AgentContextRef[]>(() =>
+    sharedContextRefs ? [...sharedContextRefs] : [],
+  );
   const [dismissedFocusedHostIds, setDismissedFocusedHostIds] = useState<Set<string>>(() => new Set());
   const [hosts, setHosts] = useState<HostRecord[]>([]);
   const [localCredentials, setLocalCredentials] = useState<CredentialMeta[]>([]);
@@ -300,7 +349,6 @@ function AgentDrawerImpl({
   const [batchExcludedIds, setBatchExcludedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
 
-  // Wave 28: Fork confirmation dialog, per-session AGY message queue, and truncated continue notice
   const [forkConfirmTarget, setForkConfirmTarget] = useState<ForkConfirmTarget | null>(null);
   const [forkBusy, setForkBusy] = useState(false);
   const [forkError, setForkError] = useState('');
@@ -346,10 +394,21 @@ function AgentDrawerImpl({
   const sendEpochRef = useRef(0);
   const finishedRunsRef = useRef<Set<string>>(new Set());
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
+  const sidebarInjectedHostRefIdRef = useRef<string | null>(null);
+  const hasLoadedHostsRef = useRef(false);
+  const lastHydratedSharedSessionIdRef = useRef<string>('');
+  const lastSyncedContextRefsRef = useRef<AgentContextRef[]>(sharedContextRefs ?? []);
   const localeRef = useRef(locale);
   localeRef.current = locale;
-  const onUiNavRef = useRef(onUiNav);
-  onUiNavRef.current = onUiNav;
+  const setActiveSessionIdSynced = useCallback((nextId: string) => {
+    activeSessionIdRef.current = nextId;
+    setActiveSessionId(nextId);
+    onActiveSessionChangeRef.current?.(nextId);
+  }, []);
+  const handleComposerDraftChange = useCallback((val: string) => {
+    onDraftChangeRef.current?.(val);
+    setPendingSeedCard((prev) => (prev ? '' : prev));
+  }, []);
   const pendingStreamDeltasRef = useRef<AgentStreamEvent[]>([]);
   const streamRafIdRef = useRef<number | null>(null);
 
@@ -441,7 +500,6 @@ function AgentDrawerImpl({
     setSelectedModelId(mid);
   }, [hasManualModelOverride, settings.agent.routing.primary, settings.agent.providers, magpie]);
 
-  // Auto-sync real discovered Magpie model once probeMagpie resolves
   useEffect(() => {
     if (hasManualModelOverride) return;
     if (
@@ -460,7 +518,6 @@ function AgentDrawerImpl({
       setUnreadCron(n);
       onUnreadCronChange?.(n);
     } catch {
-      // ignore
     }
   }, [onUnreadCronChange]);
 
@@ -473,7 +530,6 @@ function AgentDrawerImpl({
       });
       setSessions(list);
     } catch {
-      // ignore
     }
   }, [historyCategory, historyQuery, historyShowArchived]);
 
@@ -498,8 +554,7 @@ function AgentDrawerImpl({
 
       const epoch = sendEpochRef.current;
       if (!sid) {
-        activeSessionIdRef.current = '';
-        setActiveSessionId('');
+        setActiveSessionIdSynced('');
         setMessages([]);
         setTruncatedNotice(null);
         return null;
@@ -507,8 +562,7 @@ function AgentDrawerImpl({
       try {
         const detail = await AgentApi.getSession(sid);
         if (epoch !== sendEpochRef.current) return null;
-        activeSessionIdRef.current = detail.session.id;
-        setActiveSessionId(detail.session.id);
+        setActiveSessionIdSynced(detail.session.id);
         setMessages(detail.messages);
         const backendActiveRun =
           typeof detail.activeRunId === 'string' ? detail.activeRunId.trim() : '';
@@ -527,14 +581,13 @@ function AgentDrawerImpl({
       } catch {
         if (epoch !== sendEpochRef.current) return null;
         if (!preserveRunning) {
-          activeSessionIdRef.current = '';
-          setActiveSessionId('');
+          setActiveSessionIdSynced('');
           setMessages([]);
         }
         return null;
       }
     },
-    [discardPendingStreamDeltas, refreshUnread],
+    [discardPendingStreamDeltas, refreshUnread, setActiveSessionIdSynced],
   );
 
   const refreshUnreadRef = useRef(refreshUnread);
@@ -567,8 +620,6 @@ function AgentDrawerImpl({
     [settings.agent.providers],
   );
 
-  // Discovery effect: decoupled from history filter/search state, external credentials churn, and 10k-model catalog IPC.
-  // Wave 27: enforces 15s TTL on probeMagpie and flushes deferred workflow/unread dirty flags once on open.
   useEffect(() => {
     if (!open) return;
     setComposerFocusTick((v) => v + 1);
@@ -596,7 +647,9 @@ function AgentDrawerImpl({
           shouldProbeMagpie ? AgentApi.probeMagpie() : Promise.resolve(null),
           shouldFetchWorkflows ? FlowApi.listFlows().catch(() => []) : Promise.resolve(null),
         ]);
+        hasLoadedHostsRef.current = true;
         setHosts(hostList);
+        onHostsLoadedRef.current?.(hostList);
         if (flowList !== null) {
           setWorkflows(flowList.map((f) => ({ id: f.slug, name: f.name })));
         }
@@ -604,7 +657,6 @@ function AgentDrawerImpl({
           setMagpie(mp);
         }
       } catch {
-        // ignore transient discovery failure
       }
       if (shouldRefreshUnread) {
         await refreshUnreadRef.current();
@@ -612,7 +664,56 @@ function AgentDrawerImpl({
     })();
   }, [open]);
 
-  // Lazily fetch models.dev catalog ONLY when an enabled configured non-Magpie provider has an empty models list (#236)
+  useEffect(() => {
+    if (!open || hostsRefreshTick <= 0) return;
+    let cancelled = false;
+    void HostsApi.list()
+      .then((hostList) => {
+        if (cancelled) return;
+        hasLoadedHostsRef.current = true;
+        setHosts(hostList);
+        onHostsLoadedRef.current?.(hostList);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, hostsRefreshTick]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (!sharedSessionId) {
+      lastHydratedSharedSessionIdRef.current = '';
+      return;
+    }
+    if (
+      sharedSessionId !== activeSessionIdRef.current &&
+      sharedSessionId !== lastHydratedSharedSessionIdRef.current
+    ) {
+      lastHydratedSharedSessionIdRef.current = sharedSessionId;
+      void loadSessionRef.current(sharedSessionId, { preserveRunningOnSameSession: true });
+    }
+  }, [open, sharedSessionId]);
+
+  useEffect(() => {
+    const prev = lastSyncedContextRefsRef.current;
+    const same =
+      prev.length === contextRefs.length &&
+      prev.every((item, idx) => {
+        const cur = contextRefs[idx];
+        return cur && item.id === cur.id && item.label === cur.label && item.hostId === cur.hostId;
+      });
+    if (same) return;
+    lastSyncedContextRefsRef.current = contextRefs;
+    onContextRefsChangeRef.current?.(contextRefs);
+  }, [contextRefs]);
+
+  useEffect(() => {
+    if (!open || externalFocusTick <= 0) return;
+    setView('chat');
+    setComposerFocusTick((v) => v + 1);
+  }, [open, externalFocusTick]);
+
   useEffect(() => {
     if (!open || !needsCatalogFallback || catalog !== null) return;
     let cancelled = false;
@@ -626,7 +727,6 @@ function AgentDrawerImpl({
     };
   }, [open, needsCatalogFallback, catalog]);
 
-  // Fetch Vault credentials locally only when parent does not provide them (and flush deferred vault dirty flag on open)
   useEffect(() => {
     if (!open || hasExternalCredentials) return;
     if (hasLoadedLocalVaultRef.current && !dirtyVaultRef.current) return;
@@ -635,7 +735,6 @@ function AgentDrawerImpl({
     void VaultApi.list().then(setLocalCredentials).catch(() => {});
   }, [open, hasExternalCredentials]);
 
-  // History list effect: runs on first open, filter change, or when closed-drawer dirty flag is set
   useEffect(() => {
     if (!open) return;
     const filterKey = `${historyCategory}|${historyQuery}|${historyShowArchived ? '1' : '0'}`;
@@ -652,7 +751,6 @@ function AgentDrawerImpl({
     void refreshSessions();
   }, [open, refreshSessions, historyCategory, historyQuery, historyShowArchived]);
 
-  // Reset to Chat view whenever the drawer closes so re-opening via Ctrl+J always lands on Chat
   useEffect(() => {
     if (!open) {
       setView('chat');
@@ -662,7 +760,6 @@ function AgentDrawerImpl({
     }
   }, [open]);
 
-  // Apply incoming M2 context seeds (SSH/SFTP/VPS tree/LogBar)
   useEffect(() => {
     if (legacyPromptSeed) {
       setPendingSeedCard(legacyPromptSeed);
@@ -680,8 +777,8 @@ function AgentDrawerImpl({
       setEditingTitle(false);
       sendEpochRef.current += 1;
       pendingNewChatSendRef.current = false;
-      activeSessionIdRef.current = '';
-      setActiveSessionId('');
+      lastHydratedSharedSessionIdRef.current = sharedSessionIdRef.current;
+      setActiveSessionIdSynced('');
       streamingRunIdRef.current = '';
       setStreamingRunId('');
       setMessages([]);
@@ -689,6 +786,7 @@ function AgentDrawerImpl({
       setPendingSeedCard('');
       setRescueContext(null);
       setContextRefs([]);
+      sidebarInjectedHostRefIdRef.current = null;
       setDismissedFocusedHostIds(new Set());
       if (!contextSeed.prompt) {
         applyDraftSeed('');
@@ -746,28 +844,78 @@ function AgentDrawerImpl({
         return Array.from(map.values());
       });
     }
-  }, [contextSeed, hosts, applyDraftSeed, discardPendingStreamDeltas]);
+  }, [contextSeed, hosts, applyDraftSeed, discardPendingStreamDeltas, setActiveSessionIdSynced]);
 
-  // Enrich existing host capsule labels asynchronously when hosts list resolves, without clobbering view/draft
   useEffect(() => {
-    if (hosts.length === 0) return;
+    if (!contextSeed) return;
+    if (lastAppliedSeedNonceRef.current === contextSeed.nonce) {
+      onConsumeSeedRef.current?.(contextSeed.nonce);
+    }
+  }, [contextSeed]);
+
+  useLayoutEffect(() => {
+    if (sidebarHost === undefined) return;
+    const prevInjectedId = sidebarInjectedHostRefIdRef.current;
+    const nextId = sidebarHost ? `host:${sidebarHost.id}` : null;
+    if (prevInjectedId === nextId) return;
+    sidebarInjectedHostRefIdRef.current = nextId;
+    setContextRefs((prev) => {
+      const withoutPrev = prevInjectedId
+        ? prev.filter((r) => r.id !== prevInjectedId)
+        : prev;
+      if (!sidebarHost || !nextId) return withoutPrev;
+      if (withoutPrev.some((r) => r.id === nextId || r.hostId === sidebarHost.id)) {
+        return withoutPrev;
+      }
+      return [
+        ...withoutPrev,
+        {
+          type: 'host',
+          id: nextId,
+          label: sidebarHost.name,
+          hostId: sidebarHost.id,
+        },
+      ];
+    });
+    if (sidebarHost) {
+      setComposerFocusTick((v) => v + 1);
+    }
+  }, [sidebarHost]);
+
+  useEffect(() => {
+    if (!hasLoadedHostsRef.current) return;
+    const validIds = new Set(hosts.map((h) => h.id));
+    const hostNameById = new Map(hosts.map((h) => [h.id, h.name]));
+    const injectedId = sidebarInjectedHostRefIdRef.current;
+    if (injectedId && injectedId.startsWith('host:')) {
+      const injectedHostId = injectedId.slice('host:'.length);
+      if (!validIds.has(injectedHostId)) {
+        sidebarInjectedHostRefIdRef.current = null;
+        onClearSidebarHostRef.current?.();
+      }
+    }
     setContextRefs((prev) => {
       let changed = false;
-      const next = prev.map((r) => {
+      const next: AgentContextRef[] = [];
+      for (const r of prev) {
         if (r.type === 'host' && r.hostId) {
-          const match = hosts.find((h) => h.id === r.hostId);
-          if (match && match.name && match.name !== r.label) {
+          if (!validIds.has(r.hostId)) {
             changed = true;
-            return { ...r, label: match.name };
+            continue;
+          }
+          const matchedName = hostNameById.get(r.hostId);
+          if (matchedName && matchedName !== r.label) {
+            changed = true;
+            next.push({ ...r, label: matchedName });
+            continue;
           }
         }
-        return r;
-      });
+        next.push(r);
+      }
       return changed ? next : prev;
     });
   }, [hosts]);
 
-  // Enrich workflow capsule labels asynchronously when only a raw workflow ID was provided
   useEffect(() => {
     if (workflows.length === 0) return;
     setContextRefs((prev) => {
@@ -803,7 +951,6 @@ function AgentDrawerImpl({
 
   const dispatchNextQueuedRef = useRef<((targetSessionId: string) => void) | null>(null);
 
-  // Subscribe once to real-time agent:* events so activeSessionId changes never tear down SSE EventSource
   useEffect(() => {
     const unsub = LogsApi.subscribe((ev, data) => {
       if (ev === 'sse:reconnected') {
@@ -823,9 +970,6 @@ function AgentDrawerImpl({
         if (!matchesSession && !matchesRun && !matchesPendingNewSend) {
           return;
         }
-        // Wave 28: Strict runId isolation — never let an older/canceled/stale run interfere with active run,
-        // and while an interrupt:true steer request is awaiting the new run's start/ack, ignore trailing
-        // part/finish/aborted/error events from any background run being canceled on the backend.
         const isStaleRun = Boolean(
           se.runId &&
             ((curRun !== '' && se.runId !== curRun) || finishedRunsRef.current.has(se.runId)),
@@ -841,8 +985,7 @@ function AgentDrawerImpl({
           setTruncatedNotice(null);
           if (se.sessionId && curSid === '' && pendingNewChatSendRef.current) {
             pendingNewChatSendRef.current = false;
-            activeSessionIdRef.current = se.sessionId;
-            setActiveSessionId(se.sessionId);
+            setActiveSessionIdSynced(se.sessionId);
             migrateNewChatQueue(se.sessionId);
           }
           if (se.runId && !finishedRunsRef.current.has(se.runId)) {
@@ -853,7 +996,6 @@ function AgentDrawerImpl({
           if (isStaleRun || awaitingInterruptedNewRun) {
             return;
           }
-          // Re-latch streamingRunId if a start event was missed (e.g. fast reconnect)
           if (se.runId && curRun === '' && !finishedRunsRef.current.has(se.runId) && matchesSession) {
             streamingRunIdRef.current = se.runId;
             setStreamingRunId(se.runId);
@@ -878,7 +1020,6 @@ function AgentDrawerImpl({
             applyStreamEventsBatch([se]);
           }
         } else if (se.eventType === 'finish' || se.eventType === 'aborted') {
-          // Strict runId isolation: trailing finish/aborted from an older or canceled run MUST NOT interfere
           if (isStaleRun || awaitingInterruptedNewRun) {
             if (se.runId) {
               finishedRunsRef.current.add(se.runId);
@@ -923,8 +1064,7 @@ function AgentDrawerImpl({
 
           const reloadPromise: Promise<AgentSessionDetail | null> = se.sessionId
             ? (() => {
-                activeSessionIdRef.current = se.sessionId;
-                setActiveSessionId(se.sessionId);
+                setActiveSessionIdSynced(se.sessionId);
                 return loadSessionRef.current(se.sessionId);
               })()
             : Promise.resolve(null);
@@ -953,7 +1093,6 @@ function AgentDrawerImpl({
             dirtySessionsRef.current = true;
           }
         } else if (se.eventType === 'error') {
-          // Strict runId isolation: stale run errors never terminate a newer active run or steer request
           if (isStaleRun || awaitingInterruptedNewRun) {
             if (se.runId) {
               finishedRunsRef.current.add(se.runId);
@@ -975,8 +1114,7 @@ function AgentDrawerImpl({
             setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
           }
           if (se.sessionId) {
-            activeSessionIdRef.current = se.sessionId;
-            setActiveSessionId(se.sessionId);
+            setActiveSessionIdSynced(se.sessionId);
             void loadSessionRef.current(se.sessionId);
           }
           if (openRef.current) {
@@ -1031,8 +1169,7 @@ function AgentDrawerImpl({
         }
         if (sp.sessionId && curSid === '' && pendingNewChatSendRef.current) {
           pendingNewChatSendRef.current = false;
-          activeSessionIdRef.current = sp.sessionId;
-          setActiveSessionId(sp.sessionId);
+          setActiveSessionIdSynced(sp.sessionId);
         }
         setMessages((prev) => {
           let found = false;
@@ -1051,7 +1188,6 @@ function AgentDrawerImpl({
             return m;
           });
           if (found) return updated;
-          // Attach to latest assistant message or create one if event arrived before stream part
           const part: UIMessagePart = { type: 'secret-input-request', secretPrompt: sp };
           for (let i = updated.length - 1; i >= 0; i--) {
             if (updated[i].role === 'assistant') {
@@ -1080,6 +1216,15 @@ function AgentDrawerImpl({
           return;
         }
         void VaultApi.list().then(setLocalCredentials).catch(() => {});
+      } else if (ev === 'vps:updated') {
+        if (!openRef.current) return;
+        void HostsApi.list()
+          .then((list) => {
+            hasLoadedHostsRef.current = true;
+            setHosts(list);
+            onHostsLoadedRef.current?.(list);
+          })
+          .catch(() => {});
       } else if (ev === 'flow:updated') {
         if (!openRef.current) {
           dirtyWorkflowsRef.current = true;
@@ -1123,28 +1268,19 @@ function AgentDrawerImpl({
           setMagpie(payload.magpie);
         }
         if (payload.catalog) setCatalog(payload.catalog);
-      } else if (ev === 'agent:ui_nav' && data && typeof data === 'object') {
-        const raw = data as Record<string, unknown>;
-        const directive: AgentUiNavDirective = {
-          route: typeof raw.route === 'string' && raw.route.trim() ? raw.route.trim() : undefined,
-          tab: typeof raw.tab === 'string' && raw.tab.trim() ? raw.tab.trim() : undefined,
-          hostId: typeof raw.hostId === 'string' && raw.hostId.trim() ? raw.hostId.trim() : undefined,
-          workflowId:
-            typeof raw.workflowId === 'string' && raw.workflowId.trim()
-              ? raw.workflowId.trim()
-              : undefined,
-          nodeId: typeof raw.nodeId === 'string' && raw.nodeId.trim() ? raw.nodeId.trim() : undefined,
-        };
-        if (directive.route || directive.tab || directive.hostId || directive.workflowId) {
-          onUiNavRef.current?.(directive);
-        }
       }
     }, { events: AGENT_DRAWER_SUBSCRIBE_EVENTS });
     return () => {
       discardPendingStreamDeltas();
       unsub();
     };
-  }, [applyStreamEventsBatch, discardPendingStreamDeltas, flushPendingStreamDeltas, migrateNewChatQueue]);
+  }, [
+    applyStreamEventsBatch,
+    discardPendingStreamDeltas,
+    flushPendingStreamDeltas,
+    migrateNewChatQueue,
+    setActiveSessionIdSynced,
+  ]);
 
   useEffect(() => {
     if (!open || view !== 'chat' || !activeSessionId) {
@@ -1161,7 +1297,7 @@ function AgentDrawerImpl({
   const handleSendRef = useRef<
     | ((
         overridePrompt?: string,
-        opts?: {
+        opts?: AgentComposerSendOptions & {
           skipUserBubble?: boolean;
           retryFromMessageId?: string;
           contextRefsOverride?: AgentContextRef[];
@@ -1174,8 +1310,12 @@ function AgentDrawerImpl({
   const handleChangeAutonomyRef = useRef<((next: CanonicalAutonomyMode) => void) | null>(null);
   const handleRewindMessageRef = useRef<((msg: UIMessage) => Promise<void>) | null>(null);
   const handleForkRef = useRef<((messageId: string) => void) | null>(null);
-  const handleQueuePromptRef = useRef<((draftText: string) => void) | null>(null);
-  const handleSteerNowRef = useRef<((draftText: string) => void) | null>(null);
+  const handleQueuePromptRef = useRef<
+    ((draftText: string, opts?: AgentComposerSendOptions) => void) | null
+  >(null);
+  const handleSteerNowRef = useRef<
+    ((draftText: string, opts?: AgentComposerSendOptions) => void) | null
+  >(null);
   const handleSendQueuedNowRef = useRef<((queueId: string) => void) | null>(null);
   const handleEditQueuedRef = useRef<((queueId: string) => void) | null>(null);
   const handleRemoveQueuedRef = useRef<((queueId: string) => void) | null>(null);
@@ -1196,13 +1336,19 @@ function AgentDrawerImpl({
     handleForkRef.current?.(mid);
   }, []);
 
-  const handleComposerQueue = useCallback((draftText: string) => {
-    handleQueuePromptRef.current?.(draftText);
-  }, []);
+  const handleComposerQueue = useCallback(
+    (draftText: string, opts?: AgentComposerSendOptions) => {
+      handleQueuePromptRef.current?.(draftText, opts);
+    },
+    [],
+  );
 
-  const handleComposerSteerNow = useCallback((draftText: string) => {
-    handleSteerNowRef.current?.(draftText);
-  }, []);
+  const handleComposerSteerNow = useCallback(
+    (draftText: string, opts?: AgentComposerSendOptions) => {
+      handleSteerNowRef.current?.(draftText, opts);
+    },
+    [],
+  );
 
   const handleComposerSendQueuedNow = useCallback((queueId: string) => {
     handleSendQueuedNowRef.current?.(queueId);
@@ -1342,9 +1488,16 @@ function AgentDrawerImpl({
     setContextRefs((prev) => (prev.some((x) => x.id === ref.id) ? prev : [...prev, ref]));
   }, []);
 
-  const handleRemoveContextRef = useCallback((id: string) => {
-    setContextRefs((prev) => prev.filter((x) => x.id !== id));
-  }, []);
+  const handleRemoveContextRef = useCallback(
+    (id: string) => {
+      setContextRefs((prev) => prev.filter((x) => x.id !== id));
+      if (sidebarInjectedHostRefIdRef.current === id) {
+        sidebarInjectedHostRefIdRef.current = null;
+        onClearSidebarHost?.();
+      }
+    },
+    [onClearSidebarHost],
+  );
 
   const handleDismissActiveHost = useCallback((hid: string) => {
     setDismissedFocusedHostIds((prev) => {
@@ -1364,9 +1517,45 @@ function AgentDrawerImpl({
     setCapsModalOpen(true);
   }, []);
 
-  const handleComposerSend = useCallback((draftText?: string) => {
-    void handleSendRef.current?.(draftText);
-  }, []);
+  const handleComposerSend = useCallback(
+    (draftText?: string, opts?: AgentComposerSendOptions) => {
+      void handleSendRef.current?.(draftText, opts);
+    },
+    [],
+  );
+
+  const handleRunbookChoiceResolved = useCallback(
+    (targetMessageId: string, targetToolCallId: string, result: FlowRunResult) => {
+      const resolvedStatus: 'ok' | 'error' = isFlowStatusFailed(result.run?.status)
+        ? 'error'
+        : 'ok';
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== targetMessageId) return m;
+          return {
+            ...m,
+            parts: m.parts.map((p) => {
+              if (
+                p.type === 'tool-result' &&
+                (!targetToolCallId || p.toolCallId === targetToolCallId)
+              ) {
+                return { ...p, result, status: resolvedStatus };
+              }
+              if (
+                p.type === 'tool-call' &&
+                targetToolCallId &&
+                p.toolCallId === targetToolCallId
+              ) {
+                return { ...p, status: resolvedStatus };
+              }
+              return p;
+            }),
+          };
+        }),
+      );
+    },
+    [],
+  );
 
   const handleComposerStop = useCallback(() => {
     void handleStopRef.current?.();
@@ -1493,7 +1682,6 @@ function AgentDrawerImpl({
     [handleApproveHitlWithScope],
   );
 
-  // Wave 25/29: Show lightweight `/flow` distill pill when current session has successful ops tools
   const canDistillSession = useMemo(() => {
     let hasOpsOk = false;
     let lastAssistantDistilled = false;
@@ -1524,7 +1712,6 @@ function AgentDrawerImpl({
     return hasOpsOk && !lastAssistantDistilled;
   }, [messages]);
 
-  // Wave 25 D8: Same-turn batch merge when >= 2 pending approval requests exist in the same assistant turn
   const { pendingBatchApprovals, displayMessages } = useMemo(() => {
     let targetMsgIdx = -1;
     let pendingParts: ExtendedHitlPart[] = [];
@@ -1588,7 +1775,7 @@ function AgentDrawerImpl({
 
   const handleSend = async (
     overridePrompt?: string,
-    opts?: {
+    opts?: AgentComposerSendOptions & {
       skipUserBubble?: boolean;
       retryFromMessageId?: string;
       contextRefsOverride?: AgentContextRef[];
@@ -1598,6 +1785,66 @@ function AgentDrawerImpl({
     if (sendingRef.current && !opts?.interrupt) return;
     const text = (overridePrompt ?? '').trim();
     if (!text) return;
+
+    if (!opts?.skipUserBubble && !opts?.retryFromMessageId && !opts?.interrupt) {
+      const pendingChoice = findPendingRunbookChoice(messagesRef.current);
+      const parsedChoice = pendingChoice ? parseRunbookChoiceReply(text) : null;
+      if (pendingChoice && parsedChoice) {
+        sendingRef.current = true;
+        setSending(true);
+        setStreamError('');
+        setPendingSeedCard('');
+        onDraftChangeRef.current?.('');
+        const replyUserId = `choice-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+        const replyUserMsg: UIMessage = {
+          id: replyUserId,
+          sessionId: activeSessionIdRef.current || '',
+          seq: messagesRef.current.length + 1,
+          role: 'user',
+          parts: [{ type: 'text', text }],
+          plainText: text,
+          createdAt: new Date().toISOString(),
+        };
+        setMessages((prev) => [...prev, replyUserMsg]);
+        const epoch = sendEpochRef.current;
+        try {
+          const resp = await FlowApi.resolveFlowChoice({
+            slug: pendingChoice.slug,
+            runId: pendingChoice.runId,
+            hostId: pendingChoice.hostId || undefined,
+            stepId: pendingChoice.stepId || undefined,
+            choice: parsedChoice,
+            sessionId: activeSessionIdRef.current || undefined,
+            messageId: pendingChoice.messageId,
+            toolCallId: pendingChoice.toolCallId || undefined,
+          });
+          if (epoch !== sendEpochRef.current) return;
+          if (resp.result) {
+            handleRunbookChoiceResolved(
+              pendingChoice.messageId,
+              pendingChoice.toolCallId,
+              resp.result,
+            );
+          } else if (resp.error) {
+            setMessages((prev) => prev.filter((m) => m.id !== replyUserId));
+            applyDraftSeed(text);
+            setStreamError(resp.error);
+          }
+        } catch (e) {
+          if (epoch === sendEpochRef.current) {
+            setMessages((prev) => prev.filter((m) => m.id !== replyUserId));
+            applyDraftSeed(text);
+            setStreamError(e instanceof Error ? e.message : String(e));
+          }
+        } finally {
+          if (epoch === sendEpochRef.current) {
+            sendingRef.current = false;
+            setSending(false);
+          }
+        }
+        return;
+      }
+    }
 
     if (opts?.interrupt) {
       flushPendingStreamDeltas();
@@ -1615,6 +1862,7 @@ function AgentDrawerImpl({
     setSending(true);
     setStreamError('');
     setPendingSeedCard('');
+    onDraftChangeRef.current?.('');
     setRescueContext(null);
     setTruncatedNotice(null);
     setForkConfirmTarget(null);
@@ -1663,13 +1911,38 @@ function AgentDrawerImpl({
     const hostIds = effectiveRefs.map((r) => r.hostId).filter((v): v is string => Boolean(v));
     const tempUserId = `optimistic-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
     if (!opts?.skipUserBubble) {
+      const baseForMask =
+        opts?.previewDisplayText && opts.previewDisplayText !== text
+          ? opts.previewDisplayText
+          : text;
+      const airlock = previewPromptAirlockStandalone(baseForMask, {
+        promoteSuspicious: Boolean(opts?.sealSuspicious),
+      });
+      const localHighHits = airlock.hits.filter((h) => h.confidence === 'high');
+      const seenHitKeys = new Set<string>();
+      const sealedHits: AirlockHit[] = [];
+      for (const h of [...(opts?.previewAirlockHits ?? []), ...localHighHits]) {
+        const key = `${h.kind}:${h.hint}`;
+        if (!seenHitKeys.has(key)) {
+          seenHitKeys.add(key);
+          sealedHits.push(h);
+        }
+      }
+      const optimisticText =
+        airlock.hasSecrets || baseForMask !== text ? airlock.displayText : text;
       const optimisticUser: UIMessage = {
         id: tempUserId,
         sessionId: activeSessionIdRef.current || '',
         seq: messagesRef.current.length + 1,
         role: 'user',
-        parts: [{ type: 'text', text }],
-        plainText: text,
+        parts: [
+          {
+            type: 'text',
+            text: optimisticText,
+            ...(sealedHits.length > 0 ? { airlockHits: sealedHits } : {}),
+          },
+        ],
+        plainText: optimisticText,
         contextRefs: effectiveRefs.length > 0 ? effectiveRefs : undefined,
         createdAt: new Date().toISOString(),
       };
@@ -1683,7 +1956,7 @@ function AgentDrawerImpl({
     const epoch = sendEpochRef.current;
 
     try {
-      const sendPayload: SendMessageInput = {
+      const sendPayload: SendMessageInput & { sealSuspicious?: boolean } = {
         sessionId: activeSessionIdRef.current || undefined,
         prompt: text,
         contextRefs: effectiveRefs,
@@ -1692,6 +1965,7 @@ function AgentDrawerImpl({
         modelId: hasManualModelOverride ? selectedModelId : undefined,
         retryFromMessageId: opts?.retryFromMessageId,
         ...(opts?.interrupt ? { interrupt: true } : {}),
+        ...(opts?.sealSuspicious !== undefined ? { sealSuspicious: opts.sealSuspicious } : {}),
       };
       const ack = await transport.send(sendPayload);
       if (epoch !== sendEpochRef.current) {
@@ -1703,8 +1977,7 @@ function AgentDrawerImpl({
         wasEmptySession &&
         activeSessionIdRef.current !== '' &&
         activeSessionIdRef.current !== ack.sessionId;
-      activeSessionIdRef.current = ack.sessionId;
-      setActiveSessionId(ack.sessionId);
+      setActiveSessionIdSynced(ack.sessionId);
       migrateNewChatQueue(ack.sessionId);
 
       if (!opts?.skipUserBubble) {
@@ -1768,7 +2041,6 @@ function AgentDrawerImpl({
     try {
       await transport.abort(rid);
     } catch {
-      // Run may have already terminated right before Stop clicked; never throw unhandled error
     } finally {
       finishedRunsRef.current.add(rid);
       interruptingSendRef.current = false;
@@ -1779,14 +2051,32 @@ function AgentDrawerImpl({
     }
   };
 
-  const handleQueuePrompt = (draftText: string) => {
+  const handleQueuePrompt = (draftText: string, opts?: AgentComposerSendOptions) => {
     const trimmed = draftText.trim();
     if (!trimmed) return;
+    setPendingSeedCard('');
+    onDraftChangeRef.current?.('');
+    const baseForMask =
+      opts?.previewDisplayText && opts.previewDisplayText !== trimmed
+        ? opts.previewDisplayText
+        : trimmed;
+    const airlock = previewPromptAirlockStandalone(baseForMask, {
+      promoteSuspicious: Boolean(opts?.sealSuspicious),
+    });
+    const maskedDisplay =
+      airlock.hasSecrets || baseForMask !== trimmed ? airlock.displayText : undefined;
+    const highHits = [
+      ...(opts?.previewAirlockHits ?? []),
+      ...airlock.hits.filter((h) => h.confidence === 'high'),
+    ];
     const qKey = queueKeyForSession(activeSessionIdRef.current);
     const snapshotRefs = [...contextRefs];
     const entry: AgentQueuedPrompt = {
       id: `q-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
       text: trimmed,
+      displayText: maskedDisplay,
+      sealSuspicious: opts?.sealSuspicious,
+      airlockHits: highHits.length > 0 ? highHits : undefined,
       contextRefs: snapshotRefs,
       createdAt: Date.now(),
     };
@@ -1797,10 +2087,10 @@ function AgentDrawerImpl({
     setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
   };
 
-  const handleSteerNow = (draftText: string) => {
+  const handleSteerNow = (draftText: string, opts?: AgentComposerSendOptions) => {
     const trimmed = draftText.trim();
     if (!trimmed) return;
-    void handleSend(trimmed, { interrupt: true });
+    void handleSend(trimmed, { ...opts, interrupt: true });
   };
 
   const handleSendQueuedNow = (queueId: string) => {
@@ -1827,6 +2117,9 @@ function AgentDrawerImpl({
     void handleSend(target.text, {
       contextRefsOverride: target.contextRefs.length > 0 ? target.contextRefs : undefined,
       interrupt: isCurrentlyRunning,
+      sealSuspicious: target.sealSuspicious,
+      previewDisplayText: target.displayText,
+      previewAirlockHits: target.airlockHits,
     });
   };
 
@@ -1903,6 +2196,9 @@ function AgentDrawerImpl({
     setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
     void handleSend(head.text, {
       contextRefsOverride: head.contextRefs.length > 0 ? head.contextRefs : undefined,
+      sealSuspicious: head.sealSuspicious,
+      previewDisplayText: head.displayText,
+      previewAirlockHits: head.airlockHits,
     });
   };
 
@@ -1993,8 +2289,7 @@ function AgentDrawerImpl({
       setStreamingRunId('');
       sendingRef.current = false;
       setSending(false);
-      activeSessionIdRef.current = forked.session.id;
-      setActiveSessionId(forked.session.id);
+      setActiveSessionIdSynced(forked.session.id);
       setMessages(forked.messages);
       setTruncatedNotice(null);
       setForkConfirmTarget(null);
@@ -2119,8 +2414,8 @@ function AgentDrawerImpl({
     interruptingSendRef.current = false;
     sendingRef.current = false;
     setSending(false);
-    activeSessionIdRef.current = '';
-    setActiveSessionId('');
+    lastHydratedSharedSessionIdRef.current = '';
+    setActiveSessionIdSynced('');
     streamingRunIdRef.current = '';
     setStreamingRunId('');
     setMessages([]);
@@ -2128,6 +2423,9 @@ function AgentDrawerImpl({
     setTruncatedNotice(null);
     setPendingSeedCard('');
     setRescueContext(null);
+    setContextRefs([]);
+    applyDraftSeed('');
+    sidebarInjectedHostRefIdRef.current = null;
     setDismissedFocusedHostIds(new Set());
     updateQueues((prev) => {
       if (!(NEW_CHAT_QUEUE_KEY in prev)) return prev;
@@ -2139,6 +2437,7 @@ function AgentDrawerImpl({
       prev[NEW_CHAT_QUEUE_KEY] ? { ...prev, [NEW_CHAT_QUEUE_KEY]: false } : prev,
     );
     setComposerFocusTick((v) => v + 1);
+    onNewChat?.();
   };
 
   const activeQueueKey = queueKeyForSession(activeSessionId);
@@ -2150,18 +2449,22 @@ function AgentDrawerImpl({
       !streamingRunId &&
       !sending,
   );
-  const isZhLocaleFlag = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
+  const isZhLocaleFlag = isZhLocale(locale);
 
   return (
     <>
     <aside
-      className="rh-drawer"
+      className={isWorkspace ? 'rh-drawer is-primary-stage' : 'rh-drawer'}
       aria-label={t('core.agent.drawer.title')}
       data-testid="agent-drawer"
+      data-mode={mode}
     >
-      {/* Unified 40px Single-Line Header (Chat & History) */}
       <div
-        className="flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] px-3"
+        className={
+          isWorkspace
+            ? 'flex h-[48px] shrink-0 items-center justify-between gap-3 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-5'
+            : 'flex h-[40px] shrink-0 items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] px-3'
+        }
         data-testid="agent-drawer-header"
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
@@ -2176,6 +2479,8 @@ function AgentDrawerImpl({
             >
               <ArrowLeftIcon className="h-3.5 w-3.5" />
             </Button>
+          ) : isWorkspace ? (
+            mobileHeaderLeft ?? null
           ) : (
             <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--rh-agent)]" />
           )}
@@ -2208,9 +2513,11 @@ function AgentDrawerImpl({
                   startInlineRename();
                 }
               }}
-              className={`truncate text-[13px] font-semibold text-[var(--rh-text-primary)] ${
-                view === 'chat' && activeSessionId ? 'cursor-text' : ''
-              }`}
+              className={`truncate ${
+                isWorkspace
+                  ? 'text-[14px] font-medium text-[var(--rh-text-primary)]'
+                  : 'text-[13px] font-medium text-[var(--rh-text-primary)]'
+              } ${view === 'chat' && activeSessionId ? 'cursor-text' : ''}`}
             >
               {headerTitle}
             </span>
@@ -2245,6 +2552,42 @@ function AgentDrawerImpl({
                 <XIcon className="h-3.5 w-3.5" />
               </Button>
             </>
+          ) : isWorkspace ? (
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                aria-label={t('core.agent.drawer.newChat')}
+                data-testid="agent-new-chat-btn"
+                onClick={startNewChat}
+                className={`${
+                  hideDesktopNewChat ? 'md:hidden ' : ''
+                }inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-2.5 text-[12px] font-normal text-[var(--rh-text-primary)] transition-colors hover:bg-[var(--rh-bg-subtle)]`}
+              >
+                <PlusIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t('core.agent.drawer.newChat')}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={t('core.agent.drawer.history')}
+                data-testid="agent-history-toggle-btn"
+                onClick={() => setView((v) => (v === 'history' ? 'chat' : 'history'))}
+                className={`relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[12px] font-normal transition-colors ${
+                  view === 'history'
+                    ? 'border-[var(--rh-border-strong)] bg-[var(--rh-bg-muted)] text-[var(--rh-text-primary)]'
+                    : 'border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
+                }`}
+              >
+                <HistoryIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t('core.agent.drawer.history')}</span>
+                {unreadCron > 0 && (
+                  <span
+                    aria-label={translate(locale, 'core.agent.drawer.unreadCronAria', { count: unreadCron })}
+                    data-testid="agent-cron-unread-dot"
+                    className="h-2 w-2 rounded-full bg-[var(--rh-warning)]"
+                  />
+                )}
+              </button>
+            </div>
           ) : (
             <>
               {view === 'chat' && (
@@ -2285,6 +2628,18 @@ function AgentDrawerImpl({
                   />
                 )}
               </Button>
+              {onExpandToWorkspace && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('core.agent.drawer.expandWorkspace')}
+                  title={t('core.agent.drawer.expandWorkspace')}
+                  data-testid="agent-expand-workspace-btn"
+                  onClick={onExpandToWorkspace}
+                >
+                  <Maximize2Icon className="h-3.5 w-3.5" />
+                </Button>
+              )}
               <Button
                 size="icon"
                 variant="ghost"
@@ -2299,14 +2654,14 @@ function AgentDrawerImpl({
         </div>
       </div>
 
-      {view === 'chat' && resolvedActiveFlow && (
+      {!isWorkspace && view === 'chat' && resolvedActiveFlow && (
         <div
           className="flex shrink-0 items-center justify-between gap-1.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-1 text-[11px] text-[var(--rh-text-secondary)]"
           data-testid="agent-active-workflow-pill"
         >
           <span className="flex min-w-0 flex-1 items-center gap-1.5">
             <WorkflowIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
-            <span className="shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
+            <span className="shrink-0 text-[11px] text-[var(--rh-text-muted)]">
               {t('agent.flow.contextBadge')}:
             </span>
             <span className="min-w-0 truncate font-medium text-[var(--rh-text-primary)]">
@@ -2314,7 +2669,7 @@ function AgentDrawerImpl({
             </span>
           </span>
           <Badge variant="neutral" className="mono shrink-0 px-1.5 py-0 text-[10px]">
-            @{stripCjkInMono(`flow:${resolvedActiveFlow.id}`)}
+            @{toStrictAsciiMono(`flow:${resolvedActiveFlow.id}`)}
           </Badge>
         </div>
       )}
@@ -2328,11 +2683,11 @@ function AgentDrawerImpl({
             <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
             <span className="font-medium">{t('agent.flow.rescueSeedTitle')}</span>
             <Badge variant="warning" className="mono shrink-0 px-1.5 py-0 text-[10px]">
-              @{stripCjkInMono(`flow:${rescueContext.flowSlug}`)}
+              @{toStrictAsciiMono(`flow:${rescueContext.flowSlug}`)}
             </Badge>
             {rescueContext.flowStepId && (
               <Badge variant="neutral" className="mono shrink-0 px-1.5 py-0 text-[10px]">
-                {stripCjkInMono(rescueContext.flowStepId)}
+                {toStrictAsciiMono(rescueContext.flowStepId)}
               </Badge>
             )}
           </div>
@@ -2350,7 +2705,7 @@ function AgentDrawerImpl({
       )}
 
       {exportBanner && (
-        <div className="shrink-0 px-2.5 pt-2">
+        <div className={isWorkspace ? 'mx-auto w-full max-w-[680px] shrink-0 px-5 pt-2' : 'shrink-0 px-2.5 pt-2'}>
           <Alert variant="success" className="py-1 text-[11px]" data-testid="agent-export-alert">
             {exportBanner}
           </Alert>
@@ -2358,7 +2713,10 @@ function AgentDrawerImpl({
       )}
 
       {view === 'chat' && showOfflineModelBanner && (
-        <div className="shrink-0 px-2.5 pt-2" data-testid="agent-offline-model-banner">
+        <div
+          className={isWorkspace ? 'mx-auto w-full max-w-[680px] shrink-0 px-5 pt-2' : 'shrink-0 px-2.5 pt-2'}
+          data-testid="agent-offline-model-banner"
+        >
           <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2.5 py-1.5 text-[11px] text-[var(--rh-warning)]">
             <span className="min-w-0 leading-snug">{t('core.agent.model.offlineBanner')}</span>
             <Button
@@ -2377,6 +2735,13 @@ function AgentDrawerImpl({
       )}
 
       {view === 'history' ? (
+        <div
+          className={
+            isWorkspace
+              ? 'mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-hidden px-5 py-3'
+              : 'flex min-h-0 flex-1 flex-col overflow-hidden'
+          }
+        >
         <AgentHistoryView
           sessions={sessions}
           hosts={hosts}
@@ -2443,8 +2808,8 @@ function AgentDrawerImpl({
                 });
                 setPausedQueueSessions((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev));
                 if (sid === activeSessionIdRef.current) {
-                  activeSessionIdRef.current = '';
-                  setActiveSessionId('');
+                  lastHydratedSharedSessionIdRef.current = '';
+                  setActiveSessionIdSynced('');
                   setMessages([]);
                   setTruncatedNotice(null);
                 }
@@ -2490,12 +2855,14 @@ function AgentDrawerImpl({
             return t('core.agent.history.orphanWarn');
           }}
         />
+        </div>
       ) : (
         <>
           <AgentWorkflowCardContext.Provider value={workflowCardActions}>
             <AgentHitlActionContext.Provider value={hitlCardActions}>
               <AgentMessageList
                 sessionId={activeSessionId}
+                mode={mode}
                 messages={displayMessages}
                 credentials={credentials ?? localCredentials}
                 promptSeed={pendingSeedCard}
@@ -2506,6 +2873,9 @@ function AgentDrawerImpl({
                 onRewind={handleStableRewind}
                 onFork={handleStableFork}
                 onSelectQuickPrompt={handleSelectQuickPrompt}
+                onJumpToHost={onJumpToHost}
+                onOpenSubscriptions={onOpenSubscriptions}
+                onChoiceResolved={handleRunbookChoiceResolved}
                 onResolveSecretInput={handleResolveSecretInput}
                 onApproveHitl={handleApproveHitl}
                 onRejectHitl={handleRejectHitl}
@@ -2514,7 +2884,6 @@ function AgentDrawerImpl({
             </AgentHitlActionContext.Provider>
           </AgentWorkflowCardContext.Provider>
 
-          {/* Wave 25 D8: Same-turn merged Batch Approval Card when >= 2 pending approvals */}
           {pendingBatchApprovals.length >= 2 && (() => {
             const selectedItems = pendingBatchApprovals.filter(
               (p) => p.approvalId && !batchExcludedIds.has(p.approvalId),
@@ -2532,13 +2901,17 @@ function AgentDrawerImpl({
             return (
               <div
                 data-testid="agent-batch-hitl-card"
-                className="mx-2.5 mb-1.5 flex shrink-0 flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[11.5px] shadow-[var(--rh-shadow-card)]"
+                className={
+                  isWorkspace
+                    ? 'mx-auto mb-2 flex w-full max-w-[680px] shrink-0 flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)]'
+                    : 'mx-2.5 mb-1.5 flex shrink-0 flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)]'
+                }
               >
                 <div className="flex min-w-0 items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-1.5 font-semibold text-[var(--rh-text-primary)]">
+                  <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
                     <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-agent)]" />
                     <span className="truncate">
-                      {tFallback(
+                      {translateWithFallback(
                         locale,
                         'core.agent.hitl.batchTitle',
                         '本轮待执行清单（{count} 项）',
@@ -2588,7 +2961,7 @@ function AgentDrawerImpl({
                             {(tier === 'L1' || tier === 'L2') && (
                               <Badge
                                 variant={tier === 'L2' ? 'danger' : 'warning'}
-                                className="mono shrink-0 px-1 py-0 text-[9.5px]"
+                                className="mono shrink-0 px-1 py-0 text-[10px]"
                               >
                                 {tier}
                               </Badge>
@@ -2598,11 +2971,11 @@ function AgentDrawerImpl({
                             <div
                               className={
                                 cmdHasCjk
-                                  ? 'mt-0.5 truncate text-[10.5px] text-[var(--rh-text-muted)]'
-                                  : 'mono mt-0.5 truncate text-[10.5px] text-[var(--rh-text-muted)]'
+                                  ? 'mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
+                                  : 'mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
                               }
                             >
-                              {cmdHasCjk ? cmdPreview : stripCjkInMono(cmdPreview)}
+                              {cmdHasCjk ? cmdPreview : toStrictAsciiMono(cmdPreview)}
                             </div>
                           )}
                         </div>
@@ -2622,7 +2995,7 @@ function AgentDrawerImpl({
                   >
                     <XIcon className="h-3 w-3" />
                     <span>
-                      {tFallback(locale, 'core.agent.hitl.rejectAll', '全部拒绝', 'Reject All')}
+                      {translateWithFallback(locale, 'core.agent.hitl.rejectAll', '全部拒绝', 'Reject All')}
                     </span>
                   </Button>
                   {allSelectedAreL1SessionGrantable ? (
@@ -2664,7 +3037,7 @@ function AgentDrawerImpl({
                     >
                       <CheckIcon className="h-3 w-3" />
                       <span>
-                        {tFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
+                        {translateWithFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
                       </span>
                     </Button>
                   )}
@@ -2673,11 +3046,14 @@ function AgentDrawerImpl({
             );
           })()}
 
-          {/* Wave 28: Explicit Truncated Reply Banner with 1-Click Continue */}
           {showTruncatedBanner && truncatedNotice && (
             <div
               data-testid="agent-truncated-banner"
-              className="mx-2.5 mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]"
+              className={
+                isWorkspace
+                  ? 'mx-auto mb-2 flex w-full max-w-[680px] shrink-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]'
+                  : 'mx-2.5 mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]'
+              }
             >
               <div className="flex min-w-0 flex-1 items-center gap-1.5">
                 <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
@@ -2722,6 +3098,7 @@ function AgentDrawerImpl({
           <AgentComposer
             settings={settings}
             locale={locale}
+            mode={mode}
             draftSeed={draftSeed}
             contextRefs={contextRefs}
             activeHost={focusedHostRecord}
@@ -2737,6 +3114,7 @@ function AgentDrawerImpl({
             canDistillSession={canDistillSession}
             queuedPrompts={activeQueuedPrompts}
             queuePaused={isActiveQueuePaused}
+            onDraftChange={handleComposerDraftChange}
             onAddContextRef={handleAddContextRef}
             onRemoveContextRef={handleRemoveContextRef}
             onDismissActiveHost={handleDismissActiveHost}
@@ -2767,7 +3145,6 @@ function AgentDrawerImpl({
       />
     </aside>
 
-    {/* Wave 28: Route A Fork-from-here Confirmation Dialog */}
     <ConfirmDialog
       open={Boolean(forkConfirmTarget)}
       onOpenChange={(nextOpen) => {
@@ -2782,7 +3159,7 @@ function AgentDrawerImpl({
         forkConfirmTarget ? (
           <div
             data-testid="agent-fork-confirm-preview"
-            className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-2.5 text-[11.5px]"
+            className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-2.5 text-[12px]"
           >
             {forkConfirmTarget.preview && (
               <p className="m-0 line-clamp-3 break-words leading-relaxed text-[var(--rh-text-primary)]">
@@ -2827,12 +3204,18 @@ function mergeStreamPart(existing: UIMessagePart[], incoming: UIMessagePart): UI
   }
   if (incoming.type === 'tool-result' && incoming.toolCallId) {
     const resolvedStatus: 'ok' | 'error' = incoming.status === 'error' ? 'error' : 'ok';
-    const next = existing.map((p) =>
-      p.type === 'tool-call' && p.toolCallId === incoming.toolCallId
-        ? { ...p, status: resolvedStatus, durationMs: incoming.durationMs ?? p.durationMs }
-        : p,
-    );
-    return [...next, incoming];
+    let replacedResult = false;
+    const next = existing.map((p) => {
+      if (p.type === 'tool-call' && p.toolCallId === incoming.toolCallId) {
+        return { ...p, status: resolvedStatus, durationMs: incoming.durationMs ?? p.durationMs };
+      }
+      if (p.type === 'tool-result' && p.toolCallId === incoming.toolCallId) {
+        replacedResult = true;
+        return incoming;
+      }
+      return p;
+    });
+    return replacedResult ? next : [...next, incoming];
   }
   if (incoming.type === 'secret-input-request' && incoming.secretPrompt?.requestId) {
     const reqId = incoming.secretPrompt.requestId;

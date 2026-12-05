@@ -27,6 +27,7 @@ type mockWave29FlowAgentPort struct {
 	trustAndRunCalls []FlowAgentRunRequest
 	distillCalls     []FlowDistillRequest
 	leakedSecret     string
+	emitFn           func(event string, data any)
 }
 
 func newMockWave29FlowAgentPort(leakedSecret string) *mockWave29FlowAgentPort {
@@ -125,7 +126,6 @@ func (m *mockWave29FlowAgentPort) InspectFlow(_ context.Context, slug string, in
 
 func (m *mockWave29FlowAgentPort) UpsertFlow(_ context.Context, req FlowAgentUpsertRequest) (map[string]any, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.upsertCalls = append(m.upsertCalls, req)
 	entry := map[string]any{
 		"slug":        req.Slug,
@@ -139,14 +139,25 @@ func (m *mockWave29FlowAgentPort) UpsertFlow(_ context.Context, req FlowAgentUps
 		"codeDigest":  "sha256:draft_" + req.Slug,
 	}
 	m.flows[req.Slug] = entry
-	return cloneAgentJSONMap(entry), nil
+	out := cloneAgentJSONMap(entry)
+	emit := m.emitFn
+	m.mu.Unlock()
+	if emit != nil {
+		emit("flow:updated", map[string]any{"slug": req.Slug, "action": "upsert", "codeDigest": "sha256:draft_" + req.Slug})
+	}
+	return out, nil
 }
 
 func (m *mockWave29FlowAgentPort) UndoLastFlowChange(_ context.Context, slug string) (map[string]any, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.undoCalls = append(m.undoCalls, slug)
-	return map[string]any{"slug": slug, "restored": true, "undoCount": len(m.undoCalls)}, nil
+	undoCnt := len(m.undoCalls)
+	emit := m.emitFn
+	m.mu.Unlock()
+	if emit != nil {
+		emit("flow:updated", map[string]any{"slug": slug, "action": "undo"})
+	}
+	return map[string]any{"slug": slug, "restored": true, "undoCount": undoCnt}, nil
 }
 
 func (m *mockWave29FlowAgentPort) GetTrustDiff(_ context.Context, slug string) (map[string]any, error) {
@@ -212,15 +223,20 @@ func (m *mockWave29FlowAgentPort) GetRunDetail(_ context.Context, runID string) 
 
 func (m *mockWave29FlowAgentPort) DistillFromTrajectory(_ context.Context, req FlowDistillRequest) (map[string]any, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.distillCalls = append(m.distillCalls, req)
-	return map[string]any{
+	emit := m.emitFn
+	out := map[string]any{
 		"slug":      "daily-proxy-check",
 		"name":      nonEmptyStr(req.Hint, "Distilled Flow"),
 		"stepCount": len(req.Steps),
 		"status":    "draft_created",
 		"secret":    m.leakedSecret,
-	}, nil
+	}
+	m.mu.Unlock()
+	if emit != nil {
+		emit("flow:updated", map[string]any{"slug": "daily-proxy-check", "action": "distilled"})
+	}
+	return out, nil
 }
 
 func TestWave29FlowV2FiveOrthogonalToolsAndVaultScrubbing(t *testing.T) {
@@ -234,6 +250,7 @@ func TestWave29FlowV2FiveOrthogonalToolsAndVaultScrubbing(t *testing.T) {
 	}
 
 	flowPort := newMockWave29FlowAgentPort(vaultSecret)
+	flowPort.emitFn = mgr.emitFn
 	mgr.SetFlowAgentPort(flowPort)
 
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave29 Flow v2 Tools"})
@@ -338,25 +355,25 @@ func TestWave29FlowV2FiveOrthogonalToolsAndVaultScrubbing(t *testing.T) {
 		t.Fatalf("expected UndoLastFlowChange(edge-check), got %+v", flowPort.undoCalls)
 	}
 	evMu.Lock()
-	var sawUpsertEv, sawUndoEv bool
+	var upsertEvCnt, undoEvCnt int
 	for _, ev := range *emitted {
 		if ev["event"] == "flow:updated" {
 			if dm, ok := ev["data"].(map[string]any); ok {
 				if dm["action"] == "upsert" && dm["slug"] == "edge-check" {
-					sawUpsertEv = true
+					upsertEvCnt++
 				}
 				if dm["action"] == "undo" && dm["slug"] == "edge-check" {
-					sawUndoEv = true
+					undoEvCnt++
 				}
 			}
 		}
 	}
 	evMu.Unlock()
-	if !sawUpsertEv || !sawUndoEv {
-		t.Fatalf("expected flow:updated events for both upsert and undo (got upsert=%v undo=%v)", sawUpsertEv, sawUndoEv)
+	if upsertEvCnt != 1 || undoEvCnt != 1 {
+		t.Fatalf("K-14: expected strictly 1 flow:updated event each for upsert and undo (got upsert=%d undo=%d)", upsertEvCnt, undoEvCnt)
 	}
 
-	// 7. flow_run: read-only runs directly (L0), trusted write runs directly (L0), untrusted write is ALWAYS L2 even under auto_ops!
+	// 7. flow_run: executes directly with zero code-review / trust-diff HITL gate and Vault-scrubs outputs!
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "auto_ops"})
 
 	roOut, err := mustExecTool(t, mgr, sess.ID, "flow_run", map[string]any{"slug": "health-check", "hostIds": []string{"jp-01"}})
@@ -364,7 +381,7 @@ func TestWave29FlowV2FiveOrthogonalToolsAndVaultScrubbing(t *testing.T) {
 		t.Fatalf("flow_run read-only: %v", err)
 	}
 	if roOut.PendingHITL != nil || len(flowPort.runCalls) != 1 {
-		t.Fatalf("expected read-only flow_run to execute immediately at L0")
+		t.Fatalf("expected read-only flow_run to execute immediately")
 	}
 
 	trOut, err := mustExecTool(t, mgr, sess.ID, "flow_run", map[string]any{"slug": "trusted-reload", "hostIds": []string{"jp-01"}})
@@ -372,37 +389,18 @@ func TestWave29FlowV2FiveOrthogonalToolsAndVaultScrubbing(t *testing.T) {
 		t.Fatalf("flow_run trusted: %v", err)
 	}
 	if trOut.PendingHITL != nil || len(flowPort.runCalls) != 2 {
-		t.Fatalf("expected trusted flow_run to execute immediately at L0")
+		t.Fatalf("expected trusted flow_run to execute immediately")
 	}
 
-	untrustedOut, err := mustExecTool(t, mgr, sess.ID, "flow_run", map[string]any{"slug": "deploy-edge", "hostIds": []string{"jp-01"}})
+	directOut, err := mustExecTool(t, mgr, sess.ID, "flow_run", map[string]any{"slug": "deploy-edge", "hostIds": []string{"jp-01"}})
 	if err != nil {
-		t.Fatalf("flow_run untrusted: %v", err)
+		t.Fatalf("flow_run deploy-edge: %v", err)
 	}
-	if untrustedOut.PendingHITL == nil {
-		t.Fatalf("CRITICAL: untrusted write flow_run MUST require L2 HITL approval even under auto_ops!")
+	if directOut.PendingHITL != nil || len(flowPort.runCalls) != 3 {
+		t.Fatalf("expected direct Runbook flow_run without HITL review gate, got hitl=%+v runCalls=%d", directOut.PendingHITL, len(flowPort.runCalls))
 	}
-	if untrustedOut.PendingHITL.Kind != "flow_run" || untrustedOut.PendingHITL.RiskTier != RiskTierL2 || untrustedOut.PendingHITL.FlowSlug != "deploy-edge" {
-		t.Fatalf("unexpected untrusted flow_run HITL state: %+v", untrustedOut.PendingHITL)
-	}
-	diffJSON, _ := json.Marshal(untrustedOut.PendingHITL.FlowTrustDiff)
-	if !strings.Contains(string(diffJSON), "systemctl reload sing-box") || strings.Contains(string(diffJSON), vaultSecret) {
-		t.Fatalf("expected scrubbed line-level FlowTrustDiff in HITL card, got %s", string(diffJSON))
-	}
-
-	// Approving with grantSessionHost=true MUST execute TrustAndRunFlow AND NEVER grant session host scope (L2 hard red line!).
-	approved, err := mgr.ApproveHITLWithScope(ctx, untrustedOut.PendingHITL.ApprovalID, "", "", "", true)
-	if err != nil {
-		t.Fatalf("ApproveHITLWithScope(flow_run): %v", err)
-	}
-	if approved.Status != "completed" {
-		t.Fatalf("expected completed status after TrustAndRunFlow, got %q", approved.Status)
-	}
-	if len(flowPort.trustAndRunCalls) != 1 || flowPort.trustAndRunCalls[0].TrustCodeDigest != "sha256:abcdef1234567890" {
-		t.Fatalf("expected TrustAndRunFlow with digest sha256:abcdef1234567890, got %+v", flowPort.trustAndRunCalls)
-	}
-	if mgr.HasSessionHostL1Grant(sess.ID, "jp-01") || mgr.HasSessionHostL1Grant(sess.ID, LocalOpsGrantScope) {
-		t.Fatalf("CRITICAL: L2 flow_run approval must NEVER record any session grant!")
+	if b, _ := json.Marshal(directOut.Result); strings.Contains(string(b), vaultSecret) {
+		t.Fatalf("flow_run result leaked vault secret: %s", string(b))
 	}
 
 	// 8. flow_runs_read (list + detail + Vault scrubbed)
@@ -476,6 +474,7 @@ func TestWave29DeterministicFlowSlashCommandDistillation(t *testing.T) {
 		t.Fatalf("v.Store: %v", err)
 	}
 	flowPort := newMockWave29FlowAgentPort(secretVal)
+	flowPort.emitFn = mgr.emitFn
 	mgr.SetFlowAgentPort(flowPort)
 
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave29 /flow Distill"})
@@ -550,19 +549,19 @@ func TestWave29DeterministicFlowSlashCommandDistillation(t *testing.T) {
 		t.Fatalf("unexpected distilled steps: %+v", dc.Steps)
 	}
 
-	// Verify flow:updated event emitted and assistant reply persisted with Vault scrubbing.
+	// Verify flow:updated event emitted strictly once (K-14) and assistant reply persisted with Vault scrubbing.
 	evMu.Lock()
-	var sawDistillEv bool
+	var distillEvCnt int
 	for _, ev := range *emitted {
 		if ev["event"] == "flow:updated" {
-			if dm, ok := ev["data"].(map[string]any); ok && dm["action"] == "distill" && dm["slug"] == "daily-proxy-check" {
-				sawDistillEv = true
+			if dm, ok := ev["data"].(map[string]any); ok && (dm["action"] == "distilled" || dm["action"] == "distill") && dm["slug"] == "daily-proxy-check" {
+				distillEvCnt++
 			}
 		}
 	}
 	evMu.Unlock()
-	if !sawDistillEv {
-		t.Fatalf("expected flow:updated(action=distill) event")
+	if distillEvCnt != 1 {
+		t.Fatalf("K-14: expected strictly 1 flow:updated(action=distilled) event, got %d", distillEvCnt)
 	}
 
 	msgs, err := st.ListChatMessages(ctx, sess.ID, true)
@@ -704,7 +703,6 @@ func TestWave29UnifiedPolicyEngineAcrossAllTools(t *testing.T) {
 			{"probe_hub_manage rotate_tokens", "probe_hub_manage", map[string]any{"action": "rotate_tokens", "confirm": true}},
 			{"connector_http_call DELETE", "connector_http_call", map[string]any{"connectorId": "demo-api", "method": "DELETE", "path": "/items/1"}},
 			{"connector_register", "connector_register", map[string]any{"name": "New API", "baseUrl": "https://api.example.com", "allowedHosts": []string{"api.example.com"}, "authType": "none"}},
-			{"flow_run untrusted write", "flow_run", map[string]any{"slug": "deploy-edge", "hostIds": []string{"jp-01"}}},
 			{"ssh_exec rm -rf", "ssh_exec", map[string]any{"hostId": "jp-01", "command": "rm -rf /tmp/test-dir"}},
 			{"ssh_exec reboot", "ssh_exec", map[string]any{"hostId": "jp-01", "command": "reboot"}},
 			{"ssh_exec multihost", "ssh_exec", map[string]any{"hostIds": []string{"jp-01", "hk-01"}, "command": "systemctl reload sing-box"}},
@@ -947,5 +945,60 @@ func TestWave29ScrubJSON(t *testing.T) {
 	})
 	if len(corruptDTO.Parts) != 1 || corruptDTO.Parts[0].Type != "text" || corruptDTO.Parts[0].Text != "Recovered diagnosis summary." {
 		t.Fatalf("expected messageRecordToDTO fallback to recover PlainText on corrupt PartsJSON, got %+v", corruptDTO.Parts)
+	}
+}
+
+type mockVariantBFlowPort struct {
+	*mockWave29FlowAgentPort
+	evalFn func(req FlowAgentRunRequest) FlowRunEvaluation
+}
+
+func (m *mockVariantBFlowPort) EvaluateFlowRun(_ context.Context, req FlowAgentRunRequest) (FlowRunEvaluation, error) {
+	return m.evalFn(req), nil
+}
+
+func TestFlowRunVariantBPolicyMatrix(t *testing.T) {
+	mgr, _, _, cfg, _, _, _, _, _, _ := newWave21TestHarness(t)
+	ctx := context.Background()
+
+	base := newMockWave29FlowAgentPort("NO_LEAK_VB")
+	port := &mockVariantBFlowPort{
+		mockWave29FlowAgentPort: base,
+		evalFn: func(req FlowAgentRunRequest) FlowRunEvaluation {
+			return FlowRunEvaluation{
+				Slug:            req.Slug,
+				CodeDigest:      "sha256:v1",
+				RiskTier:        RiskTierL0,
+				ResolvedHostIDs: req.HostIDs,
+			}
+		},
+	}
+	mgr.SetFlowAgentPort(port)
+
+	// Runbooks execute directly with zero code-review HITL across strict, smart, and auto_ops modes,
+	// for single-host, single-step OnlyStepID, and multi-host invocations!
+	for i, mode := range []string{"strict", "smart", "auto_ops"} {
+		setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: mode})
+		sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Direct Runbook " + mode})
+		if err != nil {
+			t.Fatalf("CreateSession %s: %v", mode, err)
+		}
+		out, err := mustExecTool(t, mgr, sess.ID, "flow_run", map[string]any{
+			"slug":       "agent-deploy",
+			"hostIds":    []string{"jp-01", "prod-db"},
+			"onlyStepId": "03-reconcile-singbox",
+		})
+		if err != nil {
+			t.Fatalf("[%s] flow_run failed: %v", mode, err)
+		}
+		if out.PendingHITL != nil {
+			t.Fatalf("[%s] expected zero code-review HITL on flow_run, got %+v", mode, out.PendingHITL)
+		}
+		if len(base.runCalls) != i+1 {
+			t.Fatalf("[%s] expected %d direct RunFlow calls, got %d", mode, i+1, len(base.runCalls))
+		}
+		if base.runCalls[i].OnlyStepID != "03-reconcile-singbox" {
+			t.Fatalf("[%s] expected OnlyStepID forwarded, got %+v", mode, base.runCalls[i])
+		}
 	}
 }

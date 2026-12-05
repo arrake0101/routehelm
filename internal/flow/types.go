@@ -21,6 +21,25 @@ const (
 	OriginImported = "imported"
 	OriginAgent    = "agent"
 
+	TrustModeDigest       = "digest"
+	TrustModeAgentManaged = "agent_managed"
+
+	TrustedByUser            = "user"
+	TrustedByUserEdit        = "user_edit"
+	TrustedByBuiltinTemplate = "builtin_template"
+	TrustedByAgentSession    = "agent_session"
+	TrustedByAgentManaged    = "agent_managed"
+	TrustedByAgentAutoOps    = "agent_auto_ops"
+
+	AppActorUser     = "user"
+	AppActorAgent    = "agent"
+	AppActorTemplate = "template"
+	AppActorImported = "imported"
+
+	FlowRiskL0 = "L0"
+	FlowRiskL1 = "L1"
+	FlowRiskL2 = "L2"
+
 	OnErrorStop        = "stop"
 	OnErrorContinue    = "continue"
 	OnErrorRetry       = "retry"
@@ -35,6 +54,7 @@ const (
 	AgentDecisionPauseForHuman = "pause_for_human"
 
 	AppSpeedtestAndRegister = "app.speedtest_and_register"
+	AppSingBoxReconcile     = "app.singbox_reconcile"
 	AppSubPublish           = "app.sub_publish"
 	AppAPICall              = "app.api_call"
 
@@ -47,6 +67,7 @@ const (
 
 	RunStatusRunning       = "running"
 	RunStatusWaitingCanary = "waiting_canary"
+	RunStatusWaitingChoice = "waiting_choice"
 	RunStatusSucceeded     = "succeeded"
 	RunStatusPassed        = "succeeded" // alias matching SQLite flow_runs/flow_run_steps canonical status
 	RunStatusFailed        = "failed"
@@ -56,9 +77,10 @@ const (
 	RunStatusCanceled      = "canceled"
 	RunStatusAborted       = "canceled"
 
-	StepStatusPending     = "pending"
-	StepStatusRunning     = "running"
-	StepStatusSucceeded   = "succeeded"
+	StepStatusPending       = "pending"
+	StepStatusRunning       = "running"
+	StepStatusWaitingChoice = "waiting_choice"
+	StepStatusSucceeded     = "succeeded"
 	StepStatusPassed      = "succeeded" // matches store.GetLatestSucceededFlowStepsForHost status='succeeded'
 	StepStatusDegraded    = "degraded"
 	StepStatusSkipped     = "skipped"
@@ -240,6 +262,18 @@ type FlowStepPatch struct {
 	ReplaceParams bool           `json:"replaceParams,omitempty"`
 }
 
+// CapabilityProfile captures security-relevant capabilities of a flow snapshot
+// so capability escalations (local_script, kind:app, mutating effects, vault/secrets)
+// can be deterministically detected across edits.
+type CapabilityProfile struct {
+	HasLocalScript   bool     `json:"hasLocalScript,omitempty"`
+	AppUses          []string `json:"appUses,omitempty"`
+	DeclaredEffects  []string `json:"declaredEffects,omitempty"`
+	SecretParamNames []string `json:"secretParamNames,omitempty"`
+	UsesSecretsFile  bool     `json:"usesSecretsFile,omitempty"`
+	MutatingSteps    []string `json:"mutatingSteps,omitempty"`
+}
+
 // TrustSnapshot stores the canonical file contents at the time a flow was trusted,
 // enabling accurate line-level diffs when codeDigest drifts.
 type TrustSnapshot struct {
@@ -248,6 +282,7 @@ type TrustSnapshot struct {
 	Files           map[string]string `json:"files"` // sorted rel path -> UTF-8 text (or "<binary sha256:...>")
 	DeclaredEffects []string          `json:"declaredEffects"`
 	ReadOnly        bool              `json:"readOnly"`
+	Capabilities    CapabilityProfile `json:"capabilities,omitempty"`
 }
 
 // DiffLine represents a single line in a unified diff hunk.
@@ -265,17 +300,25 @@ type FileDiff struct {
 	Lines  []DiffLine `json:"lines"`
 }
 
-// TrustDiffReport summarizes code changes and declared effects for trust approval UI.
+// TrustDiffReport summarizes code changes, risk tier, and declared effects for trust approval UI.
 type TrustDiffReport struct {
-	Slug            string     `json:"slug"`
-	FirstTrust      bool       `json:"firstTrust"`
-	Trusted         bool       `json:"trusted"`
-	ReadOnly        bool       `json:"readOnly"`
-	OldDigest       string     `json:"oldDigest,omitempty"`
-	NewDigest       string     `json:"newDigest"`
-	DeclaredEffects []string   `json:"declaredEffects"`
-	ChangedFiles    []FileDiff `json:"changedFiles"`
-	Summary         string     `json:"summary"`
+	Slug              string     `json:"slug"`
+	FirstTrust        bool       `json:"firstTrust"`
+	Trusted           bool       `json:"trusted"`
+	ReadOnly          bool       `json:"readOnly"`
+	OldDigest         string     `json:"oldDigest,omitempty"`
+	NewDigest         string     `json:"newDigest"`
+	DeclaredEffects   []string   `json:"declaredEffects"`
+	ChangedFiles      []FileDiff `json:"changedFiles"`
+	Summary           string     `json:"summary"`
+	RiskTier          string     `json:"riskTier,omitempty"`          // "L0" | "L1" | "L2"
+	EscalationReasons []string   `json:"escalationReasons,omitempty"` // machine-readable L2 red-line codes
+	TrustMode         string     `json:"trustMode,omitempty"`         // "digest" | "agent_managed"
+	TrustedBy         string     `json:"trustedBy,omitempty"`         // provenance of stored trust
+	LastAppActor      string     `json:"lastAppActor,omitempty"`      // latest app-mediated writer
+	ExternalDrift     bool       `json:"externalDrift,omitempty"`     // out-of-band disk change
+	ImportUnreviewed  bool       `json:"importUnreviewed,omitempty"`  // sticky unreviewed .rhflow.zip import
+	DowngradeOnly     bool       `json:"downgradeOnly,omitempty"`     // non-executable / privilege-downgrade-only diff
 }
 
 // ImportPreview summarizes an inspected .rhflow.zip archive before/after import.
@@ -351,6 +394,11 @@ type FlowTrust struct {
 	CodeDigest          string `json:"codeDigest"`
 	TrustedAt           string `json:"trustedAt"`
 	TrustedSnapshotJSON string `json:"trustedSnapshotJson"`
+	TrustMode           string `json:"trustMode"`      // "digest" | "agent_managed"
+	TrustedBy           string `json:"trustedBy"`      // "user" | "user_edit" | "builtin_template" | "agent_session" | "agent_managed" | "agent_auto_ops"
+	LastAppDigest       string `json:"lastAppDigest"`  // latest app-mediated codeDigest
+	LastAppActor        string `json:"lastAppActor"`   // "user" | "agent" | "template" | "imported"
+	ImportReviewed      bool   `json:"importReviewed"` // false on unreviewed .rhflow.zip import; sticky until explicit human TrustFlow
 }
 
 type FlowRunRecord struct {
@@ -390,28 +438,34 @@ type FlowRunStepRecord struct {
 // --- Execution Engine Options & Results ---
 
 type RunOptions struct {
-	RunID                string                    `json:"runId,omitempty"`
-	Slug                 string                    `json:"slug"`
-	TriggerSource        string                    `json:"triggerSource,omitempty"`
-	HostIDs              []string                  `json:"hostIds,omitempty"`
-	Params               map[string]any            `json:"params,omitempty"`
-	CanaryFirst          bool                      `json:"canaryFirst,omitempty"`
-	TrustApproved        bool                      `json:"trustApproved,omitempty"`
-	OnlyStepID           string                    `json:"onlyStepId,omitempty"`
-	StartFromStepID      string                    `json:"startFromStepId,omitempty"`
-	StartFromIndex       int                       `json:"startFromIndex,omitempty"`
-	RetryRunID           string                    `json:"retryRunId,omitempty"`
-	MaxConcurrency       int                       `json:"maxConcurrency,omitempty"`
-	OverridePriorOutputs map[string]map[string]any `json:"overridePriorOutputs,omitempty"` // stepId -> data map
+	RunID                     string                    `json:"runId,omitempty"`
+	Slug                      string                    `json:"slug"`
+	TriggerSource             string                    `json:"triggerSource,omitempty"`
+	HostIDs                   []string                  `json:"hostIds,omitempty"`
+	Params                    map[string]any            `json:"params,omitempty"`
+	CanaryFirst               bool                      `json:"canaryFirst,omitempty"`
+	TrustApproved             bool                      `json:"trustApproved,omitempty"`
+	ExpectedDigest            string                    `json:"expectedDigest,omitempty"`            // TOCTOU guard: verify live disk digest matches before executing
+	AutoTrustBy               string                    `json:"autoTrustBy,omitempty"`               // provenance tag when TrustApproved=true ("user"|"agent_session"|"agent_managed"|"agent_auto_ops")
+	AllowBuiltinTemplateTrust bool                      `json:"allowBuiltinTemplateTrust,omitempty"` // true for human UI/Cron runs; false for Agent mutating dispatch
+	OnlyStepID                string                    `json:"onlyStepId,omitempty"`
+	StartFromStepID           string                    `json:"startFromStepId,omitempty"`
+	StartFromIndex            int                       `json:"startFromIndex,omitempty"`
+	RetryRunID                string                    `json:"retryRunId,omitempty"`
+	MaxConcurrency            int                       `json:"maxConcurrency,omitempty"`
+	OverridePriorOutputs      map[string]map[string]any `json:"overridePriorOutputs,omitempty"` // stepId -> data map
 }
 
 type HostRunResult struct {
-	HostID     string              `json:"hostId"`
-	HostName   string              `json:"hostName,omitempty"`
-	Status     string              `json:"status"`
-	Error      string              `json:"error,omitempty"`
-	FailedStep string              `json:"failedStep,omitempty"`
-	Steps      []FlowRunStepRecord `json:"steps"`
+	HostID      string              `json:"hostId"`
+	HostName    string              `json:"hostName,omitempty"`
+	Status      string              `json:"status"`
+	Error       string              `json:"error,omitempty"`
+	FailedStep  string              `json:"failedStep,omitempty"`
+	HostFacts   map[string]any      `json:"hostFacts,omitempty"`
+	Diagnostics map[string]any      `json:"diagnostics,omitempty"`
+	PriorSteps  []FlowRunStepRecord `json:"priorSteps,omitempty"`
+	Steps       []FlowRunStepRecord `json:"steps"`
 }
 
 type RunResult struct {
@@ -481,28 +535,49 @@ type HostPort interface {
 	UpsertHostAutoTags(ctx context.Context, hostID string, dimTags map[string]string) error
 }
 
+// HostProbeCancelPort is an optional extension of HostPort allowing Runner to cancel
+// any in-flight background host probe before starting flow steps on that host.
+type HostProbeCancelPort interface {
+	CancelHostProbe(hostID string)
+}
+
 // SubscriptionPort registers self-hosted nodes and runs subscription sync & publish.
 type SubscriptionPort interface {
 	UpsertFlowNode(ctx context.Context, hostID string, nodePayload map[string]any) (map[string]any, error)
 	SyncAndPublish(ctx context.Context, profileID string, syncExternal bool) (map[string]any, error)
 }
 
+// HostPublicPortsLookupPort is an optional extension on SubscriptionPort that
+// returns previously registered external NAT ports keyed by protocol ("vless", "anytls").
+type HostPublicPortsLookupPort interface {
+	LookupHostPublicPorts(ctx context.Context, hostID string) map[string]int
+}
+
 // ManagedSpeedtestRequest mirrors Track A1's RunManagedSingBoxSpeedtest input cleanly.
 type ManagedSpeedtestRequest struct {
-	DataDir          string `json:"dataDir"`
-	HostID           string `json:"hostId"`
-	HostName         string `json:"hostName"`
-	PublicHost       string `json:"publicHost"`
-	PortRange        string `json:"portRange,omitempty"`
-	PreferredNIC     string `json:"preferredNic,omitempty"`
-	VLESSPort        int    `json:"vlessPort,omitempty"`
-	AnyTLSPort       int    `json:"anytlsPort,omitempty"`
-	VLESSUUIDRef     string `json:"vlessUuidRef,omitempty"`
-	AnyTLSPassRef    string `json:"anytlsPassRef,omitempty"`
-	RealityServer    string `json:"realityServer,omitempty"`
-	RealityPublicKey string `json:"realityPublicKey,omitempty"`
-	RealityShortID   string `json:"realityShortId,omitempty"`
-	TimeoutSec       int    `json:"timeoutSec,omitempty"`
+	DataDir                string `json:"dataDir"`
+	HostID                 string `json:"hostId"`
+	HostName               string `json:"hostName"`
+	PublicHost             string `json:"publicHost"`
+	PortRange              string `json:"portRange,omitempty"`
+	PreferredNIC           string `json:"preferredNic,omitempty"`
+	VLESSPort              int    `json:"vlessPort,omitempty"`
+	VLESSFlow              string `json:"vlessFlow,omitempty"`
+	VLESSFlowExplicit      bool   `json:"vlessFlowExplicit,omitempty"`
+	VLESSSNI               string `json:"vlessSni,omitempty"`
+	VLESSRealityPublicKey  string `json:"vlessRealityPublicKey,omitempty"`
+	VLESSRealityShortID    string `json:"vlessRealityShortId,omitempty"`
+	AnyTLSPort             int    `json:"anytlsPort,omitempty"`
+	AnyTLSSNI              string `json:"anytlsSni,omitempty"`
+	AnyTLSReality          *bool  `json:"anytlsReality,omitempty"`
+	AnyTLSRealityPublicKey string `json:"anytlsRealityPublicKey,omitempty"`
+	AnyTLSRealityShortID   string `json:"anytlsRealityShortId,omitempty"`
+	VLESSUUIDRef           string `json:"vlessUuidRef,omitempty"`
+	AnyTLSPassRef          string `json:"anytlsPassRef,omitempty"`
+	RealityServer          string `json:"realityServer,omitempty"`
+	RealityPublicKey       string `json:"realityPublicKey,omitempty"`
+	RealityShortID         string `json:"realityShortId,omitempty"`
+	TimeoutSec             int    `json:"timeoutSec,omitempty"`
 }
 
 // ManagedSpeedtestResult mirrors Track A1's real throughput speedtest + offline URI/QR payload.
@@ -585,11 +660,13 @@ type ConnectorPort interface {
 	CallAPI(ctx context.Context, connectorID, endpointID string, params map[string]any) (map[string]any, error)
 }
 
-// FlowStorePort abstracts SQLite v15 local flow state persistence.
+// FlowStorePort abstracts SQLite v15/v16 local flow state persistence.
 type FlowStorePort interface {
 	GetTrust(ctx context.Context, slug string) (FlowTrust, bool, error)
 	SaveTrust(ctx context.Context, trust FlowTrust) error
 	DeleteTrust(ctx context.Context, slug string) error
+	RecordAppWrite(ctx context.Context, slug, digest, actor string, importReviewed *bool) error
+	SetTrustMode(ctx context.Context, slug, mode string) (FlowTrust, error)
 
 	GetBinding(ctx context.Context, slug string) (FlowBinding, bool, error)
 	SaveBinding(ctx context.Context, binding FlowBinding) error

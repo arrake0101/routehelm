@@ -136,3 +136,8 @@ func (s *SubscriptionService) SimulateRoute(in subscription.SimulateRouteInput) 
 	res, err := s.deps.Subscription.SimulateRoute(context.Background(), in)
 	return res, s.deps.scrubErr(err)
 }
+
+func (s *SubscriptionService) TestProfileConnectivity(profileID string) (subscription.ProfileConnectivityResult, error) {
+	res, err := s.deps.Subscription.TestProfileConnectivity(context.Background(), strings.TrimSpace(profileID))
+	return res, s.deps.scrubErr(err)
+}

@@ -5,12 +5,21 @@ import { App } from '@/App';
 import { FlowApi, UpdaterApi, type LogEntry } from '@/lib/bridge';
 import type { HostTelemetryFrame, ProbeHubStatus, ProbeTelemetryEvent } from '@/lib/probe-types';
 import {
+  applyMonitorSnapshot,
   applyTelemetryEvent,
   applyTelemetryEventsBatch,
+  clearHostProbeStage,
+  getHostProbeStage,
+  getHostsSnapshot,
   getHostTelemetrySnapshot,
+  getMonitorMetaSnapshot,
+  getPanelServersSnapshot,
   pushLogEntries,
   resetRuntimeStores,
+  setHostProbeStage,
+  setHostsSnapshot,
   setProbeHubStatus,
+  useHostProbeStage,
   useHostTelemetry,
   useLiveLogs,
   useProbeHubStatus,
@@ -289,7 +298,7 @@ describe('Wave 27 Track 5 — External Runtime Stores, Tray-Idle Suspension, Laz
     resetHostTerminal(hostId);
   });
 
-  it('does not invalidate codeDigest or trigger trust review on cosmetic flow title edits or host binding changes', async () => {
+  it('does not invalidate codeDigest or trigger trust review on host selection or reconcile policy binding changes', async () => {
     const trustDiffSpy = vi.spyOn(FlowApi, 'getTrustDiff');
     const trustSpy = vi.spyOn(FlowApi, 'trustFlow');
     const updateBindingSpy = vi.spyOn(FlowApi, 'updateBinding');
@@ -303,24 +312,31 @@ describe('Wave 27 Track 5 — External Runtime Stores, Tray-Idle Suspension, Laz
       />,
     );
 
-    const titleInput = (await screen.findByTestId('flow-title-input')) as HTMLInputElement;
-    const trustPillBefore = screen.getByTestId('flow-trust-pill').textContent ?? '';
+    const hostSelect = (await screen.findByTestId('flow-host-select')) as HTMLSelectElement;
+    const policySelect = (await screen.findByTestId('flow-policy-select')) as HTMLSelectElement;
     const trustDiffCountBefore = trustDiffSpy.mock.calls.length;
 
-    // Cosmetic title edit MUST NOT trigger trust diff or approval re-prompts
-    fireEvent.change(titleInput, { target: { value: 'Renamed Flow A' } });
-    fireEvent.blur(titleInput);
-
-    // Switching bound target hosts calls updateBinding ONLY and never invalidates trust
-    fireEvent.click(screen.getByTestId('flow-hosts-picker-btn'));
-    await screen.findByTestId('flow-host-popover');
-    fireEvent.click(screen.getByTestId('flow-hp-host-sg-bgp-02'));
+    // Switching target host or reconcile policy calls updateBinding ONLY and never invalidates trust
+    fireEvent.change(hostSelect, { target: { value: 'sg-bgp-02' } });
     await waitFor(() => {
-      expect(updateBindingSpy).toHaveBeenCalled();
+      expect(updateBindingSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          hostIds: ['sg-bgp-02'],
+        }),
+      );
     });
+
+    fireEvent.change(policySelect, { target: { value: 'unattended' } });
+    await waitFor(() => {
+      expect(updateBindingSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ reconcile_action: 'unattended' }),
+        }),
+      );
+    });
+
     expect(trustDiffSpy.mock.calls.length).toBe(trustDiffCountBefore);
     expect(trustSpy).not.toHaveBeenCalled();
-    expect(screen.getByTestId('flow-trust-pill').textContent).toBe(trustPillBefore);
   });
 
   it('merges out-of-order and duplicate non-tail sparkline points in chronological order', () => {
@@ -370,5 +386,151 @@ describe('Wave 27 Track 5 — External Runtime Stores, Tray-Idle Suspension, Laz
     expect(Object.keys(pack).length).toBeGreaterThan(1000);
     expect(i18nMod.translate('en-US', 'core.shell.nav.hosts')).toBe('Hosts');
     expect(i18nMod.hasCjk(i18nMod.translate('en-US', 'core.shell.nav.hosts'))).toBe(false);
+  });
+
+  it('guards telemetry scalars with monotonic seq + history_backfill, atomically prunes migrated keys, and enforces monotonic probeStageByHost', () => {
+    // 1. Monotonic seq & history_backfill guard
+    act(() => {
+      applyTelemetryEvent({
+        eventType: 'telemetry_delta',
+        seq: 20,
+        status: makeStatus(),
+        frames: [
+          makeFrame('h-seq', {
+            cpuPct: 64,
+            reportedAt: '2026-12-04T02:00:10Z',
+            sparkline: [{ ts: '2026-12-04T02:00:10Z', CT: 28, CU: 31, CM: 35, cpuPct: 64 }],
+          }),
+        ],
+      });
+      // Stale lower-seq event must NOT regress live cpuPct (64), while still merging older sparkline
+      applyTelemetryEvent({
+        eventType: 'snapshot_init',
+        seq: 15,
+        status: makeStatus(),
+        frames: [
+          makeFrame('h-seq', {
+            cpuPct: 11,
+            reportedAt: '2026-12-04T02:00:02Z',
+            sparkline: [{ ts: '2026-12-04T02:00:02Z', CT: 30, CU: 34, CM: 38, cpuPct: 11 }],
+          }),
+        ],
+      });
+      // history_backfill with higher seq must ONLY merge sparklines chronologically and preserve live cpuPct (64)
+      applyTelemetryEvent({
+        eventType: 'history_backfill',
+        seq: 25,
+        status: makeStatus(),
+        frames: [
+          makeFrame('h-seq', {
+            cpuPct: 5,
+            reportedAt: '2026-12-04T01:55:00Z',
+            sparkline: [{ ts: '2026-12-04T01:55:00Z', CT: 40, CU: 42, CM: 45, cpuPct: 5 }],
+          }),
+        ],
+      });
+    });
+    const seqFrame = getHostTelemetrySnapshot('h-seq');
+    expect(seqFrame?.cpuPct).toBe(64);
+    expect(seqFrame?.sparkline.map((p) => p.ts)).toEqual([
+      '2026-12-04T01:55:00Z',
+      '2026-12-04T02:00:02Z',
+      '2026-12-04T02:00:10Z',
+    ]);
+
+    // 2. Atomic prunedHostIds + panelServers update in a single event (AdoptPanelServer zero-ghost swap)
+    act(() => {
+      applyTelemetryEvent({
+        eventType: 'snapshot_init',
+        seq: 30,
+        status: makeStatus(),
+        frames: [makeFrame('srv-unbound-1', { cpuPct: 33 })],
+      });
+      applyTelemetryEvent({
+        eventType: 'snapshot_init',
+        seq: 31,
+        status: makeStatus(),
+        prunedHostIds: ['srv-unbound-1'],
+        frames: [makeFrame('host-adopted-1', { cpuPct: 33 })],
+        panelServers: [
+          {
+            serverId: 'srv-unbound-1',
+            name: 'SG-Node',
+            ip: '198.51.100.5',
+            online: true,
+            cpuPct: 33,
+            memUsedMb: 128,
+            memTotalMb: 512,
+            memPct: 25,
+            diskUsedPct: 20,
+            netInSpeed: 1000,
+            netOutSpeed: 2000,
+            lastUpdated: '2026-12-04T02:00:15Z',
+            boundHostId: 'host-adopted-1',
+            boundHostName: 'SG-Node',
+          },
+        ],
+        panelServersUpdatedAt: '2026-12-04T02:00:15Z',
+      });
+    });
+    expect(getHostTelemetrySnapshot('srv-unbound-1')).toBeNull();
+    expect(getHostTelemetrySnapshot('host-adopted-1')?.cpuPct).toBe(33);
+    expect(getPanelServersSnapshot()).toHaveLength(1);
+    expect(getMonitorMetaSnapshot().panelServersStale).toBe(false);
+
+    // 3. applyMonitorSnapshot + hostsSnapshot
+    setHostsSnapshot([]);
+    expect(getHostsSnapshot()).toEqual([]);
+    act(() => {
+      applyMonitorSnapshot({
+        status: makeStatus({ connectionState: 'connecting' }),
+        frames: [makeFrame('host-adopted-1', { cpuPct: 12 })], // older seq=10 must not regress seq=31!
+        panelServers: getPanelServersSnapshot(),
+        panelServersUpdatedAt: '2026-12-04T02:00:15Z',
+        panelServersStale: true,
+        syncing: true,
+        activeThemeName: 'Lumina',
+        seq: 10,
+      });
+    });
+    expect(getHostTelemetrySnapshot('host-adopted-1')?.cpuPct).toBe(33);
+    expect(getMonitorMetaSnapshot().activeThemeName).toBe('Lumina');
+    expect(getMonitorMetaSnapshot().panelServersStale).toBe(true);
+
+    // 4. probeStageByHost contract (Wave 1 shared slice for @host-ux)
+    function StageProbe({ hostId }: { hostId: string }): React.ReactElement {
+      const stage = useHostProbeStage(hostId);
+      return (
+        <div data-testid="stage-probe">
+          {stage ? `${stage.stage}:${stage.probing}:${stage.probeSeq}` : 'idle'}
+        </div>
+      );
+    }
+    render(<StageProbe hostId="h-stage" />);
+    expect(screen.getByTestId('stage-probe').textContent).toBe('idle');
+
+    act(() => {
+      setHostProbeStage('h-stage', {
+        stage: 'direct_and_facts',
+        probing: true,
+        probeSeq: 5,
+        updatedAt: 1000,
+      });
+      // Stale probeSeq=3 must be ignored
+      setHostProbeStage('h-stage', {
+        stage: 'started',
+        probing: true,
+        probeSeq: 3,
+        updatedAt: 900,
+      });
+    });
+    expect(screen.getByTestId('stage-probe').textContent).toBe('direct_and_facts:true:5');
+    expect(getHostProbeStage('h-stage')?.probeSeq).toBe(5);
+
+    act(() => {
+      clearHostProbeStage('h-stage');
+    });
+    expect(getHostProbeStage('h-stage')).toBeNull();
+    expect(screen.getByTestId('stage-probe').textContent).toBe('idle');
   });
 });

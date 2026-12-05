@@ -129,9 +129,29 @@ func looksLikeClashYAML(s string) bool {
 
 func containsAnyProxyScheme(s string) bool {
 	low := strings.ToLower(s)
-	for _, sc := range []string{"vless://", "anytls://", "hysteria2://", "hy2://", "trojan://", "ss://", "vmess://", "tuic://"} {
+	for _, sc := range []string{
+		"vless://", "anytls://", "hysteria2://", "hy2://",
+		"trojan://", "ss://", "vmess://", "tuic://",
+		"socks5://", "socks://", "socks5h://",
+	} {
 		if strings.Contains(low, sc) {
 			return true
+		}
+	}
+	return hasHTTPProxyURILine(s)
+}
+
+func hasHTTPProxyURILine(s string) bool {
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			if _, err := parseHTTPProxyURI(line); err == nil {
+				return true
+			}
 		}
 	}
 	return false
@@ -171,16 +191,25 @@ func tryDecodeBase64Text(s string) (string, bool) {
 }
 
 func computeStableFingerprint(proto, server string, port int, pub map[string]any) string {
+	return computeStableFingerprintWithUser(proto, server, port, pub, "")
+}
+
+func computeStableFingerprintWithUser(proto, server string, port int, pub map[string]any, username string) string {
 	sni := strings.ToLower(strings.TrimSpace(strFromAny(pub["sni"])))
 	path := strings.TrimSpace(strFromAny(pub["path"]))
 	shortID := strings.ToLower(strings.TrimSpace(strFromAny(pub["shortId"])))
 	svc := strings.TrimSpace(strFromAny(pub["serviceName"]))
 	method := strings.ToLower(strings.TrimSpace(strFromAny(pub["method"])))
+	cleanProto := strings.ToLower(strings.TrimSpace(proto))
 	raw := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s|%s",
-		strings.ToLower(strings.TrimSpace(proto)),
+		cleanProto,
 		strings.ToLower(strings.TrimSpace(server)),
 		port, sni, path, shortID, svc, method,
 	)
+	if IsPlaintextResidentialProtocol(cleanProto) && strings.TrimSpace(username) != "" {
+		uSum := sha256.Sum256([]byte(strings.TrimSpace(username)))
+		raw += "|" + hex.EncodeToString(uSum[:8])
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:12])
 }
@@ -272,6 +301,10 @@ func parseSingleURI(raw string) (ParsedNode, error) {
 		return parseVMessURI(raw)
 	case "tuic":
 		return parseTUICURI(raw)
+	case "http", "https":
+		return parseHTTPProxyURI(raw)
+	case "socks", "socks5", "socks5h":
+		return parseSOCKSProxyURI(raw)
 	default:
 		return ParsedNode{}, fmt.Errorf("unsupported URI scheme %q", scheme)
 	}
@@ -567,6 +600,88 @@ func parseTUICURI(raw string) (ParsedNode, error) {
 	}, nil
 }
 
+func extractUserPassFromURL(u *url.URL) (string, string) {
+	if u == nil || u.User == nil {
+		return "", ""
+	}
+	username := strings.TrimSpace(u.User.Username())
+	password, hasPw := u.User.Password()
+	if !hasPw && username != "" && !strings.Contains(username, ":") {
+		if dec, ok := tryDecodeBase64Text(username); ok && strings.Contains(dec, ":") {
+			kv := strings.SplitN(dec, ":", 2)
+			if len(kv) == 2 {
+				return strings.TrimSpace(kv[0]), kv[1]
+			}
+		}
+	}
+	return username, password
+}
+
+func parseHTTPProxyURI(raw string) (ParsedNode, error) {
+	u, host, port, name, err := parseCommonURL(raw)
+	if err != nil {
+		return ParsedNode{}, err
+	}
+	username, password := extractUserPassFromURL(u)
+	q := u.Query()
+	pub := map[string]any{}
+	if strings.EqualFold(u.Scheme, "https") || q.Get("tls") == "1" || strings.EqualFold(q.Get("tls"), "true") {
+		pub["tls"] = true
+	}
+	if sni := strings.TrimSpace(q.Get("sni")); sni != "" {
+		pub["sni"] = sni
+	}
+	if q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") {
+		pub["insecure"] = true
+	}
+	if p := strings.TrimSpace(u.Path); p != "" && p != "/" {
+		pub["path"] = p
+	}
+	pruneEmptyStrings(pub)
+	return ParsedNode{
+		Name:              name,
+		Protocol:          "http",
+		Server:            host,
+		Port:              port,
+		Region:            inferRegion(name),
+		StableFingerprint: computeStableFingerprintWithUser("http", host, port, pub, username),
+		PublicConfig:      pub,
+		SecretPayload:     buildSecretJSON(map[string]string{"username": username, "password": password}),
+	}, nil
+}
+
+func parseSOCKSProxyURI(raw string) (ParsedNode, error) {
+	u, host, port, name, err := parseCommonURL(raw)
+	if err != nil {
+		return ParsedNode{}, err
+	}
+	if strings.HasPrefix(name, "SOCKS5-") || strings.HasPrefix(name, "SOCKS5H-") {
+		name = fmt.Sprintf("SOCKS5-%s:%d", host, port)
+	}
+	username, password := extractUserPassFromURL(u)
+	q := u.Query()
+	pub := map[string]any{
+		"version": "5",
+	}
+	if q.Get("tls") == "1" || strings.EqualFold(q.Get("tls"), "true") {
+		pub["tls"] = true
+	}
+	if q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") {
+		pub["insecure"] = true
+	}
+	pruneEmptyStrings(pub)
+	return ParsedNode{
+		Name:              name,
+		Protocol:          "socks",
+		Server:            host,
+		Port:              port,
+		Region:            inferRegion(name),
+		StableFingerprint: computeStableFingerprintWithUser("socks", host, port, pub, username),
+		PublicConfig:      pub,
+		SecretPayload:     buildSecretJSON(map[string]string{"username": username, "password": password}),
+	}, nil
+}
+
 // --- 2. Clash / Mihomo YAML Parser ---
 
 func parseClashProxies(proxies []map[string]any) ([]ParsedNode, []string) {
@@ -666,6 +781,13 @@ func parseClashProxies(proxies []map[string]any) ([]ParsedNode, []string) {
 			if cc := strFromAny(p["congestion-controller"]); cc != "" {
 				pub["congestionControl"] = cc
 			}
+		case "http":
+			secrets["username"] = strFromAny(p["username"])
+			secrets["password"] = strFromAny(p["password"])
+		case "socks":
+			pub["version"] = "5"
+			secrets["username"] = strFromAny(p["username"])
+			secrets["password"] = strFromAny(p["password"])
 		}
 		pruneEmptyStrings(pub)
 		nodes = append(nodes, ParsedNode{
@@ -674,7 +796,7 @@ func parseClashProxies(proxies []map[string]any) ([]ParsedNode, []string) {
 			Server:            server,
 			Port:              port,
 			Region:            inferRegion(name),
-			StableFingerprint: computeStableFingerprint(proto, server, port, pub),
+			StableFingerprint: computeStableFingerprintWithUser(proto, server, port, pub, secrets["username"]),
 			PublicConfig:      pub,
 			SecretPayload:     buildSecretJSON(secrets),
 		})
@@ -766,6 +888,15 @@ func parseSingBoxOutbounds(outbounds []map[string]any) ([]ParsedNode, []string) 
 			}
 			secrets["obfs_password"] = strFromAny(obfs["password"])
 		}
+		if ver := strFromAny(ob["version"]); ver != "" && proto == "socks" {
+			pub["version"] = ver
+		} else if proto == "socks" {
+			pub["version"] = "5"
+		}
+		if pathVal := strFromAny(ob["path"]); pathVal != "" && proto == "http" {
+			pub["path"] = pathVal
+		}
+		secrets["username"] = strFromAny(ob["username"])
 		secrets["uuid"] = strFromAny(ob["uuid"])
 		secrets["password"] = strFromAny(ob["password"])
 		pruneEmptyStrings(pub)
@@ -776,7 +907,7 @@ func parseSingBoxOutbounds(outbounds []map[string]any) ([]ParsedNode, []string) 
 			Server:            server,
 			Port:              port,
 			Region:            inferRegion(name),
-			StableFingerprint: computeStableFingerprint(proto, server, port, pub),
+			StableFingerprint: computeStableFingerprintWithUser(proto, server, port, pub, secrets["username"]),
 			PublicConfig:      pub,
 			SecretPayload:     buildSecretJSON(secrets),
 		})

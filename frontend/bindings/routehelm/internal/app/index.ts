@@ -55,6 +55,7 @@ export type {
     ProxyRuntimeStatusDTO,
     ProxyStartRequest,
     QuitGuardStatus,
+    ResolveFlowChoiceRequest,
     RunFlowRequest,
     RunFlowResponse,
     StoreCredentialInput,

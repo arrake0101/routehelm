@@ -750,19 +750,28 @@ func DeployCFServerMonitor(
 // ConnectCFServerMonitor verifies connectivity to an existing upstream CF-Server-Monitor panel,
 // seals API_SECRET (and optional App Password) into Vault, and persists settings.ProbeHub.
 func ConnectCFServerMonitor(ctx context.Context, deps *HubDeployDeps, req ConnectCFServerMonitorRequest) (ConnectCFServerMonitorResult, error) {
+	res, _, _, _, err := connectCFServerMonitorWithServers(ctx, deps, req)
+	return res, err
+}
+
+func connectCFServerMonitorWithServers(
+	ctx context.Context,
+	deps *HubDeployDeps,
+	req ConnectCFServerMonitorRequest,
+) (ConnectCFServerMonitorResult, []CFPanelServerDTO, string, string, error) {
 	if deps == nil || deps.Config == nil || deps.Vault == nil {
-		return ConnectCFServerMonitorResult{}, errors.New("probe hub dependencies unavailable")
+		return ConnectCFServerMonitorResult{}, nil, "", "", errors.New("probe hub dependencies unavailable")
 	}
 	rawURL := strings.TrimSpace(req.PanelURL)
 	if rawURL == "" {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("%w: panelUrl is required", ErrInvalidProbeInput)
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("%w: panelUrl is required", ErrInvalidProbeInput)
 	}
 	cleanURL := normalizeCFSMPanelBaseURL(normalizeEndpointBase(rawURL))
 	if cleanURL == "" {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("%w: invalid panelUrl %q", ErrInvalidProbeInput, rawURL)
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("%w: invalid panelUrl %q", ErrInvalidProbeInput, rawURL)
 	}
 	if _, err := netsec.ValidatePublicURL(cleanURL+"/api/servers", allowLoopbackProbeHub()); err != nil {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("panelUrl blocked by SSRF policy: %w", err)
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("panelUrl blocked by SSRF policy: %w", err)
 	}
 
 	rawAPISecret := strings.TrimSpace(req.APISecret)
@@ -771,7 +780,7 @@ func ConnectCFServerMonitor(ctx context.Context, deps *HubDeployDeps, req Connec
 	}
 	apiSecret, err := resolveTokenOrRef(ctx, deps.Vault, rawAPISecret)
 	if err != nil {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("resolve apiSecret: %w", err)
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("resolve apiSecret: %w", err)
 	}
 	defer func() { apiSecret = "" }()
 
@@ -781,15 +790,15 @@ func ConnectCFServerMonitor(ctx context.Context, deps *HubDeployDeps, req Connec
 	}
 	appPassword, err := resolveTokenOrRef(ctx, deps.Vault, rawAppPass)
 	if err != nil {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("resolve appPassword: %w", err)
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("resolve appPassword: %w", err)
 	}
 	defer func() { appPassword = "" }()
 
 	start := time.Now()
-	servers, authMode, _, ferr := fetchCFSMServersLive(ctx, deps.httpClient(), cleanURL, apiSecret, appPassword)
+	servers, authMode, jwtTok, ferr := fetchCFSMServersLive(ctx, deps.httpClient(), cleanURL, apiSecret, appPassword)
 	latMs := time.Since(start).Milliseconds()
 	if ferr != nil {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("connect CF-Server-Monitor %s failed: %s", RedactEndpointForDisplay(cleanURL), scrubCFSMVerifyErr(deps.Vault, ferr.Error(), apiSecret))
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("connect CF-Server-Monitor %s failed: %s", RedactEndpointForDisplay(cleanURL), scrubCFSMVerifyErr(deps.Vault, ferr.Error(), apiSecret))
 	}
 
 	curCfg := deps.Config.Get().ProbeHub
@@ -805,7 +814,7 @@ func ConnectCFServerMonitor(ctx context.Context, deps *HubDeployDeps, req Connec
 		if _, serr := deps.Vault.StoreWithRef(ctx, VaultRefCFSMAPISecret, "CF-Server-Monitor API_SECRET", vault.KindProbeSecret, "", vault.SecretPayload{
 			Secret: apiSecret,
 		}); serr != nil {
-			return ConnectCFServerMonitorResult{}, fmt.Errorf("seal API_SECRET into Vault: %w", serr)
+			return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("seal API_SECRET into Vault: %w", serr)
 		}
 		apiSecretRef = VaultRefCFSMAPISecret
 		nextCfg.APISecretRef = apiSecretRef
@@ -814,13 +823,13 @@ func ConnectCFServerMonitor(ctx context.Context, deps *HubDeployDeps, req Connec
 		if _, serr := deps.Vault.StoreWithRef(ctx, VaultRefCFSMAppPassword, "CF-Server-Monitor App Password", vault.KindProbeSecret, "", vault.SecretPayload{
 			Secret: appPassword,
 		}); serr != nil {
-			return ConnectCFServerMonitorResult{}, fmt.Errorf("seal App Password into Vault: %w", serr)
+			return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("seal App Password into Vault: %w", serr)
 		}
 		nextCfg.AppPasswordRef = VaultRefCFSMAppPassword
 	}
 
 	if _, _, err := deps.Config.UpdateProbeHubWithRev(nextCfg); err != nil {
-		return ConnectCFServerMonitorResult{}, fmt.Errorf("persist ProbeHub settings: %w", err)
+		return ConnectCFServerMonitorResult{}, nil, "", "", fmt.Errorf("persist ProbeHub settings: %w", err)
 	}
 
 	online := 0
@@ -838,7 +847,7 @@ func ConnectCFServerMonitor(ctx context.Context, deps *HubDeployDeps, req Connec
 		OnlineCount:  online,
 		AuthMode:     authMode,
 		Message:      fmt.Sprintf("Connected to CF-Server-Monitor (%dms, %d/%d servers online, auth=%s)", latMs, online, len(servers), authMode),
-	}, nil
+	}, servers, authMode, jwtTok, nil
 }
 
 // ClearDeployCFToken deletes stored temporary Cloudflare deployment tokens from settings and Vault
@@ -956,9 +965,22 @@ func fetchCFSMServersLiveDetailed(
 	apiSecret string,
 	appPassword string,
 ) ([]cfsmLiveServer, string, string, error) {
+	items, authMode, jwtTok, _, err := fetchCFSMServersLiveDetailedWithAuthHint(ctx, hc, baseURL, apiSecret, appPassword, "", "")
+	return items, authMode, jwtTok, err
+}
+
+func fetchCFSMServersLiveDetailedWithAuthHint(
+	ctx context.Context,
+	hc *http.Client,
+	baseURL string,
+	apiSecret string,
+	appPassword string,
+	authModeHint string,
+	cachedJWT string,
+) ([]cfsmLiveServer, string, string, bool, error) {
 	cleanBase := normalizeCFSMPanelBaseURL(baseURL)
 	if _, err := netsec.ValidatePublicURL(cleanBase+"/api/servers", allowLoopbackProbeHub()); err != nil {
-		return nil, "", "", err
+		return nil, "", "", false, err
 	}
 
 	doGetServers := func(authMode, jwtTok string) ([]byte, int, error) {
@@ -984,43 +1006,56 @@ func fetchCFSMServersLiveDetailed(
 		return body, resp.StatusCode, rerr
 	}
 
-	// 1. Try X-App-Password first if explicitly configured, else public GET /api/servers
 	authMode := "public"
 	var jwtTok string
 	var body []byte
 	var status int
 	var err error
+	authInvalidated := false
 
+	// 1. Reuse cached admin JWT on private panels to skip wasted 401 + login RTTs;
+	// otherwise try X-App-Password if explicitly configured, else public GET /api/servers.
 	if appPassword != "" {
 		authMode = "app_password"
 		body, status, err = doGetServers("app_password", "")
+	} else if authModeHint == "admin_jwt" && strings.TrimSpace(cachedJWT) != "" {
+		authMode = "admin_jwt"
+		jwtTok = strings.TrimSpace(cachedJWT)
+		body, status, err = doGetServers("admin_jwt", jwtTok)
+		if err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden) {
+			authInvalidated = true
+			jwtTok = ""
+		}
 	} else {
 		body, status, err = doGetServers("public", "")
 	}
 	if err != nil {
-		return nil, "", "", err
+		return nil, "", "", authInvalidated, err
 	}
 
-	// 2. If private panel returned 401 and API_SECRET is present, log in via POST /admin/api -> HS256 JWT
-	if status == http.StatusUnauthorized && apiSecret != "" {
+	// 2. If private panel returned 401/403 and API_SECRET is present, log in via POST /admin/api -> HS256 JWT
+	if (status == http.StatusUnauthorized || (authInvalidated && status == http.StatusForbidden)) && apiSecret != "" {
 		tok, lerr := loginCFSMAdminJWT(ctx, hc, cleanBase, apiSecret)
 		if lerr != nil {
-			return nil, "", "", fmt.Errorf("panel requires auth and admin login failed: %w", lerr)
+			return nil, "", "", true, fmt.Errorf("panel requires auth and admin login failed: %w", lerr)
 		}
 		jwtTok = tok
 		authMode = "admin_jwt"
 		body, status, err = doGetServers("admin_jwt", jwtTok)
 		if err != nil {
-			return nil, "", "", err
+			return nil, "", "", authInvalidated, err
 		}
 	}
 	if status < 200 || status >= 300 {
-		return nil, "", "", fmt.Errorf("/api/servers returned HTTP %d", status)
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			authInvalidated = true
+		}
+		return nil, "", "", authInvalidated, fmt.Errorf("/api/servers returned HTTP %d", status)
 	}
 
 	var parsed any
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, "", "", fmt.Errorf("invalid JSON from /api/servers: %w", err)
+		return nil, "", "", authInvalidated, fmt.Errorf("invalid JSON from /api/servers: %w", err)
 	}
 	rawList := extractCFSMServerList(parsed)
 	out := make([]cfsmLiveServer, 0, len(rawList))
@@ -1030,7 +1065,7 @@ func fetchCFSMServersLiveDetailed(
 			PingHistory: extractCFSMPingHistorySparkline(item),
 		})
 	}
-	return out, authMode, jwtTok, nil
+	return out, authMode, jwtTok, authInvalidated, nil
 }
 
 // extractCFSMPingHistorySparkline maps upstream CF-Server-Monitor's native `ping[]` array
@@ -1677,6 +1712,7 @@ func runScrubbedCmd(ctx context.Context, dir string, extraEnv []string, stdinStr
 	cmdCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(cmdCtx, name, args...)
+	cmd.WaitDelay = 3 * time.Second
 	cmd.Dir = dir
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)

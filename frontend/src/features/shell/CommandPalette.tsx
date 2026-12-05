@@ -341,6 +341,67 @@ function mergeLocalProxySettingsItem(
   return [...items, localProxyItem];
 }
 
+function mergeAgentWorkspaceNavItem(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  if (items.some((item) => item.action === 'route:agent')) {
+    return items;
+  }
+  const title = tPalette(
+    locale,
+    'core.shell.nav.agentWorkspace',
+    'AI 运维台',
+    'AI Ops',
+  );
+  const subtitle = tPalette(
+    locale,
+    'core.shell.palette.agentWorkspaceSubtitle',
+    '全屏对话运维、凭据自动加密封存与标准化上线执行',
+    'Full-stage conversational ops, sealed credentials & runbook execution',
+  );
+  const trimmed = query.trim().toLowerCase();
+  if (trimmed) {
+    const keywords = [
+      title,
+      subtitle,
+      'agent',
+      'ai',
+      'ai ops',
+      'ops',
+      'chat',
+      'runbook',
+      'route:agent',
+      '运维',
+      'ai 运维台',
+      '运维台',
+      '对话',
+      '助手',
+    ]
+      .join(' ')
+      .toLowerCase();
+    if (!keywords.includes(trimmed)) {
+      return items;
+    }
+  }
+  const agentItem: PaletteItem = {
+    id: 'nav-agent',
+    group: 'navigation',
+    title,
+    subtitle,
+    action: 'route:agent',
+  };
+  const hostIdx = items.findIndex((item) => item.action === 'route:hosts');
+  const wfIdx = items.findIndex((item) => item.action === 'route:workflows');
+  if (hostIdx >= 0 && wfIdx >= 0) {
+    const next = [...items];
+    next.splice(hostIdx + 1, 0, agentItem);
+    return next;
+  }
+  return [...items, agentItem];
+}
+
 function mergeBuiltinPaletteItems(
   items: PaletteItem[],
   query: string,
@@ -349,7 +410,11 @@ function mergeBuiltinPaletteItems(
   return mergeLocalProxySettingsItem(
     mergeProbeHubSettingsItem(
       mergeProxyNavItem(
-        mergeSubscriptionsNavItem(mergeMonitorNavItem(items, query, locale), query, locale),
+        mergeSubscriptionsNavItem(
+          mergeMonitorNavItem(mergeAgentWorkspaceNavItem(items, query, locale), query, locale),
+          query,
+          locale,
+        ),
         query,
         locale,
       ),

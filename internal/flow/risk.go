@@ -1,0 +1,1054 @@
+package flow
+
+import (
+	"bytes"
+	"encoding/json"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+// RiskEvalInput provides all deterministic signals needed to classify a Flow run or edit into L0 / L1 / L2.
+type RiskEvalInput struct {
+	Slug                      string
+	Spec                      FlowSpec
+	LiveDigest                string
+	LiveSnap                  TrustSnapshot
+	Trust                     FlowTrust
+	HasTrustRow               bool
+	Diff                      TrustDiffReport
+	ResolvedHostCount         int
+	OnlyStepID                string
+	TriggerSource             string
+	AllowBuiltinTemplateTrust bool
+}
+
+// FlowRiskReport is the deterministic 3-tier classification returned by EvaluateFlowRisk.
+type FlowRiskReport struct {
+	RiskTier          string   `json:"riskTier"` // "L0" | "L1" | "L2"
+	EscalationReasons []string `json:"escalationReasons,omitempty"`
+	ExternalDrift     bool     `json:"externalDrift,omitempty"`
+	ImportUnreviewed  bool     `json:"importUnreviewed,omitempty"`
+	DowngradeOnly     bool     `json:"downgradeOnly,omitempty"`
+	VerifiedReadOnly  bool     `json:"verifiedReadOnly,omitempty"`
+	CodeTrusted       bool     `json:"codeTrusted,omitempty"`
+}
+
+// Canonical skeleton structs mirroring MarshalCanonicalSkeleton for deterministic diff & capability inspection.
+type canonicalSkeletonParam struct {
+	Name     string `json:"name"`
+	Type     string `json:"type,omitempty"`
+	Default  any    `json:"default,omitempty"`
+	Required bool   `json:"required,omitempty"`
+	Secret   bool   `json:"secret,omitempty"`
+}
+
+type canonicalSkeletonStep struct {
+	ID            string         `json:"id"`
+	Kind          string         `json:"kind"`
+	Enabled       bool           `json:"enabled"`
+	ReadOnly      bool           `json:"read_only,omitempty"`
+	When          string         `json:"when,omitempty"`
+	OnError       string         `json:"on_error"`
+	RetryCount    int            `json:"retry_count,omitempty"`
+	RetryDelaySec int            `json:"retry_delay_sec,omitempty"`
+	TimeoutSec    int            `json:"timeout_sec,omitempty"`
+	ScriptDir     string         `json:"script_dir,omitempty"`
+	Entry         string         `json:"entry,omitempty"`
+	Uses          string         `json:"uses,omitempty"`
+	AgentScope    string         `json:"agent_scope,omitempty"`
+	AgentRule     string         `json:"agent_rule,omitempty"`
+	Effects       []string       `json:"effects,omitempty"`
+	Params        map[string]any `json:"params,omitempty"`
+}
+
+type canonicalSkeletonFlow struct {
+	Version  int                      `json:"version"`
+	ReadOnly bool                     `json:"read_only,omitempty"`
+	Params   []canonicalSkeletonParam `json:"params,omitempty"`
+	Steps    []canonicalSkeletonStep  `json:"steps"`
+}
+
+var (
+	reFlowSecretsFileRef   = regexp.MustCompile(`(?i)(\bRH_SECRETS_FILE\b|\.sec_[A-Za-z0-9_]+)`)
+	reFlowL2CurlPipeShell  = regexp.MustCompile(`(?i)(\b(curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:/[a-z0-9/_.-]*/)?(sh|bash|dash|zsh|ash|ksh|python|python3|perl|ruby|node)\b|\b(?:sh|bash|dash|zsh|ash|source|\.)\s+<\(\s*(?:curl|wget)\b|\beval\s+["']?\$\(\s*(?:curl|wget)\b)`)
+	reFlowL2FirewallWipe   = regexp.MustCompile(`(?i)\b(ip6?tables\b[^\n;|&]*(?:-[FX]\b|--flush\b|-P\s+INPUT\s+DROP)|ip6?tables-restore\b|ufw\b[^\n;|&]*\b(?:disable|reset)\b|nft\s+(?:flush|delete)\b|firewall-cmd\b[^\n;|&]*--panic-on\b|systemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)(?:\.service)?\b)`)
+	reFlowL2PowerReboot    = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?(reboot|shutdown|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b`)
+	reFlowL2AuthTamper     = regexp.MustCompile(`(?i)(sshd_config|authorized_keys|/etc/sudoers(?:\.d)?|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/pam\.d(?:/|$)|\b(?:passwd|chpasswd|usermod|userdel|groupdel|visudo)\b)`)
+	reFlowL2DiskDestroy    = regexp.MustCompile(`(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-exec(?:dir)?\b[^\n;|&]*\brm\b)`)
+	reFlowL2RmCmd          = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`)
+	reFlowShellInlineCmd   = regexp.MustCompile(`(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reFlowL2InlineInterp   = regexp.MustCompile(`(?i)\b(?:python3?|perl|ruby|node)\b[^\n;|&]*\s-[a-z]*[ce]\b|\bphp\b[^\n;|&]*\s-r\b`)
+	reFlowL2Eval           = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo|doas|env|command)\s+)*eval\b`)
+	reFlowL2Base64Pipe     = regexp.MustCompile(`(?i)\bbase64\b[^\n;|&]*(?:-d|--decode)\b[^\n;]*\|\s*(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh|python3?|perl|ruby|node)\b`)
+	reFlowL2NetShell       = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/|\b(?:nc|ncat|netcat|socat)\b`)
+	reFlowL2NetUpload      = regexp.MustCompile(`(?i)\bcurl\b[^\n;|&]*(?:\s-(?:d|F|T)\b|\s--data(?:-[a-z]+)?\b|\s--form\b|\s--upload-file\b|\s-X\s*(?:POST|PUT)\b)|\bwget\b[^\n;|&]*--post-(?:data|file)\b`)
+	reFlowL2SecretInShell  = regexp.MustCompile(`(?i)(\$\{?RH_PARAM_[A-Za-z0-9_]+\}?|\$\{?RH_SECRETS_FILE\}?|\.sec_[A-Za-z0-9_]+|/etc/shadow|\.ssh/id_|vault://)`)
+	reFlowEnvAssignPrefix  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reFlowProcSensitive    = regexp.MustCompile(`(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`)
+	reFlowShellVarRef      = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
+	reFlowVarAssign        = regexp.MustCompile(`(?:^|[;&|]\s*)(?:(?:export|local|declare|readonly|typeset)\s+(?:-[a-zA-Z]+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$`)
+	reFlowPrintfReadAssign = regexp.MustCompile(`\b(?:printf\s+-v|read(?:\s+-[a-zA-Z]+)*)\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
+	reFlowSafeMktempDir    = regexp.MustCompile(`^"?\$\(\s*mktemp\s+-d(?:\s+["']?/tmp/[A-Za-z0-9._Xx-]+["']?)?\s*\)"?$`)
+)
+
+func computeCapabilityProfile(spec FlowSpec, files map[string]string, effects []string) CapabilityProfile {
+	var caps CapabilityProfile
+	appUsesSet := make(map[string]bool)
+	secretSet := make(map[string]bool)
+	mutatingSet := make(map[string]bool)
+
+	for _, p := range spec.Params {
+		name := strings.TrimSpace(p.Name)
+		if name == "" {
+			continue
+		}
+		if p.Secret || strings.EqualFold(strings.TrimSpace(p.Type), "secret_ref") || containsVaultRefValue(p.Default) {
+			secretSet[name] = true
+		}
+	}
+
+	for _, st := range spec.Steps {
+		if !st.IsEnabled() {
+			continue
+		}
+		switch st.Kind {
+		case KindLocalScript:
+			caps.HasLocalScript = true
+			mutatingSet[st.ID] = true
+		case KindApp:
+			if u := strings.TrimSpace(st.Uses); u != "" {
+				appUsesSet[u] = true
+			}
+			mutatingSet[st.ID] = true
+		case KindScript:
+			if !st.ReadOnly && !spec.ReadOnly {
+				mutatingSet[st.ID] = true
+			}
+		case KindAgent:
+			// always read-only
+		}
+		collectVaultRefsFromMap(st.ID, st.Params, secretSet)
+	}
+
+	for _, txt := range files {
+		if strings.HasPrefix(txt, "<binary ") {
+			continue
+		}
+		if reFlowSecretsFileRef.MatchString(txt) {
+			caps.UsesSecretsFile = true
+			break
+		}
+	}
+
+	caps.AppUses = sortedBoolMapKeys(appUsesSet)
+	caps.SecretParamNames = sortedBoolMapKeys(secretSet)
+	caps.MutatingSteps = sortedBoolMapKeys(mutatingSet)
+	if len(effects) > 0 {
+		caps.DeclaredEffects = append([]string(nil), effects...)
+		sort.Strings(caps.DeclaredEffects)
+	}
+	return caps
+}
+
+func extractCapabilityProfileFromSnapshot(snap TrustSnapshot) CapabilityProfile {
+	if snap.Capabilities.HasLocalScript ||
+		len(snap.Capabilities.AppUses) > 0 ||
+		len(snap.Capabilities.DeclaredEffects) > 0 ||
+		len(snap.Capabilities.SecretParamNames) > 0 ||
+		snap.Capabilities.UsesSecretsFile ||
+		len(snap.Capabilities.MutatingSteps) > 0 {
+		return snap.Capabilities
+	}
+	var skel canonicalSkeletonFlow
+	if strings.TrimSpace(snap.SkeletonYAML) != "" {
+		if err := json.Unmarshal([]byte(snap.SkeletonYAML), &skel); err == nil {
+			spec := FlowSpec{
+				Version:  skel.Version,
+				ReadOnly: skel.ReadOnly,
+			}
+			for _, p := range skel.Params {
+				spec.Params = append(spec.Params, FlowParam{
+					Name:     p.Name,
+					Type:     p.Type,
+					Default:  p.Default,
+					Required: p.Required,
+					Secret:   p.Secret,
+				})
+			}
+			for _, st := range skel.Steps {
+				en := st.Enabled
+				spec.Steps = append(spec.Steps, FlowStep{
+					ID:            st.ID,
+					Kind:          st.Kind,
+					Enabled:       &en,
+					ReadOnly:      st.ReadOnly,
+					When:          st.When,
+					OnError:       st.OnError,
+					RetryCount:    st.RetryCount,
+					RetryDelaySec: st.RetryDelaySec,
+					TimeoutSec:    st.TimeoutSec,
+					ScriptDir:     st.ScriptDir,
+					Entry:         st.Entry,
+					Uses:          st.Uses,
+					AgentScope:    st.AgentScope,
+					AgentRule:     st.AgentRule,
+					Effects:       st.Effects,
+					Params:        st.Params,
+				})
+			}
+			return computeCapabilityProfile(spec, snap.Files, snap.DeclaredEffects)
+		}
+	}
+	return CapabilityProfile{DeclaredEffects: append([]string(nil), snap.DeclaredEffects...)}
+}
+
+func containsVaultRefValue(v any) bool {
+	switch tv := v.(type) {
+	case string:
+		return strings.Contains(strings.ToLower(tv), "vault://")
+	case map[string]any:
+		for _, sub := range tv {
+			if containsVaultRefValue(sub) {
+				return true
+			}
+		}
+	case []any:
+		for _, sub := range tv {
+			if containsVaultRefValue(sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func collectVaultRefsFromMap(stepID string, m map[string]any, out map[string]bool) {
+	for k, v := range m {
+		if containsVaultRefValue(v) {
+			out["step:"+stepID+":"+k] = true
+		}
+	}
+}
+
+func sortedBoolMapKeys(m map[string]bool) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+var (
+	officialRODigestOnce sync.Once
+	officialRODigestSet  map[string]bool
+)
+
+func isOfficialReadOnlyTemplateDigest(digest string) bool {
+	if strings.TrimSpace(digest) == "" {
+		return false
+	}
+	officialRODigestOnce.Do(func() {
+		officialRODigestSet = make(map[string]bool)
+		rawYAML, files := buildReadOnlyInspectTemplateFiles("")
+		spec, err := ParseFlowYAML([]byte(rawYAML))
+		if err != nil {
+			return
+		}
+		skel, err := MarshalCanonicalSkeleton(spec)
+		if err != nil {
+			return
+		}
+		normFiles := make(map[string][]byte, len(files))
+		for k, v := range files {
+			data := v
+			if !bytesContainsNUL(data) && utf8.Valid(data) {
+				data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
+			}
+			normFiles[k] = data
+		}
+		if d, _, derr := computeDigestFromParts(spec, skel, normFiles); derr == nil && d != "" {
+			officialRODigestSet[d] = true
+		}
+	})
+	return officialRODigestSet[digest]
+}
+
+// EvaluateFlowRisk deterministically classifies a flow execution or edit into L0, L1, or L2,
+// enforcing all 6 hard L2 security red lines while eliminating friction for safe routine edits.
+func EvaluateFlowRisk(in RiskEvalInput) FlowRiskReport {
+	var rep FlowRiskReport
+	reasonSet := make(map[string]bool)
+	addReason := func(code string) {
+		if code != "" && !reasonSet[code] {
+			reasonSet[code] = true
+			rep.EscalationReasons = append(rep.EscalationReasons, code)
+		}
+	}
+
+	// Red line #1: Sticky unreviewed external .rhflow.zip import.
+	importUnreviewed := (in.HasTrustRow && !in.Trust.ImportReviewed) ||
+		(!in.HasTrustRow && in.Spec.Origin == OriginImported)
+	rep.ImportUnreviewed = importUnreviewed
+	if importUnreviewed {
+		addReason("import_unreviewed")
+	}
+
+	// Parse previous trusted snapshot if present.
+	var prevSnap TrustSnapshot
+	hasSignedDigest := in.HasTrustRow && strings.TrimSpace(in.Trust.CodeDigest) != ""
+	if hasSignedDigest && strings.TrimSpace(in.Trust.TrustedSnapshotJSON) != "" {
+		_ = json.Unmarshal([]byte(in.Trust.TrustedSnapshotJSON), &prevSnap)
+	}
+
+	// Code-trusted check (exact digest match against stored signature).
+	// - builtin_template grants L0 only when AllowBuiltinTemplateTrust is true (human UI/Cron, never Agent dispatch).
+	// - agent_* auto-trust NEVER grants L0 for Agent dispatch (must re-enter PolicyEngine to enforce host/flow/strict
+	//   boundaries) and NEVER grants L0 for multi-host runs (multi-host always requires explicit human sign-off).
+	digestMatches := hasSignedDigest && in.Trust.CodeDigest == in.LiveDigest && !importUnreviewed
+	isBuiltinTemplate := in.HasTrustRow && in.Trust.TrustedBy == TrustedByBuiltinTemplate
+	isAgentAutoTrusted := in.HasTrustRow && strings.HasPrefix(in.Trust.TrustedBy, "agent_")
+	allowStoredProvenance := (!isBuiltinTemplate || in.AllowBuiltinTemplateTrust) &&
+		(!isAgentAutoTrusted || (in.AllowBuiltinTemplateTrust && in.ResolvedHostCount <= 1))
+	codeTrusted := digestMatches && allowStoredProvenance
+	rep.CodeTrusted = codeTrusted
+
+	// Red line #2: External out-of-band disk drift (bypassed RouteHelm app writes).
+	// Note: freshly created pure read-only flows (e.g. read-only-inspect) without a trust row yet
+	// are still scanned for L2 destructive patterns below so a hand-dropped malicious read_only flow
+	// cannot slip through, while legitimate untouched read-only flows stay L0.
+	if !digestMatches {
+		if !in.HasTrustRow {
+			if !in.LiveSnap.ReadOnly {
+				rep.ExternalDrift = true
+			}
+		} else if strings.TrimSpace(in.Trust.LastAppDigest) == "" || in.Trust.LastAppDigest != in.LiveDigest {
+			rep.ExternalDrift = true
+		}
+		if rep.ExternalDrift && !importUnreviewed {
+			addReason("external_disk_drift")
+		}
+	}
+
+	// Scan newly added/modified executable files up front so even a self-declared read_only flow
+	// containing destructive L2 commands is never treated as verified read-only L0.
+	var scriptL2Reasons []string
+	if !codeTrusted && len(in.Diff.ChangedFiles) > 0 {
+		scriptL2Reasons = scanChangedFilesForL2(in.LiveSnap, in.Diff)
+	}
+
+	// Verified Read-Only check (full flow OR verified read-only single-step OnlyStepID).
+	verifiedRO := false
+	if !importUnreviewed {
+		if in.LiveSnap.ReadOnly && !rep.ExternalDrift && (len(scriptL2Reasons) == 0 || isOfficialReadOnlyTemplateDigest(in.LiveDigest)) {
+			verifiedRO = true
+		} else if len(scriptL2Reasons) == 0 {
+			if stepID := strings.TrimSpace(in.OnlyStepID); stepID != "" {
+				verifiedRO = isVerifiedReadOnlySingleStep(in.Spec, stepID, codeTrusted, rep.ExternalDrift, in.Diff)
+			}
+		}
+	}
+	rep.VerifiedReadOnly = verifiedRO
+
+	// Non-executable / privilege-downgrade-only diff on an already-trusted flow (L0).
+	downgradeOnly := false
+	if !codeTrusted && hasSignedDigest && !importUnreviewed && !rep.ExternalDrift && allowStoredProvenance {
+		downgradeOnly = isDowngradeOnlyDiff(prevSnap, in.LiveSnap, in.Diff)
+	}
+	rep.DowngradeOnly = downgradeOnly
+
+	// Short-circuit L0 if exact human-trusted code, verified read-only, or downgrade-only with zero L2 triggers.
+	if (codeTrusted || verifiedRO || downgradeOnly) && len(rep.EscalationReasons) == 0 {
+		rep.RiskTier = FlowRiskL0
+		return rep
+	}
+
+	curCaps := extractCapabilityProfileFromSnapshot(in.LiveSnap)
+	var prevCaps CapabilityProfile
+	if hasSignedDigest {
+		prevCaps = extractCapabilityProfileFromSnapshot(prevSnap)
+	}
+
+	// Red line #3: Untrusted local_script (local-machine execution).
+	if !codeTrusted && hasUntrustedLocalScriptChange(hasSignedDigest, prevSnap, in.LiveSnap, prevCaps, curCaps, in.Diff) {
+		addReason("local_script_untrusted")
+	}
+
+	// Red line #4: Multi-host untrusted write (evaluated AFTER Runner.ResolveTargetHosts).
+	if !codeTrusted && !verifiedRO && !downgradeOnly && in.ResolvedHostCount > 1 {
+		addReason("multihost_untrusted_write")
+	}
+
+	// Red line #5: Capability escalation (newly added kind:app, mutating effects, vault:// or $RH_SECRETS_FILE).
+	if !codeTrusted && hasCapabilityEscalation(prevCaps, curCaps) {
+		addReason("capability_escalation")
+	}
+
+	// Red line #6: High-risk newly added/modified script/file changes (destructive ops, binary files,
+	// inline interpreters/obfuscation, secret exfil, and $VAR rm -rf poisoning guard).
+	for _, reason := range scriptL2Reasons {
+		addReason(reason)
+	}
+
+	if len(rep.EscalationReasons) > 0 {
+		rep.RiskTier = FlowRiskL2
+		return rep
+	}
+	rep.RiskTier = FlowRiskL1
+	return rep
+}
+
+func isVerifiedReadOnlySingleStep(spec FlowSpec, onlyStepID string, codeTrusted, externalDrift bool, diff TrustDiffReport) bool {
+	if externalDrift {
+		return false
+	}
+	for _, st := range spec.Steps {
+		if st.ID != onlyStepID {
+			continue
+		}
+		if st.Kind == KindAgent {
+			return true
+		}
+		if st.Kind == KindScript && (st.ReadOnly || spec.ReadOnly) && spec.Origin != OriginImported && spec.Origin != OriginAgent {
+			if codeTrusted {
+				return true
+			}
+			// If script's own files did not change since trust, single-step read-only test is safe.
+			if !diff.FirstTrust && !stepFilesChanged(st, diff) {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func stepFilesChanged(st FlowStep, diff TrustDiffReport) bool {
+	entry := strings.TrimSpace(st.Entry)
+	dir := strings.TrimRight(strings.TrimSpace(st.ScriptDir), "/")
+	for _, fd := range diff.ChangedFiles {
+		if fd.Path == flowManifestFilename {
+			continue
+		}
+		if entry != "" && fd.Path == entry {
+			return true
+		}
+		if dir != "" && (fd.Path == dir || strings.HasPrefix(fd.Path, dir+"/")) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDowngradeOnlyDiff(prevSnap, curSnap TrustSnapshot, diff TrustDiffReport) bool {
+	if prevSnap.CodeDigest == "" || len(diff.ChangedFiles) == 0 {
+		return false
+	}
+
+	// 1. Check non-manifest files: only removed files OR pure comment/whitespace edits in text scripts allowed.
+	for _, fd := range diff.ChangedFiles {
+		if fd.Path == flowManifestFilename {
+			continue
+		}
+		if fd.Status == "removed" {
+			continue
+		}
+		if fd.Status != "modified" {
+			return false
+		}
+		oldText := prevSnap.Files[fd.Path]
+		newText := curSnap.Files[fd.Path]
+		if strings.HasPrefix(oldText, "<binary ") || strings.HasPrefix(newText, "<binary ") {
+			return false
+		}
+		if !isPureShellCommentOrWhitespaceDiff(oldText, newText) {
+			return false
+		}
+	}
+
+	// 2. If skeleton changed, verify ONLY operational tuning (timeout/retry/on_error) or strict privilege downgrade
+	//    (disabling/removing steps, read_only false->true) occurred.
+	if prevSnap.SkeletonYAML != curSnap.SkeletonYAML {
+		var prevSkel, curSkel canonicalSkeletonFlow
+		if err := json.Unmarshal([]byte(prevSnap.SkeletonYAML), &prevSkel); err != nil {
+			return false
+		}
+		if err := json.Unmarshal([]byte(curSnap.SkeletonYAML), &curSkel); err != nil {
+			return false
+		}
+		if prevSkel.Version != curSkel.Version {
+			return false
+		}
+		// read_only: true -> false is an escalation, not a downgrade
+		if prevSkel.ReadOnly && !curSkel.ReadOnly {
+			return false
+		}
+		// Params must not add or change any parameter definition (only removing params is allowed)
+		prevParamMap := make(map[string]canonicalSkeletonParam, len(prevSkel.Params))
+		for _, p := range prevSkel.Params {
+			prevParamMap[p.Name] = p
+		}
+		for _, p := range curSkel.Params {
+			pp, ok := prevParamMap[p.Name]
+			if !ok {
+				return false
+			}
+			if !jsonDeepEqual(pp, p) {
+				return false
+			}
+		}
+
+		prevStepIdx := make(map[string]int, len(prevSkel.Steps))
+		for i, st := range prevSkel.Steps {
+			prevStepIdx[st.ID] = i
+		}
+		lastPrevEnabledOrder := -1
+		for _, curSt := range curSkel.Steps {
+			pIdx, ok := prevStepIdx[curSt.ID]
+			if !ok {
+				// Added a new step -> NOT downgrade-only
+				return false
+			}
+			prevSt := prevSkel.Steps[pIdx]
+			// Enabling a previously disabled step is NOT a downgrade
+			if !prevSt.Enabled && curSt.Enabled {
+				return false
+			}
+			// Preserving relative order of enabled steps
+			if curSt.Enabled {
+				if pIdx <= lastPrevEnabledOrder {
+					return false
+				}
+				lastPrevEnabledOrder = pIdx
+			}
+			// Dropping read_only on a step is NOT a downgrade
+			if prevSt.ReadOnly && !curSt.ReadOnly {
+				return false
+			}
+			// Weakening on_error (e.g. stop -> continue) weakens a preflight/failure gate and is NOT downgrade-only;
+			// only unchanged on_error or tightening to "stop" qualifies.
+			if prevSt.OnError != curSt.OnError && curSt.OnError != OnErrorStop {
+				return false
+			}
+			// All executable identity/code/effect/param fields must match identically
+			if prevSt.Kind != curSt.Kind ||
+				prevSt.When != curSt.When ||
+				prevSt.ScriptDir != curSt.ScriptDir ||
+				prevSt.Entry != curSt.Entry ||
+				prevSt.Uses != curSt.Uses ||
+				prevSt.AgentScope != curSt.AgentScope ||
+				prevSt.AgentRule != curSt.AgentRule ||
+				!jsonDeepEqual(prevSt.Effects, curSt.Effects) ||
+				!jsonDeepEqual(prevSt.Params, curSt.Params) {
+				return false
+			}
+		}
+	}
+
+	return true
+}
+
+func isPureShellCommentOrWhitespaceDiff(oldText, newText string) bool {
+	// Refuse heuristic if heredoc is present, since '#' inside heredocs is literal data, not a comment.
+	if strings.Contains(oldText, "<<") || strings.Contains(newText, "<<") {
+		return false
+	}
+	norm := func(s string) []string {
+		lines := splitNormalizedLines(s)
+		out := make([]string, 0, len(lines))
+		for _, l := range lines {
+			t := strings.TrimSpace(l)
+			if t == "" {
+				continue
+			}
+			if strings.HasPrefix(t, "#") && !strings.HasPrefix(t, "#!") {
+				continue
+			}
+			out = append(out, l)
+		}
+		return out
+	}
+	a, b := norm(oldText), norm(newText)
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func jsonDeepEqual(a, b any) bool {
+	ba, err1 := json.Marshal(a)
+	bb, err2 := json.Marshal(b)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return string(ba) == string(bb)
+}
+
+func hasUntrustedLocalScriptChange(hasSignedDigest bool, prevSnap, curSnap TrustSnapshot, prevCaps, curCaps CapabilityProfile, diff TrustDiffReport) bool {
+	if !curCaps.HasLocalScript {
+		return false
+	}
+	if !hasSignedDigest || !prevCaps.HasLocalScript {
+		return true
+	}
+	var prevSkel, curSkel canonicalSkeletonFlow
+	if err := json.Unmarshal([]byte(prevSnap.SkeletonYAML), &prevSkel); err != nil {
+		return true
+	}
+	if err := json.Unmarshal([]byte(curSnap.SkeletonYAML), &curSkel); err != nil {
+		return true
+	}
+	prevMap := make(map[string]canonicalSkeletonStep, len(prevSkel.Steps))
+	for _, st := range prevSkel.Steps {
+		prevMap[st.ID] = st
+	}
+	for _, st := range curSkel.Steps {
+		if !st.Enabled || st.Kind != KindLocalScript {
+			continue
+		}
+		prevSt, ok := prevMap[st.ID]
+		if !ok || !prevSt.Enabled || prevSt.Kind != KindLocalScript {
+			return true
+		}
+		if prevSt.Entry != st.Entry || prevSt.ScriptDir != st.ScriptDir || prevSt.When != st.When || !jsonDeepEqual(prevSt.Params, st.Params) {
+			return true
+		}
+		// Check whether any referenced file for this local_script changed
+		dummy := FlowStep{Entry: st.Entry, ScriptDir: st.ScriptDir}
+		if stepFilesChanged(dummy, diff) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCapabilityEscalation(prevCaps, curCaps CapabilityProfile) bool {
+	if hasNewStringItem(prevCaps.AppUses, curCaps.AppUses) {
+		return true
+	}
+	if hasNewStringItem(prevCaps.SecretParamNames, curCaps.SecretParamNames) {
+		return true
+	}
+	if curCaps.UsesSecretsFile && !prevCaps.UsesSecretsFile {
+		return true
+	}
+	prevMutEff := make(map[string]bool)
+	for _, eff := range prevCaps.DeclaredEffects {
+		if eff == EffectNodeUpsert || eff == EffectProbeVerifyHB {
+			prevMutEff[eff] = true
+		}
+	}
+	for _, eff := range curCaps.DeclaredEffects {
+		if (eff == EffectNodeUpsert || eff == EffectProbeVerifyHB) && !prevMutEff[eff] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasNewStringItem(prev, cur []string) bool {
+	if len(cur) == 0 {
+		return false
+	}
+	set := make(map[string]bool, len(prev))
+	for _, item := range prev {
+		set[item] = true
+	}
+	for _, item := range cur {
+		if !set[item] {
+			return true
+		}
+	}
+	return false
+}
+
+func scanChangedFilesForL2(curSnap TrustSnapshot, diff TrustDiffReport) []string {
+	var reasons []string
+	seen := make(map[string]bool)
+	add := func(r string) {
+		if !seen[r] {
+			seen[r] = true
+			reasons = append(reasons, r)
+		}
+	}
+
+	for _, fd := range diff.ChangedFiles {
+		if fd.Path == flowManifestFilename || fd.Status == "removed" {
+			continue
+		}
+		curText := curSnap.Files[fd.Path]
+		if strings.HasPrefix(curText, "<binary ") {
+			add("binary_file_changed")
+			continue
+		}
+
+		// Collect added lines & reconstruct backslash line continuations so split commands cannot evade scanning.
+		var addedLines []string
+		var joinedAdded strings.Builder
+		var contBuf strings.Builder
+		for _, dl := range fd.Lines {
+			if dl.Kind != "add" {
+				if contBuf.Len() > 0 {
+					addedLines = append(addedLines, contBuf.String())
+					contBuf.Reset()
+				}
+				continue
+			}
+			line := dl.Text
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#!") {
+				continue
+			}
+			joinedAdded.WriteString(line)
+			joinedAdded.WriteByte('\n')
+			if strings.HasSuffix(strings.TrimRight(line, " \t"), "\\") {
+				contBuf.WriteString(strings.TrimSuffix(strings.TrimRight(line, " \t"), "\\"))
+				contBuf.WriteByte(' ')
+				continue
+			}
+			if contBuf.Len() > 0 {
+				contBuf.WriteString(line)
+				addedLines = append(addedLines, contBuf.String())
+				contBuf.Reset()
+			} else {
+				addedLines = append(addedLines, line)
+			}
+		}
+		if contBuf.Len() > 0 {
+			addedLines = append(addedLines, contBuf.String())
+		}
+
+		fileHasAddedUpload := false
+		fileHasAddedSecret := false
+		for _, line := range addedLines {
+			if reason := scanAddedShellLineForL2(line); reason != "" {
+				add("high_risk_script_change")
+				add(reason)
+			}
+			if reFlowL2NetUpload.MatchString(line) {
+				fileHasAddedUpload = true
+			}
+			if reFlowL2SecretInShell.MatchString(line) || lineHasSensitiveToken(line) {
+				fileHasAddedSecret = true
+			}
+		}
+		if fileHasAddedUpload && fileHasAddedSecret {
+			add("high_risk_script_change")
+			add("potential_secret_exfil")
+		}
+
+		// $VAR poisoning guard on modified scripts:
+		// If the file contains an existing `rm -rf "$VAR"` (e.g. built-in template trap),
+		// any added line assigning VAR=... (unless mktemp -d /tmp/...) MUST escalate to L2!
+		if fd.Status == "modified" && len(addedLines) > 0 {
+			rmVars := extractRmTargetVars(curText)
+			if len(rmVars) > 0 && hasUnsafeRmVarAssignment(addedLines, rmVars) {
+				add("high_risk_script_change")
+				add("rm_var_poisoning")
+			}
+		}
+	}
+	return reasons
+}
+
+func deobfuscateFlowShellLine(cmd string) []string {
+	candidates := []string{cmd}
+	var b strings.Builder
+	b.Grow(len(cmd))
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == '\\' && i+1 < len(cmd) && cmd[i+1] != '\n' {
+			b.WriteByte(cmd[i+1])
+			i++
+			continue
+		}
+		if c == '\'' || c == '"' {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	if deob := b.String(); deob != cmd {
+		candidates = append(candidates, deob)
+	}
+	for _, m := range reFlowShellInlineCmd.FindAllStringSubmatch(cmd, 8) {
+		for _, sub := range m[1:] {
+			if strings.TrimSpace(sub) != "" {
+				candidates = append(candidates, sub)
+			}
+		}
+	}
+	return candidates
+}
+
+func scanAddedShellLineForL2(raw string) string {
+	cmd := strings.TrimSpace(raw)
+	if cmd == "" {
+		return ""
+	}
+	for _, cand := range deobfuscateFlowShellLine(cmd) {
+		if reFlowL2CurlPipeShell.MatchString(cand) {
+			return "remote_pipe_to_shell"
+		}
+		if reFlowL2DiskDestroy.MatchString(cand) {
+			return "destructive_disk_op"
+		}
+		if reFlowL2PowerReboot.MatchString(cand) {
+			return "system_power_control"
+		}
+		if reFlowL2FirewallWipe.MatchString(cand) {
+			return "firewall_lockout_or_flush"
+		}
+		if reFlowL2AuthTamper.MatchString(cand) {
+			return "auth_or_privilege_config"
+		}
+		if hasFlowDestructiveRm(cand) {
+			return "destructive_rm"
+		}
+		if reFlowL2InlineInterp.MatchString(cand) || reFlowL2Eval.MatchString(cand) ||
+			reFlowL2Base64Pipe.MatchString(cand) || reFlowL2NetShell.MatchString(cand) {
+			return "obfuscated_or_inline_exec"
+		}
+		if lineHasSensitiveToken(cand) {
+			return "sensitive_credential_path"
+		}
+	}
+	return ""
+}
+
+func hasFlowDestructiveRm(cmd string) bool {
+	if !reFlowL2RmCmd.MatchString(cmd) {
+		return false
+	}
+	parts := strings.FieldsFunc(cmd, func(r rune) bool {
+		return r == ';' || r == '|' || r == '&' || r == '\n' || r == '(' || r == ')' || r == '`' || r == '\''
+	})
+	for _, part := range parts {
+		toks := strings.Fields(strings.TrimSpace(part))
+		if len(toks) == 0 {
+			continue
+		}
+		idx := skipFlowWrapperTokens(toks)
+		if idx >= len(toks) {
+			continue
+		}
+		bin := path.Base(strings.Trim(toks[idx], `"'`))
+		if bin != "rm" {
+			continue
+		}
+		hasR := false
+		hasF := false
+		for _, a := range toks[idx+1:] {
+			clean := strings.Trim(a, `"'`)
+			if strings.HasPrefix(clean, "--") {
+				switch clean {
+				case "--recursive":
+					hasR = true
+				case "--force":
+					hasF = true
+				case "--no-preserve-root":
+					return true
+				}
+				continue
+			}
+			if strings.HasPrefix(clean, "-") && len(clean) > 1 {
+				for _, ch := range clean[1:] {
+					if ch == 'r' || ch == 'R' {
+						hasR = true
+					}
+					if ch == 'f' {
+						hasF = true
+					}
+				}
+				continue
+			}
+			normTarget := path.Clean(clean)
+			if clean == "/" || clean == "/*" || normTarget == "/" || normTarget == "/etc" ||
+				strings.HasPrefix(clean, "/etc/") || normTarget == "/usr" || normTarget == "/var" ||
+				normTarget == "/boot" || normTarget == "/root" || normTarget == "/home" {
+				return true
+			}
+		}
+		if hasR && hasF {
+			return true
+		}
+	}
+	return false
+}
+
+func skipFlowWrapperTokens(toks []string) int {
+	idx := 0
+	for idx < len(toks) {
+		base := path.Base(strings.Trim(toks[idx], `"'`))
+		switch base {
+		case "sudo":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if (fl == "-u" || fl == "-g" || fl == "-h" || fl == "-p" || fl == "-C" || fl == "-T") && idx < len(toks) {
+					idx++
+				}
+			}
+		case "doas", "env", "command", "nohup":
+			idx++
+			for idx < len(toks) && (strings.HasPrefix(toks[idx], "-") || reFlowEnvAssignPrefix.MatchString(toks[idx])) {
+				idx++
+			}
+		case "nice":
+			idx++
+			if idx < len(toks) && (toks[idx] == "-n" || toks[idx] == "--adjustment") {
+				idx += 2
+			} else if idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				idx++
+			}
+		case "timeout":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if (fl == "-s" || fl == "-k") && idx < len(toks) {
+					idx++
+				}
+			}
+			if idx < len(toks) {
+				idx++
+			}
+		default:
+			return idx
+		}
+	}
+	return idx
+}
+
+func lineHasSensitiveToken(cmd string) bool {
+	toks := strings.FieldsFunc(cmd, func(r rune) bool {
+		return r == ' ' || r == '\t' || r == '\n' || r == ';' || r == '|' || r == '&' || r == '=' || r == '<' || r == '>'
+	})
+	for _, tok := range toks {
+		if isFlowSensitivePathToken(tok) {
+			return true
+		}
+	}
+	return false
+}
+
+func isFlowSensitivePathToken(raw string) bool {
+	tok := strings.Trim(strings.TrimSpace(raw), `"'(),;`)
+	if tok == "" {
+		return false
+	}
+	lower := strings.ToLower(tok)
+	if reFlowProcSensitive.MatchString(lower) {
+		return true
+	}
+	if strings.Contains(lower, "/.ssh/id_") || strings.Contains(lower, "/.ssh/authorized_keys") ||
+		strings.HasSuffix(lower, "/.aws/credentials") || strings.HasSuffix(lower, "/.kube/config") ||
+		strings.Contains(lower, "/etc/letsencrypt/live/") || strings.Contains(lower, "/etc/ssl/private/") {
+		return true
+	}
+	switch {
+	case lower == "/etc/shadow", lower == "/etc/gshadow", lower == "/etc/sudoers", strings.HasPrefix(lower, "/etc/sudoers.d/"):
+		return true
+	}
+	if strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".pem") || strings.HasSuffix(lower, ".p12") || strings.HasSuffix(lower, ".pfx") {
+		// Allow safe public-cert mentions only if not a private key; treat .key/.pem/.p12/.pfx conservatively as sensitive.
+		if !strings.Contains(lower, "ca-certificates") && !strings.Contains(lower, "cert.pem") {
+			return true
+		}
+	}
+	return false
+}
+
+// extractRmTargetVars returns variable names used as arguments to recursive/forced `rm` commands in a script.
+func extractRmTargetVars(scriptText string) map[string]bool {
+	vars := make(map[string]bool)
+	for _, line := range splitNormalizedLines(scriptText) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || (strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#!")) {
+			continue
+		}
+		if !strings.Contains(trimmed, "rm") {
+			continue
+		}
+		// Extract rm invocations even inside trap '...' EXIT strings!
+		segments := strings.FieldsFunc(trimmed, func(r rune) bool {
+			return r == ';' || r == '|' || r == '&' || r == '\'' || r == '(' || r == ')' || r == '`'
+		})
+		for _, seg := range segments {
+			toks := strings.Fields(strings.TrimSpace(seg))
+			if len(toks) == 0 {
+				continue
+			}
+			idx := skipFlowWrapperTokens(toks)
+			if idx >= len(toks) {
+				continue
+			}
+			bin := path.Base(strings.Trim(toks[idx], `"'`))
+			if bin != "rm" {
+				continue
+			}
+			hasRF := false
+			for _, a := range toks[idx+1:] {
+				clean := strings.Trim(a, `"'`)
+				if strings.HasPrefix(clean, "-") && (strings.ContainsAny(clean, "rRf") || clean == "--recursive" || clean == "--force") {
+					hasRF = true
+				}
+			}
+			if !hasRF {
+				continue
+			}
+			for _, a := range toks[idx+1:] {
+				for _, m := range reFlowShellVarRef.FindAllStringSubmatch(a, -1) {
+					if len(m) >= 2 && m[1] != "" {
+						vars[m[1]] = true
+					}
+				}
+			}
+		}
+	}
+	return vars
+}
+
+func hasUnsafeRmVarAssignment(addedLines []string, rmVars map[string]bool) bool {
+	for _, line := range addedLines {
+		segments := strings.FieldsFunc(line, func(r rune) bool {
+			return r == ';' || r == '&' || r == '|'
+		})
+		for _, seg := range segments {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			if m := reFlowVarAssign.FindStringSubmatch(seg); len(m) >= 3 {
+				varName := m[1]
+				if rmVars[varName] {
+					rhs := strings.TrimSpace(m[2])
+					if hashIdx := strings.Index(rhs, " #"); hashIdx >= 0 {
+						rhs = strings.TrimSpace(rhs[:hashIdx])
+					}
+					if !reFlowSafeMktempDir.MatchString(rhs) {
+						return true
+					}
+				}
+			}
+		}
+		for _, m := range reFlowPrintfReadAssign.FindAllStringSubmatch(line, -1) {
+			if len(m) >= 2 && rmVars[m[1]] {
+				return true
+			}
+		}
+	}
+	return false
+}

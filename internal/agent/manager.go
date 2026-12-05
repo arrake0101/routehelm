@@ -19,7 +19,8 @@ import (
 )
 
 var (
-	reEphemeralVaultRef = regexp.MustCompile(`vault://ephemeral/[A-Za-z0-9_-]+`)
+	reEphemeralVaultRef     = regexp.MustCompile(`vault://ephemeral/[A-Za-z0-9_-]+`)
+	reAirlockPlaceholderRef = regexp.MustCompile(`\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}`)
 	reAnyVaultRef       = regexp.MustCompile(`vault://[A-Za-z0-9/_-]+`)
 )
 
@@ -319,6 +320,7 @@ func NewManager(
 	}
 	m.caps.renameSessionFn = m.renameSessionWithSource
 	m.caps.hasSessionGrant = m.HasSessionHostL1Grant
+	m.caps.grantSessionHost = m.GrantSessionHostL1
 	m.caps.autoExecWave21Fn = func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(m.scrubAny(payload))
 		return m.executeApprovedWave21HITL(ctx, store.AgentHITLRecord{Kind: kind, PayloadJSON: string(b)})
@@ -368,6 +370,9 @@ func (m *Manager) Close() error {
 	}
 	if m.connectors != nil {
 		defer m.connectors.CloseIdleConnections()
+	}
+	if m.vault != nil {
+		m.vault.ClearAllAirlockSessions()
 	}
 	deadline := time.NewTimer(2 * time.Second)
 	defer deadline.Stop()
@@ -2013,6 +2018,9 @@ func (m *Manager) DeleteSession(ctx context.Context, sessionID string) error {
 		return err
 	}
 	m.RevokeSessionGrants(sid)
+	if m.vault != nil {
+		m.vault.ClearAirlockSession(sid)
+	}
 	m.mu.Lock()
 	delete(m.sessionSendLocks, sid)
 	delete(m.sessionRunSems, sid)
@@ -2095,21 +2103,35 @@ func (m *Manager) cancelSessionActiveRuns(ctx context.Context, sessionID string,
 	return len(toCancel)
 }
 
-func (m *Manager) cleanupTruncatedEphemeralSecrets(kept, deleted []store.ChatMessageRecord) {
+func (m *Manager) cleanupTruncatedEphemeralSecrets(sessionID string, kept, deleted []store.ChatMessageRecord) {
 	if m.vault == nil || len(deleted) == 0 {
 		return
 	}
 	keptRefs := make(map[string]bool)
+	keptAirlockPH := make(map[string]bool)
+	keptHasAirlockActivity := false
 	for _, msg := range kept {
-		for _, ref := range reEphemeralVaultRef.FindAllString(msg.PartsJSON, -1) {
-			keptRefs[ref] = true
-		}
-		for _, ref := range reEphemeralVaultRef.FindAllString(msg.PlainText, -1) {
-			keptRefs[ref] = true
+		for _, src := range []string{msg.PartsJSON, msg.PlainText} {
+			for _, ref := range reEphemeralVaultRef.FindAllString(src, -1) {
+				keptRefs[ref] = true
+			}
+			for _, ph := range reAirlockPlaceholderRef.FindAllString(src, -1) {
+				keptAirlockPH[ph] = true
+				keptHasAirlockActivity = true
+			}
+			if strings.Contains(src, "••••••••") {
+				keptHasAirlockActivity = true
+			}
 		}
 	}
 	seenDeleted := make(map[string]bool)
+	seenDeletedPH := make(map[string]bool)
+	deletedHasAirlockActivity := false
+	seenDeletedUserAirlock := false
 	for _, msg := range deleted {
+		if msg.Role == "user" && (strings.Contains(msg.PlainText, "••••••••") || strings.Contains(msg.PartsJSON, "••••••••") || reAirlockPlaceholderRef.MatchString(msg.PlainText) || reAirlockPlaceholderRef.MatchString(msg.PartsJSON)) {
+			seenDeletedUserAirlock = true
+		}
 		for _, src := range []string{msg.PartsJSON, msg.PlainText} {
 			for _, ref := range reEphemeralVaultRef.FindAllString(src, -1) {
 				if keptRefs[ref] || seenDeleted[ref] {
@@ -2118,7 +2140,24 @@ func (m *Manager) cleanupTruncatedEphemeralSecrets(kept, deleted []store.ChatMes
 				seenDeleted[ref] = true
 				m.vault.DeleteEphemeral(ref)
 			}
+			for _, ph := range reAirlockPlaceholderRef.FindAllString(src, -1) {
+				deletedHasAirlockActivity = true
+				if !seenDeletedUserAirlock && keptHasAirlockActivity {
+					continue
+				}
+				if keptAirlockPH[ph] || seenDeletedPH[ph] {
+					continue
+				}
+				seenDeletedPH[ph] = true
+				m.vault.DeleteAirlockPlaceholder(sessionID, ph)
+			}
+			if strings.Contains(src, "••••••••") {
+				deletedHasAirlockActivity = true
+			}
 		}
+	}
+	if strings.TrimSpace(sessionID) != "" && (len(kept) == 0 || (deletedHasAirlockActivity && !keptHasAirlockActivity)) {
+		m.vault.ClearAirlockSession(sessionID)
 	}
 }
 
@@ -2182,7 +2221,7 @@ func (m *Manager) RewindSession(ctx context.Context, sessionID, fromMessageID st
 		return SessionDetail{}, err
 	}
 
-	m.cleanupTruncatedEphemeralSecrets(keptBefore, deletedMsgs)
+	m.cleanupTruncatedEphemeralSecrets(sid, keptBefore, deletedMsgs)
 
 	detail, err := m.GetSession(ctx, sid)
 	if err != nil {
@@ -2313,6 +2352,64 @@ func (m *Manager) UnreadCronCount(ctx context.Context) int {
 
 // --- Chat & Runs ---
 
+// PreviewPromptAirlock inspects a draft user message locally without mutating Vault state,
+// returning non-sensitive secret previews & suspicious-span flags for the composer UI.
+func (m *Manager) PreviewPromptAirlock(raw string) vault.AirlockResult {
+	return vault.PreviewPromptAirlock(raw, nil)
+}
+
+// UpdateToolResultPart updates an inline tool-result part on an existing assistant message
+// (e.g. when a waiting_choice Runbook card is resolved via inline button click) and broadcasts live SSE.
+func (m *Manager) UpdateToolResultPart(ctx context.Context, sessionID, messageID, toolCallID string, nextResult any) error {
+	sid := strings.TrimSpace(sessionID)
+	mid := strings.TrimSpace(messageID)
+	tcid := strings.TrimSpace(toolCallID)
+	if sid == "" || mid == "" || tcid == "" || m.store == nil {
+		return nil
+	}
+	msgs, err := m.store.ListChatMessages(ctx, sid, true)
+	if err != nil {
+		return err
+	}
+	scrubbedRes := m.scrubAny(nextResult)
+	for i := range msgs {
+		if msgs[i].ID != mid || msgs[i].Role != "assistant" {
+			continue
+		}
+		var parts []UIMessagePart
+		if err := json.Unmarshal([]byte(msgs[i].PartsJSON), &parts); err != nil {
+			return err
+		}
+		var updatedPart *UIMessagePart
+		for pi := range parts {
+			if parts[pi].Type == "tool-result" && parts[pi].ToolCallID == tcid {
+				parts[pi].Result = scrubbedRes
+				parts[pi].Status = "ok"
+				cp := parts[pi]
+				updatedPart = &cp
+			} else if parts[pi].Type == "tool-call" && parts[pi].ToolCallID == tcid {
+				parts[pi].Status = "ok"
+			}
+		}
+		if updatedPart == nil {
+			return nil
+		}
+		b, _ := json.Marshal(m.scrubPartsForPersistence(parts))
+		msgs[i].PartsJSON = string(b)
+		if uerr := m.store.UpdateChatMessage(ctx, m.vault, msgs[i]); uerr != nil {
+			return uerr
+		}
+		m.emit("agent:stream", StreamEvent{
+			SessionID: sid,
+			MessageID: mid,
+			EventType: "part",
+			Part:      updatedPart,
+		})
+		return nil
+	}
+	return nil
+}
+
 func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMessageAck, error) {
 	if m.isClosed() {
 		return SendMessageAck{}, errors.New("agent manager is closed")
@@ -2339,13 +2436,16 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 		}
 	}
 
-	cleanPrompt := m.scrubText(prompt)
-	persistPrompt := redactRawHostText(m.vault, cleanPrompt)
+	// Pre-session preview ensures auto-generated session titles never contain plaintext secrets
+	// (including suspicious unlabeled tokens when the user explicitly clicked SealSuspicious).
+	airlockOpts := vault.AirlockOptions{PromoteSuspicious: in.SealSuspicious}
+	previewAirlock := vault.PreviewPromptAirlockWithOptions(prompt, airlockOpts)
+	safeTitleBase := redactRawHostText(m.vault, m.scrubText(previewAirlock.DisplayText))
 	cleanRefs := m.scrubContextRefs(in.ContextRefs)
 
 	sessionID := strings.TrimSpace(in.SessionID)
 	if sessionID == "" {
-		title := truncateRunes(persistPrompt, 42)
+		title := truncateRunes(safeTitleBase, 42)
 		sess, err := m.CreateSession(ctx, CreateSessionInput{
 			Title:      title,
 			Category:   category,
@@ -2387,7 +2487,8 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 
 	var userMsgID string
 	var retryAssistant *store.ChatMessageRecord
-	if retryID := strings.TrimSpace(in.RetryFromMessageID); retryID != "" {
+	retryID := strings.TrimSpace(in.RetryFromMessageID)
+	if retryID != "" {
 		if m.hasActiveRunForSession(sessionID) {
 			return SendMessageAck{}, fmt.Errorf("%w: cannot retry message in session %s while a run is active", ErrSessionBusy, sessionID)
 		}
@@ -2410,7 +2511,7 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 				if _, terr := m.store.TruncateChatMessagesFromSeq(ctx, sessionID, cp.Seq, false); terr != nil {
 					return SendMessageAck{}, terr
 				}
-				m.cleanupTruncatedEphemeralSecrets(existingMsgs[:i], existingMsgs[i:])
+				m.cleanupTruncatedEphemeralSecrets(sessionID, existingMsgs[:i], existingMsgs[i:])
 				retryAssistant = &cp
 				for j := i - 1; j >= 0; j-- {
 					if existingMsgs[j].Role == "user" {
@@ -2423,8 +2524,39 @@ func (m *Manager) SendMessage(ctx context.Context, in SendMessageInput) (SendMes
 		}
 	}
 
+	cleanPrompt := m.scrubText(previewAirlock.LLMText)
 	if retryAssistant == nil {
-		userParts := []UIMessagePart{{Type: "text", Text: persistPrompt}}
+		// Tokenize literal secrets into session-scoped Option B semantic placeholders AFTER
+		// session validation & busy checks (and skipped on retry) so failed/rejected calls
+		// never leak unreferenced Airlock slots into RAM.
+		var airlockRes vault.AirlockResult
+		if m.vault != nil && retryID == "" {
+			airlockRes = m.vault.TokenizePromptAirlockWithOptions(sessionID, prompt, airlockOpts)
+			for _, h := range airlockRes.Hits {
+				if h.Placeholder != "" {
+					m.vault.AnnotateAirlockPlaceholder(sessionID, h.Placeholder, h.HostHint, h.Hint)
+				}
+			}
+		} else {
+			airlockRes = previewAirlock
+		}
+		persistPrompt := redactRawHostText(m.vault, m.scrubText(airlockRes.DisplayText))
+		cleanPrompt = m.scrubText(airlockRes.LLMText)
+		var persistAirlockHits []vault.AirlockHit
+		if len(airlockRes.Hits) > 0 {
+			persistAirlockHits = make([]vault.AirlockHit, len(airlockRes.Hits))
+			for i, h := range airlockRes.Hits {
+				persistAirlockHits[i] = vault.AirlockHit{
+					Kind:       h.Kind,
+					Confidence: h.Confidence,
+					Hint:       h.Hint,
+					Length:     h.Length,
+					HostHint:   h.HostHint,
+				}
+			}
+		}
+
+		userParts := []UIMessagePart{{Type: "text", Text: persistPrompt, AirlockHits: persistAirlockHits}}
 		userPartsJSON, _ := json.Marshal(m.scrubAny(userParts))
 		refsJSON, _ := json.Marshal(cleanRefs)
 
@@ -2669,8 +2801,6 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 
 	llmMsgs := m.buildLLMMessages(ctx, sessionID, replyLocale, in.ContextRefs)
 	if in.Prompt != "" && len(llmMsgs) > 0 && llmMsgs[len(llmMsgs)-1].Role == "user" && !strings.Contains(llmMsgs[len(llmMsgs)-1].Content, in.Prompt) {
-		// Preserve current-turn raw host paste in memory only (already redacted on disk in SQLite)
-		// so the LLM can pass credentials to vps_create_host for direct Vault encryption.
 		curText := m.scrubText(in.Prompt)
 		if idx := strings.Index(llmMsgs[len(llmMsgs)-1].Content, "\nAttached context references:\n"); idx >= 0 {
 			llmMsgs[len(llmMsgs)-1].Content = curText + llmMsgs[len(llmMsgs)-1].Content[idx:]
@@ -2841,8 +2971,16 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			parts[callIdx].DurationMs = outcome.DurationMs
 			parts[callIdx].ReadOnly = outcome.ReadOnly
 
-			if canonicalToolName(tc.Name) == "vps_create_host" && toolErr == nil {
+			if (canonicalToolName(tc.Name) == "vps_create_host" || canonicalToolName(tc.Name) == "vps_update_host") && toolErr == nil {
 				parts[callIdx].Args = sanitizeToolCallArgs(m.vault, tc.Name, parts[callIdx].Args)
+				if canonicalToolName(tc.Name) == "vps_create_host" {
+					if resMap, ok := outcome.Result.(map[string]any); ok {
+						if createdID := strings.TrimSpace(stringArg(resMap, "hostId")); createdID != "" {
+							hostIDs = uniqueStrings(append(hostIDs, createdID))
+							_ = m.store.UpdateChatSessionRuntimeMeta(ctx, sessionID, in.ProviderID, in.ModelID, hostIDs)
+						}
+					}
+				}
 				m.scrubSessionStoredCredentials(ctx, sessionID, userMsgID)
 				for mi := range llmMsgs {
 					llmMsgs[mi].Content = m.scrubText(llmMsgs[mi].Content)
@@ -3120,7 +3258,7 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 			sys.WriteString("Use vps_facts_read for HostFacts, manual tags, 6-dim autoTags (net_env/ip_type/ip_risk/unlock/speed/probe, e.g. 原生IP, 高速, 待装探针, 探针在线), and mutedAutoTags; probe_telemetry_read for zero-SSH live metrics; vps_direct_nic_probe for direct-NIC TCP checks. ")
 		}
 		if caps.VPSManage {
-			sys.WriteString("For vps_create_host, omit secret to open inline Vault card (or pass pasted secret/rawText, or credRef=\"vault://ephemeral/<id>\" from connectors); use vps_update_host for metadata/tags/mutedAutoTags/SSH routing (mutedAutoTags never overwrites manual tags), vps_rotate_credential (or rotateCredential=true) to rotate SSH creds, probe_hub_manage (cfTokenSecretRef via vault_request_secret kind=\"probe_secret\") for Probe Hub, and terminal_snippet_manage for SSH snippets. ")
+			sys.WriteString("For vps_create_host/vps_update_host, Airlock pre-tokenizes pasted secrets as {{SSH_PASSWORD_1}}/{{SSH_PRIVATE_KEY_1}} (connectors: vault://ephemeral/<id>) — pass credRef directly (strict tool-bound dereference only; never pass placeholders to ssh_exec/sftp_write/flow_upsert/connector_http_call). Omit credRef/secret to open the Vault card when none was provided. On AUTH_FAILED/Permission denied, do 0 retries (anti-fail2ban) and ask to update via vps_rotate_credential/vps_update_host. Use vps_update_host (mutedAutoTags preserves manual tags), probe_hub_manage, and terminal_snippet_manage. ")
 		}
 		if caps.VaultInput {
 			sys.WriteString("Use vault_request_secret(kind, label, description) for any sensitive credential to obtain an opaque vault:// handle. ")
@@ -3149,7 +3287,7 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 			sys.WriteString("Use flow_upsert (L0 local draft w/ .rh-undo/ snapshot, vault:// secrets only). ")
 		}
 		if caps.WorkflowDispatch {
-			sys.WriteString("Use flow_run (read-only/trusted codeDigest runs immediately; untrusted writes return L2 line-level Diff card). ")
+			sys.WriteString("Use flow_run (direct Runbook exec with codeDigest tracking, zero review gate): for standardized onboarding ('标准化流程'/'上线'), run slug=\"vps-onboarding\" with hostIds=[createdHostId] after vps_create_host. On status=\"waiting_choice\", let user choose and resume with retryRunId=runId, startFromStepId=\"03-reconcile-singbox\", params={\"reconcile_action\":\"reuse\"|\"reinstall\"}. On failure (diagnostics.failedStepId), repair within <=2 attempts resuming from startFromStepId=failedStepId. ")
 		}
 		sys.WriteByte('\n')
 	}
@@ -3347,6 +3485,37 @@ func (m *Manager) buildLLMMessages(ctx context.Context, sessionID, replyLocale s
 				out[lastIdx].Content += hydrated
 			} else {
 				out = append(out, LLMMessage{Role: "system", Content: strings.TrimSpace(hydrated)})
+			}
+		}
+	}
+	if m.vault != nil {
+		if activePH := m.vault.ListActiveAirlockPlaceholders(sessionID); len(activePH) > 0 {
+			var sb strings.Builder
+			sb.WriteString("Active session Airlock placeholders (unpromoted; pass verbatim ONLY to vps_create_host or vps_update_host):")
+			for _, p := range activePH {
+				sb.WriteString("\n- ")
+				sb.WriteString(p.Placeholder)
+				if p.Kind != "" {
+					sb.WriteString(" [")
+					sb.WriteString(p.Kind)
+					sb.WriteByte(']')
+				}
+				if p.HostHint != "" {
+					sb.WriteString(" host=")
+					sb.WriteString(p.HostHint)
+				}
+				if p.Hint != "" {
+					sb.WriteString(" preview=")
+					sb.WriteString(p.Hint)
+				}
+			}
+			hintMsg := LLMMessage{Role: "system", Content: sb.String()}
+			if len(out) > 1 && out[len(out)-1].Role == "user" {
+				last := out[len(out)-1]
+				out[len(out)-1] = hintMsg
+				out = append(out, last)
+			} else {
+				out = append(out, hintMsg)
 			}
 		}
 	}

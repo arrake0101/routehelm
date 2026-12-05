@@ -157,6 +157,12 @@ export interface FlowListItemDTO {
     "trusted": boolean;
     "trustedDigest"?: string;
     "trustedAt"?: string;
+    "trustMode"?: string;
+    "trustedBy"?: string;
+    "lastAppActor"?: string;
+    "importUnreviewed"?: boolean;
+    "riskTier"?: string;
+    "escalationReasons"?: string[] | null;
     "binding"?: flow$0.FlowBinding | null;
     "schedules": flow$0.FlowSchedule[] | null;
     "lastRun"?: flow$0.FlowRunRecord | null;
@@ -277,6 +283,22 @@ export interface QuitGuardStatus {
     "counts": updater$0.ActiveTaskCounts;
 }
 
+export interface ResolveFlowChoiceRequest {
+    "slug": string;
+    "runId": string;
+    "hostId"?: string;
+    "stepId"?: string;
+    "onlyStepId"?: boolean;
+
+    /**
+     * "reuse" | "reinstall"
+     */
+    "choice": string;
+    "sessionId"?: string;
+    "messageId"?: string;
+    "toolCallId"?: string;
+}
+
 export interface RunFlowRequest {
     "slug": string;
     "hostIdsOverride"?: string[] | null;
@@ -286,6 +308,8 @@ export interface RunFlowRequest {
     "startFromStepId"?: string;
     "retryRunId"?: string;
     "trustCodeDigest"?: string;
+    "expectedDigest"?: string;
+    "autoTrustBy"?: string;
     "triggerSource"?: string;
 }
 

@@ -1,0 +1,10 @@
+{
+  "upstreamRepo": "yetone/magpie",
+  "upstreamPath": "internal/redact",
+  "license": "MIT",
+  "baselineSha": "6132c2f209ca1ba492564c23c9af2bd1f50a1a04",
+  "baselineCommitDate": "2026-12-02T08:15:25Z",
+  "baselineSubject": "masking: count the placeholders an answer could not put back (#8214)",
+  "localTarget": "internal/vault/airlock.go",
+  "notes": "RouteHelm adapts CJK/English named secret rules, false-positive filters (fieldvalue.go/model.go), and Phase-2 local model detector hooks for VPS/SSH credential airlock without copying unrelated personal-ID/bank-card/BIP39 bloat."
+}

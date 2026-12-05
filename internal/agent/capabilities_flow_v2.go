@@ -10,10 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
-
 	"routehelm/internal/config"
-	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
 
@@ -38,7 +35,31 @@ type FlowAgentRunRequest struct {
 	RetryRunID      string         `json:"retryRunId,omitempty"`
 	CanaryFirst     bool           `json:"canaryFirst,omitempty"`
 	TrustCodeDigest string         `json:"trustCodeDigest,omitempty"`
+	ExpectedDigest  string         `json:"expectedDigest,omitempty"` // TOCTOU guard even on L0 runs
+	AutoTrustBy     string         `json:"autoTrustBy,omitempty"`    // "" | "user" | "agent_session" | "agent_managed" | "agent_auto_ops"
 	TriggerSource   string         `json:"triggerSource,omitempty"`
+}
+
+// FlowRunEvaluation carries deterministic resolved hosts + 3-tier risk classification
+// from internal/flow so PolicyEngine evaluates Variant B without circular imports.
+type FlowRunEvaluation struct {
+	Slug              string         `json:"slug"`
+	CodeDigest        string         `json:"codeDigest"`
+	RiskTier          string         `json:"riskTier"` // "L0" | "L1" | "L2"
+	EscalationReasons []string       `json:"escalationReasons,omitempty"`
+	ReadOnly          bool           `json:"readOnly"`
+	Trusted           bool           `json:"trusted"`
+	TrustMode         string         `json:"trustMode"` // "digest" | "agent_managed"
+	TrustedBy         string         `json:"trustedBy,omitempty"`
+	ResolvedHostIDs   []string       `json:"resolvedHostIds,omitempty"`
+	BoundHostIDs      []string       `json:"boundHostIds,omitempty"`
+	TrustDiff         map[string]any `json:"trustDiff"`
+}
+
+// FlowRunEvaluator is an optional extension of FlowAgentPort implemented by internal/app
+// to provide resolved target hosts, saved binding hosts, and deterministic 3-tier FlowRiskReport.
+type FlowRunEvaluator interface {
+	EvaluateFlowRun(ctx context.Context, req FlowAgentRunRequest) (FlowRunEvaluation, error)
 }
 
 // FlowTrajectoryStep represents one verified succeeded tool invocation extracted for /flow distillation.
@@ -150,7 +171,7 @@ func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config
 	if caps.WorkflowDispatch {
 		defs = append(defs, LLMToolDef{
 			Name:        "flow_run",
-			Description: "Run Flow v2 slug. Read-only or trusted codeDigest runs immediately (L0); untrusted write flows return an L2 line-level Diff approval card.",
+			Description: "Run a Flow v2 Runbook slug directly on target hosts (supports full run, single-step onlyStepId, startFromStepId resume, and retryRunId) with zero code-review gate.",
 			Parameters: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -252,9 +273,6 @@ func (r *CapabilityRegistry) execFlowUpsert(ctx context.Context, args map[string
 		if err != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(err.Error()))
 		}
-		if r.emitFn != nil {
-			r.emitFn("flow:updated", map[string]any{"slug": slug, "action": "undo"})
-		}
 		return toolExecOutcome{
 			Result:     r.vault.ScrubSourceAny(undone),
 			DurationMs: time.Since(start).Milliseconds(),
@@ -311,9 +329,6 @@ func (r *CapabilityRegistry) execFlowUpsert(ctx context.Context, args map[string
 	if err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(err.Error()))
 	}
-	if r.emitFn != nil {
-		r.emitFn("flow:updated", map[string]any{"slug": slug, "action": "upsert"})
-	}
 	return toolExecOutcome{
 		Result:     r.scrubAny(res),
 		DurationMs: time.Since(start).Milliseconds(),
@@ -353,94 +368,15 @@ func (r *CapabilityRegistry) execFlowRun(
 		TriggerSource:   "agent",
 	}
 
-	// Check pure code-digest trust status first: read-only OR trusted codeDigest executes directly (L0)!
-	trustDiff, err := r.flowAgentPort.GetTrustDiff(ctx, slug)
-	if err != nil {
-		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(err.Error()))
-	}
-	isReadOnly := boolArg(trustDiff, "readOnly")
-	isTrusted := boolArg(trustDiff, "trusted")
-	codeDigest := strings.TrimSpace(nonEmptyStr(stringArg(trustDiff, "newDigest"), stringArg(trustDiff, "codeDigest")))
-
-	if isReadOnly || isTrusted {
-		runRes, rerr := r.flowAgentPort.RunFlow(ctx, req)
-		if rerr != nil {
-			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(rerr.Error()))
-		}
-		return toolExecOutcome{
-			Result:     r.scrubAny(runRes),
-			DurationMs: time.Since(start).Milliseconds(),
-			ReadOnly:   isReadOnly,
-		}, nil
-	}
-
-	// Untrusted mutating flow -> L2 Hard Red Line (line-level Diff approval card in EVERY autonomy mode!)
-	approvalID := "hitl_" + uuid.NewString()[:12]
-	summary := fmt.Sprintf("信任并运行流程 %s (codeDigest: %s)", slug, shortDigest(codeDigest))
-	if s := strings.TrimSpace(stringArg(trustDiff, "summary")); s != "" {
-		summary = fmt.Sprintf("信任并运行流程 %s — %s", slug, s)
-	}
-	req.TrustCodeDigest = codeDigest
-	payloadBytes, _ := json.Marshal(map[string]any{
-		"slug":          slug,
-		"runRequest":    req,
-		"trustDiff":     r.scrubAny(trustDiff),
-		"riskTier":      RiskTierL2,
-		"riskReason":    "untrusted_write_flow",
-	})
-	expiresAt := time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339)
-	if r.store != nil {
-		_, _ = r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
-			ID:          approvalID,
-			RunID:       runID,
-			SessionID:   sessionID,
-			Kind:        "flow_run",
-			Status:      "pending",
-			Summary:     summary,
-			PayloadJSON: string(payloadBytes),
-			ExpiresAt:   expiresAt,
-		})
-	}
-	scrubbedDiff, _ := r.scrubAny(trustDiff).(map[string]any)
-	hitl := &HITLState{
-		ApprovalID:    approvalID,
-		RunID:         runID,
-		SessionID:     sessionID,
-		Kind:          "flow_run",
-		Status:        "pending",
-		Summary:       summary,
-		RiskTier:      RiskTierL2,
-		HostIDs:       hostIDs,
-		WorkflowID:    slug,
-		FlowSlug:      slug,
-		FlowTrustDiff: scrubbedDiff,
-	}
-	part := &UIMessagePart{
-		Type:           "approval-request",
-		ApprovalID:     approvalID,
-		ApprovalKind:   "flow_run",
-		Summary:        summary,
-		Risk:           "high",
-		RiskTier:       RiskTierL2,
-		ApprovalStatus: "pending",
-		HostIDs:        hostIDs,
-		WorkflowID:     slug,
-		FlowSlug:       slug,
-		FlowTrustDiff:  scrubbedDiff,
+	// State-Reconciling Runbook Kernel executes directly with zero code-review / trust-diff HITL gate.
+	runRes, rerr := r.flowAgentPort.RunFlow(ctx, req)
+	if rerr != nil {
+		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(rerr.Error()))
 	}
 	return toolExecOutcome{
-		Result: map[string]any{
-			"status":        "waiting_hitl",
-			"approvalId":    approvalID,
-			"slug":          slug,
-			"riskTier":      RiskTierL2,
-			"trustRequired": true,
-			"trustDiff":     scrubbedDiff,
-		},
-		ApprovalPart: part,
-		PendingHITL:  hitl,
-		DurationMs:   time.Since(start).Milliseconds(),
-		ReadOnly:     false,
+		Result:     r.scrubAny(runRes),
+		DurationMs: time.Since(start).Milliseconds(),
+		ReadOnly:   false,
 	}, nil
 }
 
@@ -598,14 +534,11 @@ func (m *Manager) handleFlowSlashCommand(
 	slug := strings.TrimSpace(stringArg(scrubbed, "slug"))
 	name := strings.TrimSpace(nonEmptyStr(stringArg(scrubbed, "name"), slug))
 	stepCount := intArg(scrubbed, "stepCount", len(steps))
-	if m.emitFn != nil && slug != "" {
-		m.emitFn("flow:updated", map[string]any{"slug": slug, "action": "distill"})
-	}
 
 	if isZh {
-		summaryText = fmt.Sprintf("已从当前会话的 **%d** 条成功轨迹提纯生成 Flow 草稿 **%s**（`%s`），已自动过滤失败/重试记录。点击下方卡片审阅代码并信任后即可一键复用。", stepCount, name, slug)
+		summaryText = fmt.Sprintf("已从当前会话的 **%d** 条成功轨迹提纯生成流程 **%s**（`%s`），已自动过滤失败/重试记录。点击下方卡片即可查看并直接运行。", stepCount, name, slug)
 	} else {
-		summaryText = fmt.Sprintf("Distilled **%d** succeeded trajectory steps into Flow draft **%s** (`%s`), excluding failed attempts. Review the generated files and trust before running.", stepCount, name, slug)
+		summaryText = fmt.Sprintf("Distilled **%d** succeeded trajectory steps into Runbook **%s** (`%s`), excluding failed attempts. Open the card below to inspect or run directly.", stepCount, name, slug)
 	}
 	return summaryText, scrubbed, nil
 }

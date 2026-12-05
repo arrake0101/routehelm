@@ -4,6 +4,9 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as config$0 from "../config/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as vault$0 from "../vault/models.js";
 
 export interface CapabilityMeta {
     "key": string;
@@ -310,6 +313,7 @@ export interface SendMessageInput {
     "scenario"?: string;
     "retryFromMessageId"?: string;
     "interrupt"?: boolean;
+    "sealSuspicious"?: boolean;
 }
 
 export interface SessionDTO {
@@ -381,6 +385,7 @@ export interface UIMessagePart {
      * text / reasoning
      */
     "text"?: string;
+    "airlockHits"?: vault$0.AirlockHit[] | null;
 
     /**
      * tool-call / tool-result

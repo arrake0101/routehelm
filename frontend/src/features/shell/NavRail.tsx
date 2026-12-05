@@ -7,6 +7,7 @@ import {
   SettingsIcon,
   Share2Icon,
   ShieldCheckIcon,
+  SparklesIcon,
   WaypointsIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -14,7 +15,7 @@ import { memo } from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
-export type ActiveRoute = 'hosts' | 'monitor' | 'workflows' | 'subscriptions' | 'proxy' | 'settings';
+export type ActiveRoute = 'hosts' | 'agent' | 'monitor' | 'workflows' | 'subscriptions' | 'proxy' | 'settings';
 
 export interface ActiveSessionItem {
   sessionId: string;
@@ -175,6 +176,17 @@ function NavRailImpl({
         />
         <RailItem
           expanded={expanded}
+          label={t('core.shell.nav.agentWorkspace')}
+          active={activeRoute === 'agent'}
+          ariaCurrent={activeRoute === 'agent' ? 'page' : undefined}
+          badgeDot={hasAgentUnread && activeRoute !== 'agent'}
+          onClick={() => onSelectRoute('agent')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('agent') : undefined}
+          icon={<SparklesIcon className="h-4 w-4 shrink-0" />}
+          testId="rail-agent-workspace"
+        />
+        <RailItem
+          expanded={expanded}
           label={tFallback('core.shell.nav.monitor', '监控大盘', 'Monitor')}
           active={activeRoute === 'monitor'}
           ariaCurrent={activeRoute === 'monitor' ? 'page' : undefined}
@@ -272,9 +284,9 @@ function NavRailImpl({
           expanded={expanded}
           label={t('core.shell.nav.agent')}
           shortcut="Ctrl+J"
-          agentActive={agentDrawerOpen}
-          ariaExpanded={agentDrawerOpen}
-          badgeDot={hasAgentUnread}
+          agentActive={activeRoute !== 'agent' && agentDrawerOpen}
+          ariaExpanded={activeRoute === 'agent' ? undefined : agentDrawerOpen}
+          badgeDot={activeRoute !== 'agent' && hasAgentUnread}
           onClick={onToggleAgentDrawer}
           onIntent={onPrefetchAgent}
           icon={<BotIcon className="h-4 w-4 shrink-0" />}

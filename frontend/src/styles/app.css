@@ -64,6 +64,19 @@
 
 /* Wave 10: Streamdown / Markdown surface defaults inside 376px Agent drawer (layered so Tailwind utilities always win) */
 @layer base {
+  :where(
+    button,
+    a,
+    select,
+    input,
+    textarea,
+    [role="button"],
+    [tabindex]:not([tabindex="-1"])
+  ):focus-visible {
+    outline: 2px solid var(--rh-primary);
+    outline-offset: 2px;
+  }
+
   .rh-streamdown {
     min-width: 0;
     max-width: 100%;
@@ -78,7 +91,7 @@
 
   .rh-streamdown table {
     border-collapse: collapse;
-    font-size: 11.5px;
+    font-size: 12px;
   }
 
   .rh-streamdown th,
@@ -178,6 +191,20 @@
   animation: rh-tick-flash 750ms ease-out 1;
 }
 
+@keyframes rh-spin-smooth {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.rh-spin {
+  animation: rh-spin-smooth 0.9s linear infinite;
+}
+
+.rh-bar-fill {
+  transition: width 0.35s ease;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rh-text-shimmer {
     animation: none;
@@ -201,7 +228,12 @@
     transform: none;
   }
 
-  .rh-tick-flash {
+  .rh-tick-flash,
+  .rh-spin {
     animation: none;
+  }
+
+  .rh-bar-fill {
+    transition: none;
   }
 }

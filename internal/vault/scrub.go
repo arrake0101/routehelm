@@ -277,6 +277,11 @@ func isSafeTemplatePlaceholder(val string) bool {
 	return strings.Contains(trimmed, "{{vault://")
 }
 
+func isAlreadyMaskedBullet(val string) bool {
+	trimmed := strings.TrimSpace(val)
+	return trimmed != "" && strings.Trim(trimmed, "•") == ""
+}
+
 // ScrubBytesInPlace redacts any registered plaintext secrets, ephemeral secrets, PEM blocks,
 // URL credentials, Authorization/Cookie tokens, or known API tokens inside a binary buffer
 // (such as encoding/gob checkpoint bytes) using EXACT equal-byte-length '*' masks so binary
@@ -289,13 +294,16 @@ func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
 	copy(out, data)
 	scrubbed := false
 
-	// Collect opaque vault:// / cred_* handle spans only when prefixes appear in buffer.
+	// Collect opaque vault:// / cred_* / Option B Airlock placeholder spans only when prefixes appear in buffer.
 	var preservedSpans [][]int
 	if bytes.Contains(out, []byte("vault://")) {
 		preservedSpans = reVaultHandle.FindAllIndex(out, -1)
 	}
 	if bytes.Contains(out, []byte("cred_")) {
 		preservedSpans = append(preservedSpans, reLegacyCred.FindAllIndex(out, -1)...)
+	}
+	if bytes.Contains(out, []byte("{{")) {
+		preservedSpans = append(preservedSpans, reAirlockPlaceholder.FindAllIndex(out, -1)...)
 	}
 	overlapsPreserved := func(start, end int) bool {
 		for _, sp := range preservedSpans {
@@ -314,7 +322,7 @@ func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
 			return
 		}
 		seg := string(out[start:end])
-		if IsAnyVaultRef(seg) || reLegacyCred.MatchString(seg) || strings.HasPrefix(seg, "[REDACTED") {
+		if IsAnyVaultRef(seg) || IsAirlockPlaceholder(seg) || reLegacyCred.MatchString(seg) || strings.HasPrefix(seg, "[REDACTED") {
 			return
 		}
 		for i := start; i < end; i++ {
@@ -357,7 +365,7 @@ func (v *Vault) ScrubBytesInPlace(data []byte, extra ...string) ([]byte, bool) {
 		}
 		for _, ex := range extra {
 			ex = strings.TrimSpace(ex)
-			if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
+			if len(ex) >= 4 && !IsAnyVaultRef(ex) && !IsAirlockPlaceholder(ex) && !reLegacyCred.MatchString(ex) {
 				combined = append(combined, ex)
 			}
 		}
@@ -429,7 +437,7 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 		ephSnap = v.getEphemeralScrubSnapshot()
 	}
 
-	// Preserve opaque handles with temporary unique markers only when present.
+	// Preserve opaque handles and Option B semantic placeholders with temporary unique markers only when present.
 	var preserved []string
 	masked := text
 	if strings.Contains(masked, "vault://") {
@@ -441,6 +449,13 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 	}
 	if strings.Contains(masked, "cred_") {
 		masked = reLegacyCred.ReplaceAllStringFunc(masked, func(m string) string {
+			idx := len(preserved)
+			preserved = append(preserved, m)
+			return fmt.Sprintf("\x00RHV%d\x00", idx)
+		})
+	}
+	if strings.Contains(masked, "{{") {
+		masked = reAirlockPlaceholder.ReplaceAllStringFunc(masked, func(m string) string {
 			idx := len(preserved)
 			preserved = append(preserved, m)
 			return fmt.Sprintf("\x00RHV%d\x00", idx)
@@ -462,7 +477,7 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 		}
 		for _, ex := range extra {
 			ex = strings.TrimSpace(ex)
-			if len(ex) >= 4 && !IsAnyVaultRef(ex) && !reLegacyCred.MatchString(ex) {
+			if len(ex) >= 4 && !IsAnyVaultRef(ex) && !IsAirlockPlaceholder(ex) && !reLegacyCred.MatchString(ex) {
 				dynamicSecrets = append(dynamicSecrets, ex)
 			}
 		}
@@ -495,21 +510,20 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 		}
 	}
 	if strings.Contains(masked, "://") && strings.IndexByte(masked, '@') >= 0 {
-		if includeKVHeuristics {
-			masked = reURLCreds.ReplaceAllString(masked, "${1}${2}:"+RedactedPlaceholder+"@${4}")
-		} else {
-			masked = reURLCreds.ReplaceAllStringFunc(masked, func(full string) string {
-				m := reURLCreds.FindStringSubmatch(full)
-				if len(m) < 5 {
-					return full
-				}
-				pass := m[3]
-				if strings.Contains(pass, "$") || strings.Contains(pass, "{{") || strings.Contains(pass, "\x00RHV") || strings.HasPrefix(pass, "[REDACTED") {
-					return full
-				}
-				return m[1] + m[2] + ":" + RedactedPlaceholder + "@" + m[4]
-			})
-		}
+		masked = reURLCreds.ReplaceAllStringFunc(masked, func(full string) string {
+			m := reURLCreds.FindStringSubmatch(full)
+			if len(m) < 5 {
+				return full
+			}
+			pass := m[3]
+			if strings.Contains(pass, "\x00RHV") || strings.HasPrefix(pass, "[REDACTED") || isAlreadyMaskedBullet(pass) {
+				return full
+			}
+			if !includeKVHeuristics && (strings.Contains(pass, "$") || strings.Contains(pass, "{{")) {
+				return full
+			}
+			return m[1] + m[2] + ":" + RedactedPlaceholder + "@" + m[4]
+		})
 	}
 	if containsASCIIFold(masked, "bearer") || containsASCIIFold(masked, "authorization") {
 		masked = reAuthHeader.ReplaceAllStringFunc(masked, func(full string) string {
@@ -554,7 +568,7 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 					if !isSensitiveFieldName(keyName) {
 						return full
 					}
-					if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || isSafeTemplatePlaceholder(val) {
+					if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || isSafeTemplatePlaceholder(val) || isAlreadyMaskedBullet(val) {
 						return full
 					}
 					return m[1] + RedactedPlaceholder + m[4]
@@ -586,7 +600,7 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 				} else {
 					val = m[7]
 				}
-				if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || isSafeTemplatePlaceholder(val) {
+				if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || isSafeTemplatePlaceholder(val) || isAlreadyMaskedBullet(val) {
 					return full
 				}
 				lv := strings.ToLower(strings.TrimSpace(val))
@@ -615,7 +629,7 @@ func (v *Vault) scrubText(text string, includeKVHeuristics bool, extra ...string
 					return full
 				}
 				val := m[2]
-				if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") {
+				if strings.Contains(val, "\x00RHV") || strings.HasPrefix(val, "[REDACTED") || isAlreadyMaskedBullet(val) {
 					return full
 				}
 				idx := strings.Index(full, val)
@@ -1060,7 +1074,7 @@ func (v *Vault) scrubSensitiveCollection(rv reflect.Value, sourceMode bool, extr
 }
 
 func shouldRedactFieldString(s string) bool {
-	return s != "" && !IsAnyVaultRef(s) && !strings.HasPrefix(s, "[REDACTED") && !isSafeTemplatePlaceholder(s)
+	return s != "" && !IsAnyVaultRef(s) && !strings.HasPrefix(s, "[REDACTED") && !isSafeTemplatePlaceholder(s) && !isAlreadyMaskedBullet(s)
 }
 
 func mapStringField(rv reflect.Value, key string) string {

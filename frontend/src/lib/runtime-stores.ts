@@ -1,7 +1,9 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import type { LogEntry } from './bridge';
+import type { HostRecord, LogEntry } from './bridge';
 import type {
+  CFPanelServerDTO,
   HostTelemetryFrame,
+  MonitorSnapshotDTO,
   ProbeHubStatus,
   ProbeTelemetryEvent,
   TelemetrySparklinePoint,
@@ -13,6 +15,8 @@ const MAX_LOG_ENTRIES = 200;
 const MAX_SPARKLINE_POINTS = 1440;
 const EMPTY_TELEMETRY_MAP: Record<string, HostTelemetryFrame> = {};
 const EMPTY_LOGS: LogEntry[] = [];
+const EMPTY_HOSTS: HostRecord[] = [];
+const EMPTY_PANEL_SERVERS: CFPanelServerDTO[] = [];
 
 const noopSubscribe = (): (() => void) => () => {};
 
@@ -27,6 +31,10 @@ let telemetryAllDirtyWhileHidden = false;
 const telemetryHostsDirtyWhileHidden = new Set<string>();
 let hubStatusDirtyWhileHidden = false;
 let proxyTrafficDirtyWhileHidden = false;
+let hostsDirtyWhileHidden = false;
+let panelServersDirtyWhileHidden = false;
+let monitorMetaDirtyWhileHidden = false;
+const probeStagesDirtyWhileHidden = new Set<string>();
 
 function ensureVisibilityListener(): void {
   if (visibilityBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
@@ -173,8 +181,70 @@ export function isBogusTelemetryHostId(hostId: string | undefined | null): boole
 }
 
 let telemetrySnapshot: Record<string, HostTelemetryFrame> = EMPTY_TELEMETRY_MAP;
+const hostLastSeq = new Map<string, number>();
+let lastTrackedHubEndpoint = '';
 const telemetryAllListeners = new Set<Listener>();
 const telemetryHostListeners = new Map<string, Set<Listener>>();
+
+function parseReportedAtMs(raw: string | undefined): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function mergeIncomingTelemetryFrame(
+  prev: HostTelemetryFrame | undefined,
+  incoming: HostTelemetryFrame,
+  eventType: ProbeTelemetryEvent['eventType'] | 'snapshot_init' | 'telemetry_delta',
+  incomingSeq: number,
+): { frame: HostTelemetryFrame; changed: boolean } {
+  const isSnapshotInit = eventType === 'snapshot_init';
+  const isHistoryBackfill = eventType === 'history_backfill';
+  const mergedSparkline = mergeSparklinePoints(
+    prev?.sparkline,
+    incoming.sparkline,
+    isSnapshotInit,
+  );
+
+  // Historical backfill must NEVER regress live scalars when a live frame already exists.
+  if (isHistoryBackfill && prev) {
+    if (mergedSparkline === prev.sparkline) {
+      return { frame: prev, changed: false };
+    }
+    return { frame: { ...prev, sparkline: mergedSparkline }, changed: true };
+  }
+
+  const prevSeq = hostLastSeq.get(incoming.hostId) ?? 0;
+  let keepPrevScalars = false;
+  if (prev) {
+    if (incomingSeq > 0 && prevSeq > 0 && incomingSeq < prevSeq) {
+      keepPrevScalars = true;
+    } else if (incomingSeq === 0 && prev.online && incoming.online) {
+      const prevMs = parseReportedAtMs(prev.reportedAt);
+      const incMs = parseReportedAtMs(incoming.reportedAt);
+      if (prevMs > 0 && incMs > 0 && incMs < prevMs) {
+        keepPrevScalars = true;
+      }
+    }
+  }
+
+  if (incomingSeq > prevSeq) {
+    hostLastSeq.set(incoming.hostId, incomingSeq);
+  }
+
+  if (keepPrevScalars && prev) {
+    if (mergedSparkline === prev.sparkline) {
+      return { frame: prev, changed: false };
+    }
+    return { frame: { ...prev, sparkline: mergedSparkline }, changed: true };
+  }
+
+  const mergedFrame =
+    mergedSparkline === incoming.sparkline
+      ? incoming
+      : { ...incoming, sparkline: mergedSparkline };
+  return { frame: mergedFrame, changed: true };
+}
 
 function mergePointFields(
   base: TelemetrySparklinePoint,
@@ -336,15 +406,19 @@ export function subscribeHostTelemetry(hostId: string, listener: Listener): () =
   };
 }
 
-export function setInitialTelemetry(frames: HostTelemetryFrame[]): void {
+export function setInitialTelemetry(frames: HostTelemetryFrame[], seq = 0): void {
   if (!Array.isArray(frames) || frames.length === 0) return;
   const next: Record<string, HostTelemetryFrame> = { ...telemetrySnapshot };
   const changed: string[] = [];
+  const validSeq = typeof seq === 'number' && Number.isFinite(seq) && seq > 0 ? seq : 0;
   for (const frame of frames) {
     if (!frame?.hostId || isBogusTelemetryHostId(frame.hostId)) continue;
     // Do not overwrite fresher live SSE frames with stale initial fetch
     if (!next[frame.hostId]) {
       next[frame.hostId] = frame;
+      if (validSeq > 0) {
+        hostLastSeq.set(frame.hostId, validSeq);
+      }
       changed.push(frame.hostId);
     }
   }
@@ -354,34 +428,7 @@ export function setInitialTelemetry(frames: HostTelemetryFrame[]): void {
 }
 
 export function applyTelemetryEvent(parsed: ProbeTelemetryEvent): void {
-  if (parsed.status) {
-    setProbeHubStatus(parsed.status);
-  }
-  const frames = Array.isArray(parsed.frames) ? parsed.frames : [];
-  if (frames.length === 0) return;
-
-  const isSnapshotInit = parsed.eventType === 'snapshot_init';
-  const next: Record<string, HostTelemetryFrame> = { ...telemetrySnapshot };
-  const changed: string[] = [];
-
-  for (const incoming of frames) {
-    if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
-    const prev = telemetrySnapshot[incoming.hostId];
-    const mergedSparkline = mergeSparklinePoints(
-      prev?.sparkline,
-      incoming.sparkline,
-      isSnapshotInit,
-    );
-    next[incoming.hostId] =
-      mergedSparkline === incoming.sparkline
-        ? incoming
-        : { ...incoming, sparkline: mergedSparkline };
-    changed.push(incoming.hostId);
-  }
-
-  if (changed.length === 0) return;
-  telemetrySnapshot = next;
-  emitTelemetry(changed);
+  applyTelemetryEventsBatch([parsed]);
 }
 
 export function applyTelemetryFramesBatch(
@@ -390,19 +437,15 @@ export function applyTelemetryFramesBatch(
 ): void {
   const next: Record<string, HostTelemetryFrame> = { ...telemetrySnapshot };
   const changed: string[] = [];
+  const eventType = isSnapshotInit ? 'snapshot_init' : 'telemetry_delta';
   for (const incoming of frames) {
     if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
     const prev = next[incoming.hostId];
-    const mergedSparkline = mergeSparklinePoints(
-      prev?.sparkline,
-      incoming.sparkline,
-      isSnapshotInit,
-    );
-    next[incoming.hostId] =
-      mergedSparkline === incoming.sparkline
-        ? incoming
-        : { ...incoming, sparkline: mergedSparkline };
-    changed.push(incoming.hostId);
+    const res = mergeIncomingTelemetryFrame(prev, incoming, eventType, 0);
+    if (res.changed) {
+      next[incoming.hostId] = res.frame;
+      changed.push(incoming.hostId);
+    }
   }
   if (changed.length === 0) return;
   telemetrySnapshot = next;
@@ -411,44 +454,94 @@ export function applyTelemetryFramesBatch(
 
 /**
  * Coalesce multiple ProbeTelemetryEvents received in a single animation frame while
- * preserving exact event ordering (snapshot_init -> telemetry_delta -> host_offline -> status_change)
- * and emitting at most one notification per affected host.
+ * preserving exact event ordering (snapshot_init -> telemetry_delta -> host_offline -> status_change),
+ * guarding against stale out-of-order sequences/backfills, atomically applying prunedHostIds,
+ * updating cached panelServers, and emitting at most one notification per affected host.
  */
 export function applyTelemetryEventsBatch(events: ProbeTelemetryEvent[]): void {
   if (!Array.isArray(events) || events.length === 0) return;
   let lastStatus: ProbeHubStatus | null = null;
+  let lastPanelServers: CFPanelServerDTO[] | null = null;
+  let lastPanelServersUpdatedAt = '';
+  let maxEventSeq = 0;
   let next: Record<string, HostTelemetryFrame> | null = null;
   const changed = new Set<string>();
 
   for (const parsed of events) {
     if (!parsed) continue;
+    const evSeq =
+      typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) && parsed.seq > 0
+        ? parsed.seq
+        : 0;
+    if (evSeq > maxEventSeq) {
+      maxEventSeq = evSeq;
+    }
     if (parsed.status) {
       lastStatus = parsed.status;
     }
+    if (Array.isArray(parsed.panelServers)) {
+      lastPanelServers = parsed.panelServers;
+      if (parsed.panelServersUpdatedAt) {
+        lastPanelServersUpdatedAt = parsed.panelServersUpdatedAt;
+      }
+    }
+
+    const prunedIds = Array.isArray(parsed.prunedHostIds) ? parsed.prunedHostIds : [];
     const frames = Array.isArray(parsed.frames) ? parsed.frames : [];
-    if (frames.length === 0) continue;
-    const isSnapshotInit = parsed.eventType === 'snapshot_init';
+    if (prunedIds.length === 0 && frames.length === 0) continue;
+
     if (!next) {
       next = { ...telemetrySnapshot };
+    }
+    for (const pid of prunedIds) {
+      if (!pid) continue;
+      if (Object.prototype.hasOwnProperty.call(next, pid)) {
+        delete next[pid];
+        hostLastSeq.delete(pid);
+        changed.add(pid);
+      }
     }
     for (const incoming of frames) {
       if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
       const prev = next[incoming.hostId];
-      const mergedSparkline = mergeSparklinePoints(
-        prev?.sparkline,
-        incoming.sparkline,
-        isSnapshotInit,
-      );
-      next[incoming.hostId] =
-        mergedSparkline === incoming.sparkline
-          ? incoming
-          : { ...incoming, sparkline: mergedSparkline };
-      changed.add(incoming.hostId);
+      const res = mergeIncomingTelemetryFrame(prev, incoming, parsed.eventType, evSeq);
+      if (res.changed) {
+        next[incoming.hostId] = res.frame;
+        changed.add(incoming.hostId);
+      }
     }
   }
 
   if (lastStatus) {
+    const nextEP = (lastStatus.activeEndpoint || '').trim();
+    if (lastTrackedHubEndpoint && nextEP !== lastTrackedHubEndpoint && lastPanelServers === null) {
+      setPanelServersSnapshot(EMPTY_PANEL_SERVERS);
+    }
+    if (nextEP || lastStatus.activeBackend === 'none') {
+      lastTrackedHubEndpoint = nextEP;
+    }
     setProbeHubStatus(lastStatus);
+  }
+  if (lastPanelServers !== null) {
+    setPanelServersSnapshot(lastPanelServers);
+    setMonitorMeta({
+      panelServersUpdatedAt: lastPanelServersUpdatedAt || monitorMetaSnapshot.panelServersUpdatedAt,
+      panelServersStale: false,
+      syncing: lastStatus?.connectionState === 'connecting',
+      lastSnapshotSeq: Math.max(monitorMetaSnapshot.lastSnapshotSeq, maxEventSeq),
+      hydrated: true,
+    });
+  } else if (lastStatus) {
+    const nextSyncing = lastStatus.connectionState === 'connecting';
+    if (
+      monitorMetaSnapshot.syncing !== nextSyncing ||
+      maxEventSeq > monitorMetaSnapshot.lastSnapshotSeq
+    ) {
+      setMonitorMeta({
+        syncing: nextSyncing,
+        lastSnapshotSeq: Math.max(monitorMetaSnapshot.lastSnapshotSeq, maxEventSeq),
+      });
+    }
   }
   if (next && changed.size > 0) {
     telemetrySnapshot = next;
@@ -584,6 +677,325 @@ export function useProxyTrafficHistory(): ProxyTrafficHistorySnapshot {
   );
 }
 
+// --- 5. Hosts Snapshot External Store (survives tab switches for instant 0ms first paint) ---
+let hostsSnapshot: HostRecord[] = EMPTY_HOSTS;
+let hostsLoaded = false;
+const hostsListeners = new Set<Listener>();
+
+function emitHosts(): void {
+  if (isDocumentHidden()) {
+    hostsDirtyWhileHidden = true;
+    return;
+  }
+  hostsDirtyWhileHidden = false;
+  for (const fn of hostsListeners) {
+    fn();
+  }
+}
+
+export function getHostsSnapshot(): HostRecord[] {
+  return hostsSnapshot;
+}
+
+export function hasHostsSnapshotLoaded(): boolean {
+  return hostsLoaded;
+}
+
+export function subscribeHosts(listener: Listener): () => void {
+  ensureVisibilityListener();
+  hostsListeners.add(listener);
+  return () => {
+    hostsListeners.delete(listener);
+  };
+}
+
+export function setHostsSnapshot(hosts: HostRecord[]): void {
+  hostsSnapshot = Array.isArray(hosts) ? hosts : EMPTY_HOSTS;
+  hostsLoaded = true;
+  emitHosts();
+}
+
+export function useHostsSnapshot(override?: HostRecord[]): HostRecord[] {
+  const subscribed = useSyncExternalStore(
+    override !== undefined ? noopSubscribe : subscribeHosts,
+    getHostsSnapshot,
+    getHostsSnapshot,
+  );
+  return override !== undefined ? override : subscribed;
+}
+
+// --- 6. Panel Servers & Monitor Meta External Store (zero-stall Monitor Wall SWR) ---
+export interface MonitorStoreMeta {
+  panelServersUpdatedAt: string;
+  panelServersStale: boolean;
+  syncing: boolean;
+  activeThemeName: string;
+  lastSnapshotSeq: number;
+  hydrated: boolean;
+}
+
+const INITIAL_MONITOR_META: MonitorStoreMeta = {
+  panelServersUpdatedAt: '',
+  panelServersStale: false,
+  syncing: false,
+  activeThemeName: '',
+  lastSnapshotSeq: 0,
+  hydrated: false,
+};
+
+let panelServersSnapshot: CFPanelServerDTO[] = EMPTY_PANEL_SERVERS;
+const panelServersListeners = new Set<Listener>();
+
+let monitorMetaSnapshot: MonitorStoreMeta = INITIAL_MONITOR_META;
+const monitorMetaListeners = new Set<Listener>();
+
+function emitPanelServers(): void {
+  if (isDocumentHidden()) {
+    panelServersDirtyWhileHidden = true;
+    return;
+  }
+  panelServersDirtyWhileHidden = false;
+  for (const fn of panelServersListeners) {
+    fn();
+  }
+}
+
+function emitMonitorMeta(): void {
+  if (isDocumentHidden()) {
+    monitorMetaDirtyWhileHidden = true;
+    return;
+  }
+  monitorMetaDirtyWhileHidden = false;
+  for (const fn of monitorMetaListeners) {
+    fn();
+  }
+}
+
+export function getPanelServersSnapshot(): CFPanelServerDTO[] {
+  return panelServersSnapshot;
+}
+
+export function subscribePanelServers(listener: Listener): () => void {
+  ensureVisibilityListener();
+  panelServersListeners.add(listener);
+  return () => {
+    panelServersListeners.delete(listener);
+  };
+}
+
+export function setPanelServersSnapshot(servers: CFPanelServerDTO[]): void {
+  panelServersSnapshot = Array.isArray(servers) ? servers : EMPTY_PANEL_SERVERS;
+  emitPanelServers();
+}
+
+export function usePanelServers(override?: CFPanelServerDTO[]): CFPanelServerDTO[] {
+  const subscribed = useSyncExternalStore(
+    override !== undefined ? noopSubscribe : subscribePanelServers,
+    getPanelServersSnapshot,
+    getPanelServersSnapshot,
+  );
+  return override !== undefined ? override : subscribed;
+}
+
+export function getMonitorMetaSnapshot(): MonitorStoreMeta {
+  return monitorMetaSnapshot;
+}
+
+export function subscribeMonitorMeta(listener: Listener): () => void {
+  ensureVisibilityListener();
+  monitorMetaListeners.add(listener);
+  return () => {
+    monitorMetaListeners.delete(listener);
+  };
+}
+
+export function setMonitorMeta(patch: Partial<MonitorStoreMeta>): void {
+  const next: MonitorStoreMeta = { ...monitorMetaSnapshot, ...patch };
+  if (
+    next.panelServersUpdatedAt === monitorMetaSnapshot.panelServersUpdatedAt &&
+    next.panelServersStale === monitorMetaSnapshot.panelServersStale &&
+    next.syncing === monitorMetaSnapshot.syncing &&
+    next.activeThemeName === monitorMetaSnapshot.activeThemeName &&
+    next.lastSnapshotSeq === monitorMetaSnapshot.lastSnapshotSeq &&
+    next.hydrated === monitorMetaSnapshot.hydrated
+  ) {
+    return;
+  }
+  monitorMetaSnapshot = next;
+  emitMonitorMeta();
+}
+
+export function useMonitorMeta(override?: MonitorStoreMeta): MonitorStoreMeta {
+  const subscribed = useSyncExternalStore(
+    override !== undefined ? noopSubscribe : subscribeMonitorMeta,
+    getMonitorMetaSnapshot,
+    getMonitorMetaSnapshot,
+  );
+  return override !== undefined ? override : subscribed;
+}
+
+/**
+ * Atomically hydrate all Monitor Wall stores from a local GetMonitorSnapshot / RefreshMonitor RPC
+ * without ever regressing fresher live WebSocket telemetry frames.
+ */
+export function applyMonitorSnapshot(snap: MonitorSnapshotDTO): void {
+  if (!snap) return;
+  const nextEP = (snap.status?.activeEndpoint || '').trim();
+  const endpointChanged =
+    Boolean(lastTrackedHubEndpoint) &&
+    nextEP !== lastTrackedHubEndpoint &&
+    (Boolean(nextEP) || snap.status?.activeBackend === 'none');
+  if (nextEP || snap.status?.activeBackend === 'none') {
+    lastTrackedHubEndpoint = nextEP;
+  }
+
+  if (snap.status) {
+    setProbeHubStatus(snap.status);
+  }
+
+  const snapSeq =
+    typeof snap.seq === 'number' && Number.isFinite(snap.seq) && snap.seq > 0 ? snap.seq : 0;
+  const frames = Array.isArray(snap.frames) ? snap.frames : [];
+  if (endpointChanged) {
+    const prevIds = Object.keys(telemetrySnapshot);
+    const replaced: Record<string, HostTelemetryFrame> = {};
+    const changed = new Set<string>(prevIds);
+    hostLastSeq.clear();
+    for (const f of frames) {
+      if (!f?.hostId || isBogusTelemetryHostId(f.hostId)) continue;
+      replaced[f.hostId] = f;
+      if (snapSeq > 0) {
+        hostLastSeq.set(f.hostId, snapSeq);
+      }
+      changed.add(f.hostId);
+    }
+    telemetrySnapshot = replaced;
+    if (changed.size > 0) {
+      emitTelemetry(changed);
+    }
+  } else if (frames.length > 0) {
+    const next: Record<string, HostTelemetryFrame> = { ...telemetrySnapshot };
+    const changed: string[] = [];
+    for (const incoming of frames) {
+      if (!incoming?.hostId || isBogusTelemetryHostId(incoming.hostId)) continue;
+      const prev = next[incoming.hostId];
+      const res = mergeIncomingTelemetryFrame(prev, incoming, 'snapshot_init', snapSeq);
+      if (res.changed) {
+        next[incoming.hostId] = res.frame;
+        changed.push(incoming.hostId);
+      }
+    }
+    if (changed.length > 0) {
+      telemetrySnapshot = next;
+      emitTelemetry(changed);
+    }
+  }
+
+  if (Array.isArray(snap.panelServers)) {
+    // Only overwrite non-empty live panel servers with an empty list if the endpoint changed or hub was disabled.
+    if (
+      snap.panelServers.length > 0 ||
+      panelServersSnapshot.length === 0 ||
+      endpointChanged ||
+      snap.status?.activeBackend === 'none'
+    ) {
+      setPanelServersSnapshot(snap.panelServers);
+    }
+  }
+
+  setMonitorMeta({
+    panelServersUpdatedAt:
+      snap.panelServersUpdatedAt || (endpointChanged ? '' : monitorMetaSnapshot.panelServersUpdatedAt),
+    panelServersStale: Boolean(snap.panelServersStale),
+    syncing: Boolean(snap.syncing),
+    activeThemeName:
+      snap.activeThemeName || (endpointChanged ? '' : monitorMetaSnapshot.activeThemeName),
+    lastSnapshotSeq: Math.max(monitorMetaSnapshot.lastSnapshotSeq, snapSeq),
+    hydrated: true,
+  });
+}
+
+// --- 7. Host Probe Progressive Stage External Store (per-host granularity, monotonic probeSeq guard) ---
+export type HostProbeStage = 'started' | 'direct_and_facts' | 'ip_quality' | 'done';
+
+export interface HostProbeStageState {
+  stage: HostProbeStage;
+  probing: boolean;
+  probeSeq: number;
+  updatedAt: number;
+}
+
+const probeStageByHost = new Map<string, HostProbeStageState>();
+const probeStageHostListeners = new Map<string, Set<Listener>>();
+
+function emitHostProbeStage(hostId: string): void {
+  if (isDocumentHidden()) {
+    probeStagesDirtyWhileHidden.add(hostId);
+    return;
+  }
+  const set = probeStageHostListeners.get(hostId);
+  if (!set) return;
+  for (const fn of set) {
+    fn();
+  }
+}
+
+export function getHostProbeStage(hostId: string): HostProbeStageState | null {
+  if (!hostId) return null;
+  return probeStageByHost.get(hostId) ?? null;
+}
+
+export function subscribeHostProbeStage(hostId: string, listener: Listener): () => void {
+  if (!hostId) return () => {};
+  ensureVisibilityListener();
+  let set = probeStageHostListeners.get(hostId);
+  if (!set) {
+    set = new Set();
+    probeStageHostListeners.set(hostId, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set && set.size === 0) {
+      probeStageHostListeners.delete(hostId);
+    }
+  };
+}
+
+export function setHostProbeStage(hostId: string, state: HostProbeStageState): void {
+  if (!hostId) return;
+  const prev = probeStageByHost.get(hostId);
+  if (prev && prev.probeSeq > 0 && state.probeSeq > 0 && state.probeSeq < prev.probeSeq) {
+    return;
+  }
+  if (
+    prev &&
+    prev.stage === state.stage &&
+    prev.probing === state.probing &&
+    prev.probeSeq === state.probeSeq &&
+    prev.updatedAt === state.updatedAt
+  ) {
+    return;
+  }
+  probeStageByHost.set(hostId, state);
+  emitHostProbeStage(hostId);
+}
+
+export function clearHostProbeStage(hostId: string): void {
+  if (!hostId || !probeStageByHost.has(hostId)) return;
+  probeStageByHost.delete(hostId);
+  emitHostProbeStage(hostId);
+}
+
+export function useHostProbeStage(hostId: string): HostProbeStageState | null {
+  const subscribe = useCallback(
+    (cb: Listener) => subscribeHostProbeStage(hostId, cb),
+    [hostId],
+  );
+  const getSnap = useCallback(() => getHostProbeStage(hostId), [hostId]);
+  return useSyncExternalStore(subscribe, getSnap, getSnap);
+}
+
 /** Flush any updates coalesced while document.hidden === true. */
 export function flushHiddenRuntimeStores(): void {
   if (logsDirtyWhileHidden) {
@@ -602,6 +1014,35 @@ export function flushHiddenRuntimeStores(): void {
     proxyTrafficDirtyWhileHidden = false;
     for (const fn of proxyTrafficListeners) {
       fn();
+    }
+  }
+  if (hostsDirtyWhileHidden) {
+    hostsDirtyWhileHidden = false;
+    for (const fn of hostsListeners) {
+      fn();
+    }
+  }
+  if (panelServersDirtyWhileHidden) {
+    panelServersDirtyWhileHidden = false;
+    for (const fn of panelServersListeners) {
+      fn();
+    }
+  }
+  if (monitorMetaDirtyWhileHidden) {
+    monitorMetaDirtyWhileHidden = false;
+    for (const fn of monitorMetaListeners) {
+      fn();
+    }
+  }
+  if (probeStagesDirtyWhileHidden.size > 0) {
+    const stagesToFlush = Array.from(probeStagesDirtyWhileHidden);
+    probeStagesDirtyWhileHidden.clear();
+    for (const hid of stagesToFlush) {
+      const set = probeStageHostListeners.get(hid);
+      if (!set) continue;
+      for (const fn of set) {
+        fn();
+      }
     }
   }
   if (telemetryAllDirtyWhileHidden || telemetryHostsDirtyWhileHidden.size > 0) {
@@ -626,11 +1067,22 @@ export function resetRuntimeStores(): void {
   logsSnapshot = EMPTY_LOGS;
   hubStatusSnapshot = null;
   telemetrySnapshot = EMPTY_TELEMETRY_MAP;
+  hostLastSeq.clear();
+  lastTrackedHubEndpoint = '';
   proxyTrafficSnapshot = INITIAL_PROXY_TRAFFIC_HISTORY;
   lastProxyTrafficTimestampMs = null;
+  hostsSnapshot = EMPTY_HOSTS;
+  hostsLoaded = false;
+  panelServersSnapshot = EMPTY_PANEL_SERVERS;
+  monitorMetaSnapshot = INITIAL_MONITOR_META;
+  probeStageByHost.clear();
   logsDirtyWhileHidden = false;
   telemetryAllDirtyWhileHidden = false;
   telemetryHostsDirtyWhileHidden.clear();
   hubStatusDirtyWhileHidden = false;
   proxyTrafficDirtyWhileHidden = false;
+  hostsDirtyWhileHidden = false;
+  panelServersDirtyWhileHidden = false;
+  monitorMetaDirtyWhileHidden = false;
+  probeStagesDirtyWhileHidden.clear();
 }

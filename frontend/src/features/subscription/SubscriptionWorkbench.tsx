@@ -355,6 +355,7 @@ function SubscriptionWorkbenchImpl({
           <RoutingTab
             locale={locale}
             profiles={routingProfiles}
+            nodes={nodes}
             loading={loading}
             onSaveProfile={handleSaveRouting}
             onDeleteProfile={handleDeleteRouting}
@@ -372,6 +373,7 @@ function SubscriptionWorkbenchImpl({
             onSaveProfile={handleSaveSubProfile}
             onDeleteProfile={handleDeleteSubProfile}
             onPreviewCompile={(pid) => SubscriptionsApi.previewCompile(pid)}
+            onTestConnectivity={(pid) => SubscriptionsApi.testProfileConnectivity(pid)}
             onPublishSubscription={handlePublish}
             onInitPublishHost={(hid, confirmed) =>
               SubscriptionsApi.initPublishHost(hid, confirmed)

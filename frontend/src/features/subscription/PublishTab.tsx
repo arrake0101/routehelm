@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   CheckCircle2Icon,
   CheckIcon,
   CopyIcon,
@@ -39,12 +40,13 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
-import type { HostRecord } from '@/lib/bridge';
+import { SubscriptionsApi, type HostRecord } from '@/lib/bridge';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   OFFICIAL_ROUTING_PROFILE_ID,
   TARGET_FORMATS,
   type CompilePreviewResult,
+  type ProfileConnectivityResult,
   type PublishAction,
   type PublishHostProbeResult,
   type PublishLog,
@@ -55,7 +57,7 @@ import {
   type SubscriptionProfile,
   type TargetFormat,
 } from '@/lib/subscription-types';
-import { localizeTierLabel } from './NodesPoolTab';
+import { localizeTierLabel, protocolDisplay } from './NodesPoolTab';
 
 const HOST_NONE = '__none__';
 
@@ -69,6 +71,7 @@ export interface PublishTabProps {
   onSaveProfile: (profile: SubscriptionProfile) => Promise<SubscriptionProfile>;
   onDeleteProfile: (id: string) => Promise<void>;
   onPreviewCompile: (profileId: string) => Promise<CompilePreviewResult>;
+  onTestConnectivity?: (profileId: string) => Promise<ProfileConnectivityResult>;
   onPublishSubscription: (profileId: string) => Promise<PublishResult>;
   onInitPublishHost: (hostId: string, confirmed: boolean) => Promise<PublishHostProbeResult>;
   onRotatePublishToken: (profileId: string) => Promise<PublishResult>;
@@ -144,6 +147,7 @@ export function PublishTab({
   onSaveProfile,
   onDeleteProfile,
   onPreviewCompile,
+  onTestConnectivity,
   onPublishSubscription,
   onInitPublishHost,
   onRotatePublishToken,
@@ -170,6 +174,7 @@ export function PublishTab({
   const [statusMsg, setStatusMsg] = useState('');
 
   const [preview, setPreview] = useState<CompilePreviewResult | null>(null);
+  const [connectivity, setConnectivity] = useState<ProfileConnectivityResult | null>(null);
   const [revealed, setRevealed] = useState<RevealedPublishURL | null>(null);
   const [qrSvgDataUri, setQrSvgDataUri] = useState('');
   const [qrOpen, setQrOpen] = useState(false);
@@ -256,6 +261,7 @@ export function PublishTab({
     setSelectedId(p.id);
     setDraft(cloneSubProfile(p));
     setPreview(null);
+    setConnectivity(null);
     setRevealed(null);
     setQrSvgDataUri('');
     setQrOpen(false);
@@ -321,6 +327,25 @@ export function PublishTab({
       setDraft(cloneSubProfile(saved));
       const res = await onPreviewCompile(saved.id);
       setPreview(res);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleTestConnectivity = async () => {
+    if (!draft) return;
+    setBusyAction('connectivity');
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const saved = await onSaveProfile(draft);
+      setDraft(cloneSubProfile(saved));
+      const runner =
+        onTestConnectivity ?? ((pid: string) => SubscriptionsApi.testProfileConnectivity(pid));
+      const res = await runner(saved.id);
+      setConnectivity(res);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
@@ -632,6 +657,21 @@ export function PublishTab({
                     <PlayIcon className="h-3 w-3" />
                   )}
                   {t('sub.publish.previewBtn')}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={Boolean(busyAction)}
+                  data-testid="sub-test-connectivity-btn"
+                  onClick={() => void handleTestConnectivity()}
+                >
+                  {busyAction === 'connectivity' ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <ActivityIcon className="h-3 w-3" />
+                  )}
+                  {t('sub.publish.testConnectivityBtn')}
                 </Button>
                 <Button
                   type="button"
@@ -1090,6 +1130,87 @@ export function PublishTab({
                               </div>
                             )}
                           </div>
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* 2.5 On-Demand Profile Connectivity Result Card */}
+                {connectivity && (
+                  <Card data-testid="sub-connectivity-result-card">
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                      <CardTitle className="flex items-center gap-1.5 text-[12.5px]">
+                        <ActivityIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+                        <span>{t('sub.publish.connectivityCardTitle')}</span>
+                        <Badge
+                          variant={connectivity.ok ? 'success' : 'warning'}
+                          data-testid="sub-connectivity-status-badge"
+                        >
+                          {connectivity.ok
+                            ? t('sub.publish.connectivityPass')
+                            : t('sub.publish.connectivityFail')}
+                        </Badge>
+                        <Badge variant="neutral" className="mono">
+                          {connectivity.reachableGroups}/{connectivity.totalGroups} groups
+                        </Badge>
+                      </CardTitle>
+                      <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
+                        {connectivity.durationMs} ms
+                      </span>
+                    </CardHeader>
+                    <CardContent className="flex flex-col gap-2 px-3.5 pb-3.5">
+                      {connectivity.summary && (
+                        <div className="text-[11.5px] text-[var(--rh-text-secondary)]">
+                          {connectivity.summary}
+                        </div>
+                      )}
+                      {connectivity.groups.length > 0 && (
+                        <div className="divide-y divide-[var(--rh-border-subtle)] rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)]">
+                          {connectivity.groups.map((g) => {
+                            const gLabel = isZh ? g.groupName : g.groupNameEn || g.groupName;
+                            return (
+                              <div
+                                key={g.groupId}
+                                data-testid={`sub-connectivity-group-${g.groupId}`}
+                                className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 text-[11px]"
+                              >
+                                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                  {g.reachable ? (
+                                    <CheckCircle2Icon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-success)]" />
+                                  ) : (
+                                    <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-danger)]" />
+                                  )}
+                                  <span className="font-semibold text-[var(--rh-text-primary)]">
+                                    {gLabel}
+                                  </span>
+                                  {g.selectedNode && (
+                                    <span className="text-[var(--rh-text-secondary)]">
+                                      {g.selectedNode}
+                                    </span>
+                                  )}
+                                  {g.protocol && (
+                                    <Badge
+                                      variant="neutral"
+                                      className="mono px-1.5 py-0 text-[9.5px]"
+                                    >
+                                      {stripCjkInMono(protocolDisplay(g.protocol))}
+                                    </Badge>
+                                  )}
+                                  {g.viaRelayGroup && (
+                                    <Badge variant="primary" className="px-1.5 py-0 text-[9.5px]">
+                                      {g.relayNode
+                                        ? `${t('sub.publish.viaRelayBadge')}: ${g.relayNode}`
+                                        : t('sub.publish.viaRelayBadge')}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <span className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]">
+                                  {g.reachable ? `${g.latencyMs} ms` : '-- ms'}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
                       )}
                     </CardContent>

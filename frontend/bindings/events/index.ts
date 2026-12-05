@@ -49,6 +49,11 @@ export const AgentUiNav = "agent:ui_nav";
 export const FlowArtifact = "flow:artifact";
 
 /**
+ * Name of the custom event "flow:cron_skipped".
+ */
+export const FlowCronSkipped = "flow:cron_skipped";
+
+/**
  * Name of the custom event "flow:run".
  */
 export const FlowRun = "flow:run";

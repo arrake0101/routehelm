@@ -33,6 +33,7 @@ export type {
     IPQualityReport,
     IPRiskSource,
     ManagedSingBoxInfo,
+    MonitorSnapshotDTO,
     NetworkMetrics,
     ParsedHostEmail,
     PhysicalDirectProbeResult,

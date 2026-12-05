@@ -100,6 +100,7 @@ type CapabilityRegistry struct {
 	connectors         *ConnectorRuntime
 	renameSessionFn  func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
 	hasSessionGrant  func(sessionID, hostID string) bool
+	grantSessionHost func(sessionID, hostID string)
 	autoExecWave21Fn func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error)
 	autoExecWave22Fn func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error)
 	autoSaveSkillFn  func(slug, title, desc, content, targetPath, connectorID string) (map[string]any, error)
@@ -225,7 +226,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 		defs = append(defs,
 			LLMToolDef{
 				Name:        "vps_create_host",
-				Description: "Create a VPS host. Omit secret to open inline Vault card; pass secret/rawText if user pasted creds, or credRef=\"vault://ephemeral/...\" from connector.",
+				Description: "Create a VPS host. Omit secret/credRef to open inline Vault card; pass credRef=\"{{SSH_PASSWORD_1}}\"/\"{{SSH_PRIVATE_KEY_1}}\" (or rawText containing it) from Airlock, or credRef=\"vault://ephemeral/...\" from connector.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -260,7 +261,7 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 			},
 			LLMToolDef{
 				Name:        "vps_update_host",
-				Description: "Update host metadata, manual tags, mutedAutoTags (6-dim auto-tag mute; [] restores all), or SSH routing. Set rotateCredential=true to open Vault card.",
+				Description: "Update host metadata, manual tags, mutedAutoTags (6-dim auto-tag mute; [] restores all), SSH routing, or rotate credentials using Airlock placeholder credRef=\"{{SSH_PASSWORD_1}}\"/\"{{SSH_PRIVATE_KEY_1}}\" (or rotateCredential=true to open Vault card).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -287,6 +288,9 @@ func (r *CapabilityRegistry) ToolDefinitions(cfg config.Settings) []LLMToolDef {
 						"consoleUrl":       map[string]any{"type": "string"},
 						"consoleNote":      map[string]any{"type": "string"},
 						"notes":            map[string]any{"type": "string"},
+						"credRef":          map[string]any{"type": "string"},
+						"secret":           map[string]any{"type": "string"},
+						"passphrase":       map[string]any{"type": "string"},
 						"rotateCredential": map[string]any{"type": "boolean"},
 					},
 					"required": []string{"hostId"},
@@ -793,7 +797,7 @@ func (r *CapabilityRegistry) ExecuteTool(
 		if !caps.SubscriptionRead {
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
 		}
-		return r.execSubOverviewRead(ctx, start)
+		return r.execSubOverviewRead(ctx, args, start)
 
 	case "sub_preview_compile":
 		if !caps.SubscriptionRead {
@@ -1863,6 +1867,12 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 	if v := stringArg(args, "credRef"); v != "" {
 		in.CredRef = v
 	}
+	// Default SkipProbe=true for Agent-created hosts so immediate vps-onboarding
+	// runs do not race against a concurrent background SSH probe.
+	in.SkipProbe = true
+	if rawSkip, hasSkip := args["skipProbe"]; hasSkip && rawSkip != nil {
+		in.SkipProbe = boolArg(args, "skipProbe")
+	}
 
 	if in.Port <= 0 {
 		in.Port = 22
@@ -1948,16 +1958,62 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 		)
 	}
 
-	// Zero-trust ephemeral promotion: credRef="vault://ephemeral/<uuid>" decrypts strictly inside Go memory
-	// and re-encrypts into a permanent vault://ssh/<new_id> handle before creating the host.
+	if strings.TrimSpace(in.CredRef) == "" && vault.IsAirlockOrEphemeralRef(strings.TrimSpace(in.Secret)) {
+		in.CredRef = strings.TrimSpace(in.Secret)
+		in.Secret = ""
+	}
+	if trimmedPP := strings.TrimSpace(in.Passphrase); trimmedPP != "" {
+		if vault.IsAirlockPlaceholder(trimmedPP) {
+			if r.vault == nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					errors.New("vault unavailable for airlock passphrase resolution")
+			}
+			plainPP, _, _, perr := r.vault.ResolveAirlockPlaceholder(sessionID, trimmedPP)
+			if perr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("resolve airlock passphrase failed: %w", perr)
+			}
+			in.Passphrase = plainPP
+		} else if vault.IsEphemeralVaultRef(trimmedPP) {
+			if r.vault == nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					errors.New("vault unavailable for ephemeral passphrase resolution")
+			}
+			plainPP, _, perr := r.vault.ResolveEphemeralScoped(trimmedPP, sessionID, "", false)
+			if perr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("resolve ephemeral passphrase failed: %w", perr)
+			}
+			in.Passphrase = plainPP
+		}
+	}
+
 	promotedFromEphemeral := false
+	promotedNewlyCreated := false
 	sourceEphemeralRef := ""
-	if vault.IsEphemeralVaultRef(strings.TrimSpace(in.CredRef)) {
+	trimmedCredRef := strings.TrimSpace(in.CredRef)
+	if vault.IsAirlockPlaceholder(trimmedCredRef) {
+		if r.vault == nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				errors.New("vault unavailable for airlock credential promotion")
+		}
+		sourceEphemeralRef = trimmedCredRef
+		meta, newlyCreated, perr := r.vault.PromoteAirlockPlaceholderToSSHWithPassphrase(ctx, sessionID, sourceEphemeralRef, in.Passphrase, in.Name+" SSH", in.Username)
+		if perr != nil {
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				fmt.Errorf("promote airlock credential failed: %w", perr)
+		}
+		in.CredRef = meta.Ref
+		in.Secret = ""
+		in.Passphrase = ""
+		promotedFromEphemeral = true
+		promotedNewlyCreated = newlyCreated
+	} else if vault.IsEphemeralVaultRef(trimmedCredRef) {
 		if r.vault == nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 				errors.New("vault unavailable for ephemeral credential promotion")
 		}
-		sourceEphemeralRef = strings.TrimSpace(in.CredRef)
+		sourceEphemeralRef = trimmedCredRef
 		meta, perr := r.vault.PromoteEphemeralToSSHForSession(ctx, sessionID, sourceEphemeralRef, in.Name+" SSH", in.Username)
 		if perr != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
@@ -1967,6 +2023,7 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 		in.Secret = ""
 		in.Passphrase = ""
 		promotedFromEphemeral = true
+		promotedNewlyCreated = true
 	}
 
 	// Path A: Credential provided (secret or credRef) -> encrypt into Vault and create host record immediately.
@@ -1975,11 +2032,22 @@ func (r *CapabilityRegistry) execVPSCreateHost(
 	in.Secret = ""
 	in.Passphrase = ""
 	if err != nil {
-		if promotedFromEphemeral && in.CredRef != "" && r.vault != nil {
+		if promotedNewlyCreated && in.CredRef != "" && r.vault != nil {
 			_ = r.vault.Delete(ctx, in.CredRef)
 		}
+		cleanErrStr := r.scrubText(err.Error())
+		lowErr := strings.ToLower(cleanErrStr)
+		if strings.Contains(lowErr, "permission denied") || strings.Contains(lowErr, "unable to authenticate") || strings.Contains(lowErr, "authentication failed") {
+			cleanErrStr = "AUTH_FAILED (0-retry anti-fail2ban: DO NOT retry SSH automatically; ask user to verify/update credential): " + cleanErrStr
+		}
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
-			errors.New(r.scrubText(err.Error()))
+			errors.New(cleanErrStr)
+	}
+
+	// Grant L1 session host scope on the newly onboarded host (in smart/auto_ops modes; never in strict)
+	// so immediate standardized Runbook execution (vps-onboarding) and closed-loop repair run seamlessly.
+	if r.grantSessionHost != nil && strings.TrimSpace(sessionID) != "" && strings.TrimSpace(created.HostID) != "" && r.currentAutonomy() != "strict" {
+		r.grantSessionHost(sessionID, created.HostID)
 	}
 
 	resultMap := map[string]any{
@@ -2038,7 +2106,8 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 	}
 
 	// Support updating ONLY mutedAutoTags without touching manual tags or host metadata!
-	if hasMutedAutoTags && !hasOtherHostUpdateFields(args) {
+	hasCredArgs := stringArg(args, "credRef") != "" || stringArg(args, "secret") != "" || stringArg(args, "passphrase") != ""
+	if hasMutedAutoTags && !hasOtherHostUpdateFields(args) && !hasCredArgs {
 		if r.store == nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("host store unavailable")
 		}
@@ -2047,7 +2116,7 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(serr.Error()))
 		}
 		if r.emitFn != nil {
-			r.emitFn("vps:updated", map[string]any{"action": "auto_tags_muted", "hostId": rec.ID})
+			r.emitFn("vps:updated", rec)
 		}
 		autoTagsView, nextMuted := buildAgentAutoTagsView(rec.AutoTagsJSON)
 		return toolExecOutcome{
@@ -2141,8 +2210,125 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 		}
 	}
 
+	rawCredRef := stringArg(args, "credRef")
+	rawSecret := stringArg(args, "secret")
+	rawPassphrase := stringArg(args, "passphrase")
+	if strings.Contains(rawSecret, vault.RedactedPlaceholder) {
+		rawSecret = ""
+	}
+	if strings.Contains(rawPassphrase, vault.RedactedPlaceholder) {
+		rawPassphrase = ""
+	}
+	if rawCredRef == "" && vault.IsAirlockOrEphemeralRef(rawSecret) {
+		rawCredRef = rawSecret
+		rawSecret = ""
+	}
+	if rawPassphrase != "" {
+		if vault.IsAirlockPlaceholder(rawPassphrase) {
+			if r.vault == nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					errors.New("vault unavailable for airlock passphrase resolution")
+			}
+			plainPP, _, _, perr := r.vault.ResolveAirlockPlaceholder(sessionID, rawPassphrase)
+			if perr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("resolve airlock passphrase failed: %w", perr)
+			}
+			rawPassphrase = plainPP
+		} else if vault.IsEphemeralVaultRef(rawPassphrase) {
+			if r.vault == nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					errors.New("vault unavailable for ephemeral passphrase resolution")
+			}
+			plainPP, _, perr := r.vault.ResolveEphemeralScoped(rawPassphrase, sessionID, "", false)
+			if perr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("resolve ephemeral passphrase failed: %w", perr)
+			}
+			rawPassphrase = plainPP
+		}
+	}
+
+	promotedFromEphemeral := false
+	promotedNewlyCreated := false
+	sourceEphemeralRef := ""
+	if rawCredRef != "" || rawSecret != "" {
+		targetName := in.Name
+		targetUser := in.Username
+		if r.store != nil && (targetName == "" || targetUser == "") {
+			if cur, gerr := r.store.GetHost(ctx, hostID); gerr == nil {
+				if targetName == "" {
+					targetName = cur.Name
+				}
+				if targetUser == "" {
+					targetUser = cur.Username
+				}
+			}
+		}
+		if targetName == "" {
+			targetName = hostID
+		}
+		if targetUser == "" {
+			targetUser = "root"
+		}
+
+		switch {
+		case vault.IsAirlockPlaceholder(rawCredRef):
+			if r.vault == nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					errors.New("vault unavailable for airlock credential promotion")
+			}
+			sourceEphemeralRef = rawCredRef
+			meta, newlyCreated, perr := r.vault.PromoteAirlockPlaceholderToSSHWithPassphrase(ctx, sessionID, sourceEphemeralRef, rawPassphrase, targetName+" SSH", targetUser)
+			rawPassphrase = ""
+			if perr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("promote airlock credential failed: %w", perr)
+			}
+			in.CredMode = "existing"
+			in.CredRef = meta.Ref
+			in.Secret = ""
+			in.Passphrase = ""
+			promotedFromEphemeral = true
+			promotedNewlyCreated = newlyCreated
+		case vault.IsEphemeralVaultRef(rawCredRef):
+			if r.vault == nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					errors.New("vault unavailable for ephemeral credential promotion")
+			}
+			sourceEphemeralRef = rawCredRef
+			meta, perr := r.vault.PromoteEphemeralToSSHForSession(ctx, sessionID, sourceEphemeralRef, targetName+" SSH", targetUser)
+			rawPassphrase = ""
+			if perr != nil {
+				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+					fmt.Errorf("promote ephemeral credential failed: %w", perr)
+			}
+			in.CredMode = "existing"
+			in.CredRef = meta.Ref
+			in.Secret = ""
+			in.Passphrase = ""
+			promotedFromEphemeral = true
+			promotedNewlyCreated = true
+		case vault.HasScopePrefix(rawCredRef, vault.ScopeSSH):
+			in.CredMode = "existing"
+			in.CredRef = rawCredRef
+		default:
+			rawSecret = ""
+			rawPassphrase = ""
+			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+				errors.New("INVALID_ARGS: vps_update_host only accepts session Airlock placeholders ({{SSH_PASSWORD_N}}/{{SSH_PRIVATE_KEY_N}}), vault://ssh/<id> refs, or rotateCredential=true")
+		}
+	}
+	rawSecret = ""
+	rawPassphrase = ""
+
 	updated, err := r.updateHostDirect(ctx, in)
+	in.Secret = ""
+	in.Passphrase = ""
 	if err != nil {
+		if promotedNewlyCreated && in.CredRef != "" && r.vault != nil {
+			_ = r.vault.Delete(ctx, in.CredRef)
+		}
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New(r.scrubText(err.Error()))
 	}
@@ -2156,13 +2342,17 @@ func (r *CapabilityRegistry) execVPSUpdateHost(
 		"credRef":      updated.CredRef,
 		"sshRouteMode": nonEmptyStr(updated.SSHRouteMode, in.SSHRouteMode),
 	}
+	if promotedFromEphemeral {
+		resMap["promotedFromEphemeral"] = true
+		resMap["sourceRef"] = sourceEphemeralRef
+	}
 	if hasMutedAutoTags && r.store != nil {
 		rec, serr := r.store.SetHostMutedAutoTags(ctx, updated.HostID, mutedDims)
 		if serr != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(serr.Error()))
 		}
 		if r.emitFn != nil {
-			r.emitFn("vps:updated", map[string]any{"action": "auto_tags_muted", "hostId": rec.ID})
+			r.emitFn("vps:updated", rec)
 		}
 		autoTagsView, nextMuted := buildAgentAutoTagsView(rec.AutoTagsJSON)
 		resMap["tags"] = parseManualTagsJSON(rec.TagsJSON)
@@ -2702,6 +2892,9 @@ func redactRawHostText(v *vault.Vault, raw string) string {
 	parsed := probe.ParseMerchantEmail(raw)
 	for _, s := range []string{parsed.PrivateKey, parsed.Password, parsed.Passphrase} {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
+			if vault.IsAnyVaultRef(trimmed) || vault.IsAirlockPlaceholder(trimmed) {
+				continue
+			}
 			out = strings.ReplaceAll(out, trimmed, "[REDACTED_SECRET]")
 		}
 	}
@@ -2719,7 +2912,8 @@ func sanitizeToolCallArgs(v *vault.Vault, toolName string, args map[string]any) 
 	isCreateHost := canonicalToolName(toolName) == "vps_create_host"
 	for k, val := range args {
 		if isSensitiveToolArgKey(k) {
-			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" && !vault.IsAnyVaultRef(s) && !strings.Contains(s, "{{vault://") {
+			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" &&
+				!vault.IsAnyVaultRef(s) && !vault.IsAirlockPlaceholder(s) && !strings.Contains(s, "{{vault://") {
 				clean[k] = "[REDACTED_SECRET]"
 				continue
 			}

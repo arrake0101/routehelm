@@ -60,14 +60,17 @@ import {
 } from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
 import {
+  applyMonitorSnapshot,
   applyTelemetryEventsBatch,
   pushLogEntries,
   pushProxyTrafficSample,
   recordProxyStatusTraffic,
+  setHostProbeStage,
   setInitialLogs,
   setInitialTelemetry,
   setProbeHubStatus,
   useProbeHubStatus,
+  type HostProbeStage,
 } from '@/lib/runtime-stores';
 import {
   HostWorkbench,
@@ -93,7 +96,7 @@ import {
 import { Titlebar, type TitlebarFlowDirBadge } from '@/features/shell/Titlebar';
 import type { ProxySubViewId } from '@/features/proxy/ProxyWorkbench';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
-import type { ActiveFlowMeta } from '@/features/flow/FlowWorkspace';
+import type { ActiveFlowMeta, FlowWorkspaceProps } from '@/features/flow/FlowWorkspace';
 import type { FlowAskAgentPayload, FlowWorkspaceSeed } from '@/features/flow/flowUtils';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
 import type { SimulateRouteInput } from '@/lib/subscription-types';
@@ -102,12 +105,22 @@ import {
   type ProbeTelemetryEvent,
 } from '@/lib/probe-types';
 
+type ExtendedFlowWorkspaceProps = FlowWorkspaceProps & {
+  agentDrawerOpen?: boolean;
+  onJumpToHost?: (hostId: string) => boolean | void;
+  onOpenSubscriptions?: () => void;
+};
+
 const loadMonitorDashboard = () =>
   import('@/features/monitor/MonitorDashboard').then((m) => ({
     default: m.MonitorDashboard,
   }));
-const loadFlowWorkspace = () =>
-  import('@/features/flow/FlowWorkspace').then((m) => ({ default: m.FlowWorkspace }));
+const loadFlowWorkspace = (): Promise<{
+  default: React.ComponentType<ExtendedFlowWorkspaceProps>;
+}> =>
+  import('@/features/flow/FlowWorkspace').then((m) => ({
+    default: m.FlowWorkspace as React.ComponentType<ExtendedFlowWorkspaceProps>,
+  }));
 const loadSubscriptionWorkbench = () =>
   import('@/features/subscription/SubscriptionWorkbench').then((m) => ({
     default: m.SubscriptionWorkbench,
@@ -118,6 +131,10 @@ const loadProxyWorkbench = () =>
   }));
 const loadSettingsWorkspace = () =>
   import('@/features/settings/SettingsWorkspace').then((m) => ({ default: m.SettingsWorkspace }));
+const loadAgentWorkspacePanel = () =>
+  import('@/features/agent/AgentWorkspacePanel').then((m) => ({
+    default: m.AgentWorkspacePanel,
+  }));
 const loadAgentDrawer = () =>
   import('@/features/agent/AgentDrawer').then((m) => ({ default: m.AgentDrawer }));
 
@@ -126,10 +143,13 @@ const LazyFlowWorkspace = lazy(loadFlowWorkspace);
 const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
 const LazyProxyWorkbench = lazy(loadProxyWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
+const LazyAgentWorkspacePanel = lazy(loadAgentWorkspacePanel);
 const LazyAgentDrawer = lazy(loadAgentDrawer);
 
 export function prefetchRouteWorkspace(route: ActiveRoute): void {
-  if (route === 'monitor') {
+  if (route === 'agent') {
+    void loadAgentWorkspacePanel().catch(() => {});
+  } else if (route === 'monitor') {
     void loadMonitorDashboard().catch(() => {});
   } else if (route === 'workflows') {
     void loadFlowWorkspace().catch(() => {});
@@ -176,6 +196,7 @@ function SettingsWorkspaceWithProbeStatus(
 }
 
 interface CronSessionItem {
+  scheduleId: string;
   slug: string;
   name: string;
   cronExpr: string;
@@ -185,9 +206,12 @@ interface CronSessionItem {
 function extractCronSessionsFromFlows(flows: FlowListItemDTO[]): CronSessionItem[] {
   const out: CronSessionItem[] = [];
   for (const flow of flows) {
-    for (const sch of flow.schedules ?? []) {
+    const schedules = flow.schedules ?? [];
+    for (let idx = 0; idx < schedules.length; idx += 1) {
+      const sch = schedules[idx];
       if (sch.enabled) {
         out.push({
+          scheduleId: sch.id || `${idx}`,
           slug: flow.slug,
           name: sch.name || flow.name || flow.slug,
           cronExpr: sch.cronExpr,
@@ -200,7 +224,7 @@ function extractCronSessionsFromFlows(flows: FlowListItemDTO[]): CronSessionItem
 }
 
 function normalizePaletteTemplateId(raw: string): string {
-  if (raw === 'tpl-01-deploy-speedtest') return 'vps-5step-onboarding';
+  if (raw === 'tpl-01-deploy-speedtest') return 'vps-onboarding';
   if (raw === 'tpl-02-readonly-audit') return 'read-only-inspect';
   return raw;
 }
@@ -299,6 +323,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const hitlRejectCleanupRef = useRef<Map<string, () => Promise<void>>>(new Map());
   const [hitlError, setHitlError] = useState('');
   const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute);
+  const activeRouteRef = useRef<ActiveRoute>(activeRoute);
+  activeRouteRef.current = activeRoute;
   const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
   const [selectedHostId, setSelectedHostId] = useState('');
   const [checkedHostIds, setCheckedHostIds] = useState<Set<string>>(() => new Set());
@@ -322,11 +348,30 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentMounted, setAgentMounted] = useState(false);
   const [agentSeed, setAgentSeed] = useState<AgentContextSeed | null>(null);
+  const [sharedAgentSessionId, setSharedAgentSessionId] = useState('');
+  const sharedAgentDraftRef = useRef('');
+  const [sharedAgentContextRefs, setSharedAgentContextRefs] = useState<AgentContextRef[]>([]);
+  const [agentWorkspaceFocusTick, setAgentWorkspaceFocusTick] = useState(0);
+  const knownHostIdsRef = useRef<Set<string> | null>(null);
+  const [shellError, setShellError] = useState('');
   const agentSeedNonceRef = useRef(0);
   const nextAgentSeedNonce = useCallback(() => {
     const next = Math.max(Date.now(), agentSeedNonceRef.current + 1);
     agentSeedNonceRef.current = next;
     return next;
+  }, []);
+  const handleConsumeAgentSeed = useCallback((nonce: number) => {
+    setAgentSeed((prev) => (prev?.nonce === nonce ? null : prev));
+  }, []);
+  const handleAgentDraftChange = useCallback((draft: string) => {
+    sharedAgentDraftRef.current = draft;
+  }, []);
+  const handleHostsLoaded = useCallback((list: HostRecord[]) => {
+    knownHostIdsRef.current = new Set(list.map((h) => h.id));
+  }, []);
+  const handleOpenSubscriptions = useCallback(() => {
+    setSubscriptionTab('nodes');
+    setActiveRoute('subscriptions');
   }, []);
   const [unreadCronCount, setUnreadCronCount] = useState(0);
   const [activeFlowMeta, setActiveFlowMeta] = useState<ActiveFlowMeta | null>(null);
@@ -443,13 +488,16 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     let active = true;
     void HostsApi.list()
       .then((list) => {
-        if (active) setSubscriptionHosts(list);
+        if (active) {
+          setSubscriptionHosts(list);
+          handleHostsLoaded(list);
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [activeRoute, settingsTab, hostsRefreshTick]);
+  }, [activeRoute, settingsTab, hostsRefreshTick, handleHostsLoaded]);
 
   useEffect(() => {
     const wanted = settings.ui.locale;
@@ -521,7 +569,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     (host: HostRecord) => {
       setFlowSeed({
         nonce: nextFlowSeedNonce(),
-        templateId: 'vps-5step-onboarding',
+        templateId: 'vps-onboarding',
         hostIds: [host.id],
       });
       setActiveRoute('workflows');
@@ -550,7 +598,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
 
   const handleToggleAgentDrawer = useCallback(() => {
+    if (activeRouteRef.current === 'agent') {
+      setAgentOpen(false);
+      setAgentWorkspaceFocusTick((v) => v + 1);
+      return;
+    }
     setAgentOpen((v) => !v);
+  }, []);
+
+  const handleExpandToWorkspace = useCallback(() => {
+    setAgentOpen(false);
+    setActiveRoute('agent');
   }, []);
 
   const handleOpenFlowRunFromAgent = useCallback(
@@ -568,7 +626,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleFlowAskAgent = useCallback(
     (payload: FlowAskAgentPayload) => {
       setAgentSeed(buildFlowAgentSeed(payload, nextAgentSeedNonce()));
-      setAgentOpen(true);
+      if (activeRouteRef.current !== 'agent') {
+        setAgentOpen(true);
+      }
     },
     [nextAgentSeedNonce],
   );
@@ -584,8 +644,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
 
   const handleJumpToHost = useCallback((hostId: string) => {
+    const cleanId = (hostId || '').trim();
+    if (!cleanId) return false;
+    if (knownHostIdsRef.current !== null && !knownHostIdsRef.current.has(cleanId)) {
+      return false;
+    }
     setActiveRoute('hosts');
-    setSelectedHostId(hostId);
+    setSelectedHostId(cleanId);
+    setHostTab('overview');
     return true;
   }, []);
 
@@ -617,70 +683,80 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       nodeId?: string;
       stepId?: string;
     }) => {
-      if (nav.hostId) {
-        setSelectedHostId(nav.hostId);
+      const route = typeof nav.route === 'string' ? nav.route.trim() : '';
+      const hostId = typeof nav.hostId === 'string' ? nav.hostId.trim() : '';
+      const tab = typeof nav.tab === 'string' ? nav.tab.trim() : '';
+      const flowSlug = typeof nav.flowSlug === 'string' ? nav.flowSlug.trim() : '';
+      const workflowId = typeof nav.workflowId === 'string' ? nav.workflowId.trim() : '';
+      const stepId = typeof nav.stepId === 'string' ? nav.stepId.trim() : '';
+      const nodeId = typeof nav.nodeId === 'string' ? nav.nodeId.trim() : '';
+      if (hostId) {
+        setSelectedHostId(hostId);
       }
-      if (nav.route === 'hosts') {
+      if (route === 'hosts') {
         setActiveRoute('hosts');
-        if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
-          setHostTab(nav.tab);
+        if (tab === 'overview' || tab === 'ssh' || tab === 'sftp' || tab === 'logs') {
+          setHostTab(tab);
         }
-      } else if (nav.route === 'monitor') {
+      } else if (route === 'agent') {
+        setAgentOpen(false);
+        setActiveRoute('agent');
+      } else if (route === 'monitor') {
         setActiveRoute('monitor');
-        if (nav.tab === 'themes' || nav.tab === 'themeStore') {
+        if (tab === 'themes' || tab === 'themeStore') {
           setMonitorThemeStoreNonce((v) => v + 1);
         }
-      } else if (nav.route === 'workflows' || nav.route === 'flows') {
-        const targetSlug = nav.flowSlug || nav.workflowId;
+      } else if (route === 'workflows' || route === 'flows') {
+        const targetSlug = flowSlug || workflowId;
         if (targetSlug) {
           setFlowSeed({
             nonce: nextFlowSeedNonce(),
             slug: targetSlug,
-            stepId: nav.stepId || nav.nodeId,
+            stepId: stepId || nodeId || undefined,
           });
         }
         setActiveRoute('workflows');
-      } else if (nav.route === 'subscriptions') {
+      } else if (route === 'subscriptions') {
         if (
-          nav.tab === 'nodes' ||
-          nav.tab === 'sources' ||
-          nav.tab === 'routing' ||
-          nav.tab === 'publish'
+          tab === 'nodes' ||
+          tab === 'sources' ||
+          tab === 'routing' ||
+          tab === 'publish'
         ) {
-          setSubscriptionTab(nav.tab);
+          setSubscriptionTab(tab);
           setSubscriptionTabNonce((v) => v + 1);
         }
         setActiveRoute('subscriptions');
-      } else if (nav.route === 'proxy') {
+      } else if (route === 'proxy') {
         if (
-          nav.tab === 'overview' ||
-          nav.tab === 'groups' ||
-          nav.tab === 'connections' ||
-          nav.tab === 'rules' ||
-          nav.tab === 'logs' ||
-          nav.tab === 'tools'
+          tab === 'overview' ||
+          tab === 'groups' ||
+          tab === 'connections' ||
+          tab === 'rules' ||
+          tab === 'logs' ||
+          tab === 'tools'
         ) {
-          setProxyView(nav.tab);
+          setProxyView(tab);
           setProxyViewNonce((v) => v + 1);
         }
         setActiveRoute('proxy');
-      } else if (nav.route === 'settings') {
+      } else if (route === 'settings') {
         setActiveRoute('settings');
         if (
-          nav.tab === 'appearance' ||
-          nav.tab === 'agent' ||
-          nav.tab === 'connectors' ||
-          nav.tab === 'probeHub' ||
-          nav.tab === 'localProxy' ||
-          nav.tab === 'vault' ||
-          nav.tab === 'general'
+          tab === 'appearance' ||
+          tab === 'agent' ||
+          tab === 'connectors' ||
+          tab === 'probeHub' ||
+          tab === 'localProxy' ||
+          tab === 'vault' ||
+          tab === 'general'
         ) {
-          setSettingsTab(nav.tab);
+          setSettingsTab(tab);
         }
-      } else if (nav.hostId) {
+      } else if (hostId) {
         setActiveRoute('hosts');
-        if (nav.tab === 'overview' || nav.tab === 'ssh' || nav.tab === 'sftp' || nav.tab === 'logs') {
-          setHostTab(nav.tab);
+        if (tab === 'overview' || tab === 'ssh' || tab === 'sftp' || tab === 'logs') {
+          setHostTab(tab);
         }
       }
     },
@@ -798,12 +874,19 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     [applyCommittedSettings, enqueueSettingsMutation],
   );
 
+  useEffect(() => {
+    if (activeRoute === 'agent') {
+      setAgentOpen(false);
+    }
+    setShellError('');
+  }, [activeRoute]);
+
   // Mount LazyAgentDrawer on first open or incoming context seed (zero cold-boot Agent/Markdown/Shiki parse)
   useEffect(() => {
-    if (agentOpen || agentSeed) {
+    if (agentOpen || (agentSeed && activeRoute !== 'agent')) {
       setAgentMounted(true);
     }
-  }, [agentOpen, agentSeed]);
+  }, [agentOpen, agentSeed, activeRoute]);
 
   // Subscribe to Local Proxy status & live traffic; pause high-frequency updates while hidden/minimized to tray and re-sync on wake
   useEffect(() => {
@@ -917,9 +1000,36 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   useEffect(() => {
     let active = true;
+    // Decoupled fast local probe hydration (<5ms): never wait on FlowApi.listFlows / VaultApi.list.
+    // Keep standalone mode calling getAllTelemetry/getHubStatus so existing standalone test spies stay green.
     void (async () => {
       try {
-        const [s, locs, creds, recentLogs, unread, flows, updSt, teleFrames, hubSt, bootstrap] =
+        if (detectRuntimeMode() !== 'standalone') {
+          const snap = await ProbeApi.getMonitorSnapshot();
+          if (active && snap) {
+            applyMonitorSnapshot(snap);
+          }
+          return;
+        }
+        const [teleFrames, hubSt] = await Promise.all([
+          ProbeApi.getAllTelemetry().catch(() => []),
+          ProbeApi.getHubStatus().catch(() => null),
+        ]);
+        if (!active) return;
+        if (Array.isArray(teleFrames) && teleFrames.length > 0) {
+          setInitialTelemetry(teleFrames);
+        }
+        if (hubSt) {
+          setProbeHubStatus(hubSt, true);
+        }
+      } catch {
+        // ignore probe bootstrap failure
+      }
+    })();
+
+    void (async () => {
+      try {
+        const [s, locs, creds, recentLogs, unread, flows, updSt, bootstrap] =
           await Promise.all([
             SettingsApi.get(),
             I18nApi.listLocales(),
@@ -928,8 +1038,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             AgentApi.unreadCronCount().catch(() => 0),
             FlowApi.listFlows().catch(() => []),
             UpdaterApi.getStatus().catch(() => null),
-            ProbeApi.getAllTelemetry().catch(() => []),
-            ProbeApi.getHubStatus().catch(() => null),
             ShellApi.getBootstrapState().catch(() => null),
           ]);
         if (!active) return;
@@ -957,12 +1065,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setUnreadCronCount(unread);
         setCronSessions(extractCronSessionsFromFlows(flows));
         if (updSt) setUpdaterStatus(updSt);
-        if (Array.isArray(teleFrames) && teleFrames.length > 0) {
-          setInitialTelemetry(teleFrames);
-        }
-        if (hubSt) {
-          setProbeHubStatus(hubSt, true);
-        }
         if (bootstrap) {
           if (bootstrap.dataDir) {
             setAppDataDir(bootstrap.dataDir);
@@ -1012,6 +1114,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     const APP_SUBSCRIBED_EVENTS = [
       'logs:entry',
       'probe:telemetry',
+      'sse:reconnected',
       'settings:updated',
       'settings:preview',
       'agent:ui_nav',
@@ -1059,6 +1162,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           } else if (telemetryRafId === null) {
             telemetryRafId = requestAnimationFrame(flushPendingTelemetry);
           }
+        } else if (ev === 'sse:reconnected') {
+          void ProbeApi.getMonitorSnapshot()
+            .then((snap) => {
+              if (active && snap) {
+                applyMonitorSnapshot(snap);
+              }
+            })
+            .catch(() => {});
         } else if (ev === 'settings:updated' && data) {
           if (inFlightSettingsOpsRef.current > 0) {
             return;
@@ -1120,8 +1231,29 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           handleSshDataFromWsOrEvent(data as SshStreamChunk, false);
           void SshApi.listActiveSessions().then(setActiveSessions).catch(() => {});
           scheduleHostsRefresh();
-        } else if (ev === 'vps:updated' || ev === 'probe:updated') {
+        } else if (ev === 'vps:updated') {
           scheduleHostsRefresh();
+        } else if (ev === 'probe:updated') {
+          const payload = data && typeof data === 'object' ? (data as Record<string, unknown>) : null;
+          const stageRaw = typeof payload?.probeStage === 'string' ? payload.probeStage : '';
+          const hostId = typeof payload?.hostId === 'string' ? payload.hostId : '';
+          if (
+            hostId &&
+            (stageRaw === 'started' ||
+              stageRaw === 'direct_and_facts' ||
+              stageRaw === 'ip_quality' ||
+              stageRaw === 'done')
+          ) {
+            setHostProbeStage(hostId, {
+              stage: stageRaw as HostProbeStage,
+              probing: Boolean(payload?.probing),
+              probeSeq: typeof payload?.probeSeq === 'number' ? payload.probeSeq : 0,
+              updatedAt: Date.now(),
+            });
+          }
+          if (stageRaw !== 'started') {
+            scheduleHostsRefresh();
+          }
         } else if (ev === 'agent:session') {
           void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
         } else if (ev === 'flow:updated') {
@@ -1176,7 +1308,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         setPaletteOpen((v) => !v);
       } else if (key === 'j') {
         e.preventDefault();
-        setAgentOpen((v) => !v);
+        handleToggleAgentDrawer();
       } else if (key === ',') {
         e.preventDefault();
         setActiveRoute('settings');
@@ -1184,7 +1316,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [handleToggleAgentDrawer]);
 
   useEffect(() => {
     if (!quitWaiting) return;
@@ -1537,7 +1669,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handlePaletteAction = (action: string) => {
     if (action === 'route:hosts') setActiveRoute('hosts');
-    else if (action === 'route:monitor') setActiveRoute('monitor');
+    else if (action === 'route:agent') {
+      setAgentOpen(false);
+      setActiveRoute('agent');
+    } else if (action === 'route:monitor') setActiveRoute('monitor');
     else if (action === 'action:add-host') {
       setActiveRoute('hosts');
       setAddHostTick((v) => v + 1);
@@ -1586,7 +1721,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     } else if (action === 'action:check-updates') {
       void handleCheckUpdates();
     } else if (action === 'action:toggle-agent') {
-      setAgentOpen((v) => !v);
+      handleToggleAgentDrawer();
     } else if (action === 'action:toggle-logs') {
       void handleToggleLogBar();
     }
@@ -1601,7 +1736,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         kind: s.kind,
       })),
       ...cronSessions.map((c) => ({
-        sessionId: `cron-${c.slug}`,
+        sessionId: `cron-${c.slug}-${c.scheduleId}`,
         hostId: c.slug,
         hostName: c.name,
         kind: 'CRON',
@@ -1689,14 +1824,13 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       label: rawPath,
       title: `${translate(effectiveLocale, 'flow.topbar.dirBadgeTitle')}: ${rawPath}`,
       onClick: () => {
-        setFlowSeed({
-          nonce: nextFlowSeedNonce(),
-          slug: activeFlowMeta.slug,
-          openDirModal: true,
+        setShellError('');
+        void FlowApi.openFlowDir(activeFlowMeta.slug).catch((err) => {
+          setShellError(err instanceof Error ? err.message : String(err));
         });
       },
     };
-  }, [activeRoute, activeFlowMeta, appDataDir, effectiveLocale, nextFlowSeedNonce]);
+  }, [activeRoute, activeFlowMeta, appDataDir, effectiveLocale]);
 
   const handleHostAskAgent = useCallback(
     ({
@@ -1718,7 +1852,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         startNewChat,
         suppressSeedCard,
       });
-      setAgentOpen(true);
+      if (activeRouteRef.current !== 'agent') {
+        setAgentOpen(true);
+      }
     },
     [nextAgentSeedNonce],
   );
@@ -1739,7 +1875,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         ],
         prompt: `Diagnose log entry:\n${summary}`,
       });
-      setAgentOpen(true);
+      if (activeRouteRef.current !== 'agent') {
+        setAgentOpen(true);
+      }
     },
     [nextAgentSeedNonce],
   );
@@ -1770,15 +1908,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const breadcrumb =
     activeRoute === 'hosts'
       ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.hosts')}`
-      : activeRoute === 'monitor'
-        ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.monitor')}`
-        : activeRoute === 'workflows'
-          ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.workflows')}`
-          : activeRoute === 'subscriptions'
-            ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.subscriptions')}`
-            : activeRoute === 'proxy'
-              ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.proxy')}`
-              : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
+      : activeRoute === 'agent'
+        ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.agentWorkspace')}`
+        : activeRoute === 'monitor'
+          ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.monitor')}`
+          : activeRoute === 'workflows'
+            ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.workflows')}`
+            : activeRoute === 'subscriptions'
+              ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.subscriptions')}`
+              : activeRoute === 'proxy'
+                ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.proxy')}`
+                : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
 
   return (
     <TooltipProvider>
@@ -1802,7 +1942,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           <NavRailWithMonitorAlert
             expanded={railExpanded}
             activeRoute={activeRoute}
-            agentDrawerOpen={agentOpen}
+            agentDrawerOpen={activeRoute !== 'agent' && agentOpen}
             locale={effectiveLocale}
             hasProxyActive={Boolean(proxyStatus?.running)}
             hasAgentUnread={unreadCronCount > 0}
@@ -1849,6 +1989,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Alert>
               </div>
             )}
+            {shellError && (
+              <div className="px-3 pt-2">
+                <Alert variant="danger" data-testid="app-shell-error">
+                  <span>{shellError}</span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    aria-label={translate(effectiveLocale, 'core.agent.drawer.close')}
+                    data-testid="app-shell-error-dismiss"
+                    onClick={() => setShellError('')}
+                  >
+                    <XIcon className="h-3.5 w-3.5" />
+                  </Button>
+                </Alert>
+              </div>
+            )}
             <div className="rh-workspace">
               {activeRoute === 'hosts' && (
                 <HostWorkbench
@@ -1864,6 +2020,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   onSelectHost={setSelectedHostId}
                   onCheckedHostIdsChange={setCheckedHostIds}
                   onChangeTab={setHostTab}
+                  onHostsLoaded={handleHostsLoaded}
                   onActiveSessionsChange={setActiveSessions}
                   onRefreshVault={handleRefreshVaultClick}
                   onOpenVaultSettings={handleOpenVaultSettings}
@@ -1875,6 +2032,44 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                   onOpenWorkflowRun={handleHostOpenWorkflowRun}
                   onAskAgent={handleHostAskAgent}
                 />
+              )}
+              {activeRoute === 'agent' && (
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazyAgentWorkspacePanel
+                    settings={settings}
+                    locale={effectiveLocale}
+                    credentials={credentials}
+                    hostsRefreshTick={hostsRefreshTick}
+                    contextSeed={agentSeed}
+                    sharedSessionId={sharedAgentSessionId}
+                    initialDraft={sharedAgentDraftRef.current}
+                    sharedContextRefs={sharedAgentContextRefs}
+                    composerFocusTick={agentWorkspaceFocusTick}
+                    onOpenAgentSettings={handleOpenAgentSettings}
+                    onJumpToHost={handleJumpToHost}
+                    onOpenSubscriptions={handleOpenSubscriptions}
+                    onJumpToFlow={handleJumpToFlow}
+                    onOpenFlowRun={handleOpenFlowRunFromAgent}
+                    onUiNav={applyUiNavDirective}
+                    onUnreadCronChange={setUnreadCronCount}
+                    onSettingsHitlRequired={handleAgentSettingsHitlRequired}
+                    onActiveSessionChange={setSharedAgentSessionId}
+                    onDraftChange={handleAgentDraftChange}
+                    onContextRefsChange={setSharedAgentContextRefs}
+                    onConsumeSeed={handleConsumeAgentSeed}
+                    onHostsLoaded={handleHostsLoaded}
+                  />
+                </Suspense>
               )}
               {activeRoute === 'monitor' && (
                 <Suspense
@@ -1919,15 +2114,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 >
                   <LazyFlowWorkspace
                     locale={effectiveLocale}
-                    credentials={credentials}
                     seed={flowSeed}
                     agentDrawerOpen={agentOpen}
-                    onToggleAgentDrawer={handleToggleAgentDrawer}
-                    onCloseAgentDrawer={handleCloseAgent}
                     onActiveFlowChange={setActiveFlowMeta}
                     onClearSeed={handleClearFlowSeed}
                     onAskAgent={handleFlowAskAgent}
                     onSchedulesChanged={handleCronSessionsChanged}
+                    onJumpToHost={handleJumpToHost}
+                    onOpenSubscriptions={handleOpenSubscriptions}
                   />
                 </Suspense>
               )}
@@ -2032,6 +2226,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                       setPendingHitlCard(null);
                     }}
                     onRefreshVault={handleRefreshVaultClick}
+                    onRefreshHosts={handleRefreshHosts}
                     onLocalesReloaded={setLocales}
                     onCheckUpdates={() => void handleCheckUpdates()}
                     onDownloadUpdate={() => void handleDownloadUpdate()}
@@ -2049,13 +2244,14 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Suspense>
               )}
 
-              {agentMounted && (
+              {activeRoute !== 'agent' && agentMounted && (
                 <Suspense fallback={null}>
                   <LazyAgentDrawer
                     open={agentOpen}
                     settings={settings}
                     locale={effectiveLocale}
                     credentials={credentials}
+                    hostsRefreshTick={hostsRefreshTick}
                     focusedHostId={activeRoute === 'hosts' ? selectedHostId : ''}
                     activeFlow={
                       activeRoute === 'workflows' && activeFlowMeta
@@ -2068,16 +2264,26 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                         : null
                     }
                     contextSeed={agentSeed}
+                    sharedSessionId={sharedAgentSessionId}
+                    initialDraft={sharedAgentDraftRef.current}
+                    sharedContextRefs={sharedAgentContextRefs}
                     onClose={handleCloseAgent}
+                    onExpandToWorkspace={handleExpandToWorkspace}
                     onUnreadCronChange={setUnreadCronCount}
                     onSettingsHitlRequired={handleAgentSettingsHitlRequired}
                     onOpenAgentSettings={handleOpenAgentSettings}
                     onJumpToHost={handleJumpToHost}
+                    onOpenSubscriptions={handleOpenSubscriptions}
                     onJumpToFlow={handleJumpToFlow}
                     onJumpToWorkflow={handleJumpToFlow}
                     onOpenFlowRun={handleOpenFlowRunFromAgent}
                     onOpenWorkflowRun={handleOpenFlowRunFromAgent}
                     onUiNav={applyUiNavDirective}
+                    onActiveSessionChange={setSharedAgentSessionId}
+                    onDraftChange={handleAgentDraftChange}
+                    onContextRefsChange={setSharedAgentContextRefs}
+                    onConsumeSeed={handleConsumeAgentSeed}
+                    onHostsLoaded={handleHostsLoaded}
                   />
                 </Suspense>
               )}

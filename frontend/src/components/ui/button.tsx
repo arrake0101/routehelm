@@ -23,9 +23,9 @@ export const buttonVariants = cva(
           'border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] text-[var(--rh-danger)] hover:brightness-95',
       },
       size: {
-        xs: 'h-6 px-2 text-[11px]',
-        sm: 'h-7 px-2.5 text-[11.5px]',
-        default: 'h-8 px-3 text-[12px]',
+        xs: 'h-6 px-2 text-[12px]',
+        sm: 'h-7 px-2.5 text-[12px]',
+        default: 'h-8 px-3 text-[13px]',
         icon: 'h-7 w-7 p-0',
       },
     },

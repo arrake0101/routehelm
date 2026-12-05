@@ -6,6 +6,7 @@ import (
 )
 
 const (
+	TemplateVPSOnboarding      = "vps-onboarding"
 	TemplateVPS5StepOnboarding = "vps-5step-onboarding"
 	TemplateReadOnlyInspect    = "read-only-inspect"
 )
@@ -15,10 +16,25 @@ const (
 func ListTemplates() []TemplateMeta {
 	return []TemplateMeta{
 		{
+			ID:          TemplateVPSOnboarding,
+			DefaultSlug: "vps-onboarding",
+			Name:        "节点上线与测速",
+			Description: "状态调谐的四步标准上线流程：采集主机环境与 NAT 端口池、评估 IP 风险与流媒体/AI 解锁、自动探测存量 sing-box（支持直接测速复用或快照重装，空机按 systemd/OpenRC 自动部署）、本机网卡互斥直连测速入池。",
+			StepCount:   4,
+			ReadOnly:    false,
+			Effects: []string{
+				EffectHostUpdateFacts,
+				EffectHostUpdateIPQuality,
+				EffectHostSetTags,
+				EffectNodeUpsert,
+				EffectArtifactEmit,
+			},
+		},
+		{
 			ID:          TemplateVPS5StepOnboarding,
 			DefaultSlug: "vps-5step-onboarding",
-			Name:        "VPS 五步上线（验机 · 验 IP · sing-box · 测速入池 · 装探针）",
-			Description: "全脚本透明、可自由编辑的五步标准上线流程：远端验机、隐私验 IP、多文件部署纯 sing-box（AnyTLS+REALITY & VLESS+REALITY+Vision，兼容 KVM/podman/NAT）、本机受管 sing-box 物理网卡真测速入池与离线二维码、安装上游 huilang-me/cfsm-agent (cf-probe) 并核验 CF-Server-Monitor 实时心跳。",
+			Name:        "主机五步上线（环境检查 · IP 评估 · sing-box · 测速入池 · 装探针）",
+			Description: "全脚本透明、可自由编辑的五步标准上线流程：远端环境采集、隐私 IP 评估、多文件部署纯 sing-box（AnyTLS+REALITY & VLESS+REALITY+Vision，兼容 KVM/podman/NAT）、本机受管 sing-box 直连测速入池与离线二维码、安装上游 huilang-me/cfsm-agent (cf-probe) 并核验 CF-Server-Monitor 实时心跳。",
 			StepCount:   5,
 			ReadOnly:    false,
 			Effects: []string{
@@ -54,6 +70,11 @@ func (r *Repo) MaterializeTemplate(templateID, targetSlug, displayName string, o
 	var files map[string][]byte
 
 	switch id {
+	case TemplateVPSOnboarding:
+		if slug == "" {
+			slug = "vps-onboarding"
+		}
+		rawYAML, files = buildVPS4StepRunbookTemplateFiles(displayName)
 	case TemplateVPS5StepOnboarding:
 		if slug == "" {
 			slug = "vps-5step-onboarding"
@@ -125,16 +146,147 @@ printf 'Host %s ready: %s\n' "$HOST_NAME" "$UPTIME_STR"
 	}, overwrite)
 }
 
+func buildVPS4StepRunbookTemplateFiles(displayName string) (string, map[string][]byte) {
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = "节点上线与测速"
+	}
+
+	flowYAML := fmt.Sprintf(`# RouteHelm Standardized 4-Step State-Reconciling Runbook
+version: 2
+name: %q
+description: "采集主机环境 -> 评估 IP 与解锁 -> 检查与部署 sing-box（存量探测/快照回滚/按环境自适应部署） -> 本机网卡直连测速"
+origin: template
+params:
+  - name: reconcile_action
+    label: "存量 sing-box 策略（auto 询问 / reuse 复用 / reinstall 备份重装 / unattended 自动复用）"
+    type: select
+    default: "auto"
+    options: ["auto", "reuse", "reinstall", "unattended"]
+  - name: singbox_version
+    label: "sing-box 版本"
+    type: string
+    default: "1.14.3"
+  - name: service_manager
+    label: "服务管理器（auto / systemd / openrc / background）"
+    type: string
+    default: "auto"
+  - name: vless_port
+    label: "VLESS 内网监听端口（0 按公网/NAT 自动分配）"
+    type: int
+    default: 0
+  - name: vless_public_port
+    label: "VLESS 公网映射端口（0 同监听端口）"
+    type: int
+    default: 0
+  - name: anytls_port
+    label: "AnyTLS 内网监听端口（0 按公网/NAT 自动分配）"
+    type: int
+    default: 0
+  - name: anytls_public_port
+    label: "AnyTLS 公网映射端口（0 同监听端口）"
+    type: int
+    default: 0
+  - name: reality_server
+    label: "Reality 伪装域名"
+    type: string
+    default: "www.apple.com"
+  - name: preferred_nic
+    label: "本机测速网卡（留空自动探测）"
+    type: string
+    default: ""
+steps:
+  - id: 01-inspect
+    title: "采集主机环境"
+    description: "只读采集 OS、内核、架构、Init 系统 (systemd/OpenRC)、CPU/内存/磁盘、BBR 与 NAT 端口信息"
+    kind: script
+    read_only: true
+    entry: scripts/01-inspect/run.sh
+    on_error: stop
+    timeout_sec: 60
+    effects:
+      - host.update_facts
+      - host.set_tags
+
+  - id: 02-ip-quality
+    title: "评估 IP 与解锁"
+    description: "检测 IP 风险评分、原生/广播属性与 ChatGPT/Claude/Gemini/Netflix/YouTube/Disney+ 解锁状态"
+    kind: script
+    read_only: true
+    entry: scripts/02-ip-quality/run.sh
+    on_error: continue
+    timeout_sec: 90
+    effects:
+      - host.update_ip_quality
+      - host.set_tags
+
+  - id: 03-reconcile-singbox
+    title: "检查与部署 sing-box"
+    description: "先只读探测存量 sing-box 配置并推导 Reality 公钥；遇存量协议按策略询问复用或快照重装，空机自动按主机环境部署双协议并封存密钥至本地凭据库"
+    kind: app
+    uses: app.singbox_reconcile
+    on_error: stop
+    timeout_sec: 180
+    params:
+      reconcile_action: "{{params.reconcile_action}}"
+      singbox_version: "{{params.singbox_version}}"
+      service_manager: "{{params.service_manager}}"
+      vless_port: "{{params.vless_port}}"
+      vless_public_port: "{{params.vless_public_port}}"
+      anytls_port: "{{params.anytls_port}}"
+      anytls_public_port: "{{params.anytls_public_port}}"
+      reality_server: "{{params.reality_server}}"
+
+  - id: 04-speedtest
+    title: "本机网卡直连测速"
+    description: "全局本机网卡互斥锁保护下，拉起受管本地 sing-box 绕过系统代理实测单线程/多线程吞吐与首包延迟，并注册订阅节点"
+    kind: app
+    uses: app.speedtest_and_register
+    on_error: stop
+    timeout_sec: 90
+    effects:
+      - node.upsert
+      - host.set_tags
+      - artifact.emit
+    params:
+      preferred_nic: "{{params.preferred_nic}}"
+      public_host: "{{steps.03-reconcile-singbox.data.publicHost}}"
+      vless_port: "{{steps.03-reconcile-singbox.data.vlessPort}}"
+      vless_public_port: "{{steps.03-reconcile-singbox.data.vlessPublicPort}}"
+      anytls_port: "{{steps.03-reconcile-singbox.data.anytlsPort}}"
+      anytls_public_port: "{{steps.03-reconcile-singbox.data.anytlsPublicPort}}"
+      reality_server: "{{steps.03-reconcile-singbox.data.realityServer}}"
+      reality_public_key: "{{steps.03-reconcile-singbox.data.realityPublicKey}}"
+      reality_short_id: "{{steps.03-reconcile-singbox.data.shortId}}"
+      vless_flow: "{{steps.03-reconcile-singbox.data.vlessFlow}}"
+      vless_sni: "{{steps.03-reconcile-singbox.data.vlessSni}}"
+      vless_reality_public_key: "{{steps.03-reconcile-singbox.data.vlessRealityPublicKey}}"
+      vless_reality_short_id: "{{steps.03-reconcile-singbox.data.vlessRealityShortId}}"
+      anytls_sni: "{{steps.03-reconcile-singbox.data.anytlsSni}}"
+      anytls_reality: "{{steps.03-reconcile-singbox.data.anytlsReality}}"
+      anytls_reality_public_key: "{{steps.03-reconcile-singbox.data.anytlsRealityPublicKey}}"
+      anytls_reality_short_id: "{{steps.03-reconcile-singbox.data.anytlsRealityShortId}}"
+      vless_uuid_ref: "{{steps.03-reconcile-singbox.secrets.vless_uuid}}"
+      anytls_pass_ref: "{{steps.03-reconcile-singbox.secrets.anytls_password}}"
+`, name)
+
+	files := map[string][]byte{
+		"scripts/01-inspect/run.sh":    []byte(script01Inspect),
+		"scripts/02-ip-quality/run.sh": []byte(script02IPQuality),
+	}
+	return flowYAML, files
+}
+
 func buildVPS5StepTemplateFiles(displayName string) (string, map[string][]byte) {
 	name := strings.TrimSpace(displayName)
 	if name == "" {
-		name = "VPS 五步上线"
+		name = "主机五步上线"
 	}
 
 	flowYAML := fmt.Sprintf(`# RouteHelm Flow v2 — 官方五步上线模板（已实体化为普通可编辑目录）
 version: 2
 name: %q
-description: "验机 -> 隐私验 IP -> 多文件部署纯 sing-box (AnyTLS+REALITY & VLESS+REALITY+Vision) -> 本机物理网卡真测速入池 -> 安装上游 cf-probe 并核验 CF-Server-Monitor 实时心跳"
+description: "环境采集 -> 隐私 IP 评估 -> 多文件部署纯 sing-box (AnyTLS+REALITY & VLESS+REALITY+Vision) -> 本机网卡直连测速入池 -> 安装上游 cf-probe 并核验 CF-Server-Monitor 实时心跳"
 origin: template
 params:
   - name: singbox_version
@@ -162,7 +314,7 @@ params:
     type: string
     default: "www.apple.com"
   - name: preferred_nic
-    label: "本机测速物理网卡（留空自动探测）"
+    label: "本机测速网卡（留空自动探测）"
     type: string
     default: ""
   - name: cfsm_panel_url
@@ -459,15 +611,24 @@ fi
 
 IS_NAT="false"
 NET_ENV_TAG="独立IP"
+NET_MODE="${RH_HOST_NETWORK_MODE:-public_ip}"
+PORT_RANGE="${RH_HOST_PORT_RANGE:-}"
 if [ -n "$PUB_V4" ] && ! printf '%s\n' "$LOCAL_IPS" | grep -qx "$PUB_V4"; then
   IS_NAT="true"
   NET_ENV_TAG="NAT主机"
+  if [ -z "${RH_HOST_NETWORK_MODE:-}" ] || [ "$NET_MODE" = "public_ip" ] || [ "$NET_MODE" = "dedicated" ]; then
+    NET_MODE="nat"
+  fi
 fi
 if [ -z "$PUB_V4" ] && [ -n "$PUB_V6" ]; then
   NET_ENV_TAG="纯IPv6"
+  if [ -z "${RH_HOST_NETWORK_MODE:-}" ] || [ "$NET_MODE" = "public_ip" ] || [ "$NET_MODE" = "dedicated" ]; then
+    NET_MODE="ipv6_only"
+  fi
 fi
+PUB_IP="${PUB_V4:-${PUB_V6:-${RH_HOST_ADDR:-}}}"
 
-SUMMARY="${OS_NAME} · ${CPU_CORES}C / ${RAM_TOTAL_MB}MB / ${DISK_TOTAL_GB}GB · ${VIRT}/${SVC_MGR} · BBR=${BBR_STATUS} · ${NET_ENV_TAG} (${PUB_V4:-${PUB_V6:-unknown}})"
+SUMMARY="${OS_NAME} · ${CPU_CORES}C / ${RAM_TOTAL_MB}MB / ${DISK_TOTAL_GB}GB · ${VIRT}/${SVC_MGR} · BBR=${BBR_STATUS} · ${NET_ENV_TAG} (${PUB_IP:-unknown})"
 
 if [ -n "${RH_OUTPUT_FILE:-}" ]; then
   cat > "$RH_OUTPUT_FILE" <<EOF
@@ -479,6 +640,7 @@ if [ -n "${RH_OUTPUT_FILE:-}" ]; then
     "arch": "$(json_escape "$ARCH")",
     "virtualization": "$(json_escape "$VIRT")",
     "serviceManager": "$(json_escape "$SVC_MGR")",
+    "initSystem": "$(json_escape "$SVC_MGR")",
     "cpuCores": ${CPU_CORES},
     "ramUsedMb": ${RAM_USED_MB},
     "ramTotalMb": ${RAM_TOTAL_MB},
@@ -487,6 +649,9 @@ if [ -n "${RH_OUTPUT_FILE:-}" ]; then
     "bbrStatus": "$(json_escape "$BBR_STATUS")",
     "dns": "$(json_escape "$DNS_LIST")",
     "dnsWarning": "$(json_escape "$DNS_WARN")",
+    "networkMode": "$(json_escape "$NET_MODE")",
+    "portRange": "$(json_escape "$PORT_RANGE")",
+    "publicIp": "$(json_escape "$PUB_IP")",
     "publicIpv4": "$(json_escape "$PUB_V4")",
     "publicIpv6": "$(json_escape "$PUB_V6")",
     "isNatEgress": ${IS_NAT}
@@ -500,12 +665,18 @@ if [ -n "${RH_OUTPUT_FILE:-}" ]; then
         "arch": "$(json_escape "$ARCH")",
         "virtualization": "$(json_escape "$VIRT")",
         "serviceManager": "$(json_escape "$SVC_MGR")",
+        "initSystem": "$(json_escape "$SVC_MGR")",
         "cpuCores": ${CPU_CORES},
         "ramUsedMb": ${RAM_USED_MB},
         "ramTotalMb": ${RAM_TOTAL_MB},
         "diskUsedGb": ${DISK_USED_GB},
         "diskTotalGb": ${DISK_TOTAL_GB},
         "bbrStatus": "$(json_escape "$BBR_STATUS")",
+        "dns": "$(json_escape "$DNS_LIST")",
+        "dnsWarning": "$(json_escape "$DNS_WARN")",
+        "networkMode": "$(json_escape "$NET_MODE")",
+        "portRange": "$(json_escape "$PORT_RANGE")",
+        "publicIp": "$(json_escape "$PUB_IP")",
         "publicIpv4": "$(json_escape "$PUB_V4")",
         "publicIpv6": "$(json_escape "$PUB_V6")",
         "isNatEgress": ${IS_NAT}
@@ -534,24 +705,40 @@ json_escape() {
 
 fetch_json() {
   url="$1"
+  out=""
   if command -v curl >/dev/null 2>&1; then
-    curl -4 -fsS --connect-timeout 3 -m 6 -H 'Accept: application/json' "$url" 2>/dev/null || true
+    out="$(curl -4 -fsS --connect-timeout 3 -m 6 -H 'Accept: application/json' "$url" 2>/dev/null || true)"
+    if [ -z "$out" ]; then
+      out="$(curl -fsS --connect-timeout 3 -m 6 -H 'Accept: application/json' "$url" 2>/dev/null || true)"
+    fi
   elif command -v wget >/dev/null 2>&1; then
-    wget -4 -qO- -T 6 "$url" 2>/dev/null || true
+    out="$(wget -4 -qO- -T 6 "$url" 2>/dev/null || true)"
+    if [ -z "$out" ]; then
+      out="$(wget -qO- -T 6 "$url" 2>/dev/null || true)"
+    fi
   fi
+  printf '%s' "$out"
 }
 
 check_http_code() {
   url="$1"
+  code="000"
   if command -v curl >/dev/null 2>&1; then
-    curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 -m 6 -L \
+    code="$(curl -4 -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 -m 6 -L \
       -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
-      "$url" 2>/dev/null || echo "000"
+      "$url" 2>/dev/null || echo "000")"
+    if [ -z "$code" ] || [ "$code" = "000" ]; then
+      code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 3 -m 6 -L \
+        -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' \
+        "$url" 2>/dev/null || echo "000")"
+    fi
   elif command -v wget >/dev/null 2>&1; then
-    wget -4 --spider -S -T 6 "$url" 2>&1 | awk '/^  HTTP\//{code=$2} END{print (code==""?"000":code)}'
-  else
-    echo "000"
+    code="$(wget -4 --spider -S -T 6 "$url" 2>&1 | awk '/^  HTTP\//{c=$2} END{print (c==""?"000":c)}')"
+    if [ -z "$code" ] || [ "$code" = "000" ]; then
+      code="$(wget --spider -S -T 6 "$url" 2>&1 | awk '/^  HTTP\//{c=$2} END{print (c==""?"000":c)}')"
+    fi
   fi
+  printf '%s' "${code:-000}"
 }
 
 jstr() {
@@ -607,6 +794,16 @@ COUNTRY="$(jstr "$IPPURE_JSON" countryCode)"
 ORG="$(jstr "$IPPURE_JSON" asOrganization)"
 [ -z "$ORG" ] && ORG="$(jstr "$IPINFO_JSON" org)"
 [ -z "$ORG" ] && ORG="unknown"
+
+ASN_NUM="$(jnum "$IPPURE_JSON" asn)"
+ASN=""
+if [ -n "$ASN_NUM" ] && [ "$ASN_NUM" -gt 0 ] 2>/dev/null; then
+  ASN="AS${ASN_NUM}"
+else
+  case "$ORG" in
+    AS[0-9]*) ASN="$(printf '%s' "$ORG" | awk '{print $1}')" ;;
+  esac
+fi
 
 FRAUD_SCORE="$(jnum "$IPPURE_JSON" fraudScore)"
 [ -z "$FRAUD_SCORE" ] && FRAUD_SCORE="-1"
@@ -681,6 +878,20 @@ elif [ "$STREAM_OK" = "true" ]; then
   UNLOCK_TAG="流媒体解锁"
 fi
 
+RISK_LEVEL=""
+case "$FRAUD_SCORE" in
+  ''|*[!0-9]*) ;;
+  *)
+    if [ "$FRAUD_SCORE" -ge 70 ]; then
+      RISK_LEVEL="高风险"
+    elif [ "$FRAUD_SCORE" -ge 30 ]; then
+      RISK_LEVEL="中风险"
+    else
+      RISK_LEVEL="低风险"
+    fi
+    ;;
+esac
+
 SUMMARY="地区=${COUNTRY} · ${IP_TYPE_TAG} · 风险=${FRAUD_SCORE} · ${UNLOCK_TAG} (ChatGPT=${OPENAI_OK}, Claude=${CLAUDE_OK}, Gemini=${GEMINI_OK}, Netflix=${NETFLIX_OK}, YouTube=${YOUTUBE_OK}, Disney=${DISNEY_OK})"
 
 if [ -n "${RH_OUTPUT_FILE:-}" ]; then
@@ -689,8 +900,12 @@ if [ -n "${RH_OUTPUT_FILE:-}" ]; then
   "summary": "$(json_escape "$SUMMARY")",
   "data": {
     "country": "$(json_escape "$COUNTRY")",
+    "asn": "$(json_escape "$ASN")",
     "org": "$(json_escape "$ORG")",
+    "isp": "$(json_escape "$ORG")",
+    "lineType": "$(json_escape "$IP_TYPE_TAG")",
     "fraudScore": ${FRAUD_SCORE},
+    "riskLevel": "$(json_escape "$RISK_LEVEL")",
     "isResidential": ${IS_RESIDENTIAL},
     "isBroadcast": ${IS_BROADCAST},
     "ipTypeTag": "$(json_escape "$IP_TYPE_TAG")",
@@ -709,6 +924,7 @@ if [ -n "${RH_OUTPUT_FILE:-}" ]; then
       "type": "host.update_ip_quality",
       "payload": {
         "country": "$(json_escape "$COUNTRY")",
+        "asn": "$(json_escape "$ASN")",
         "org": "$(json_escape "$ORG")",
         "fraudScore": ${FRAUD_SCORE},
         "isResidential": ${IS_RESIDENTIAL},
@@ -726,6 +942,7 @@ if [ -n "${RH_OUTPUT_FILE:-}" ]; then
       "type": "host.set_tags",
       "payload": {
         "ip_type": "$(json_escape "$IP_TYPE_TAG")",
+        "ip_risk": "$(json_escape "$RISK_LEVEL")",
         "unlock": "$(json_escape "$UNLOCK_TAG")"
       }
     }
@@ -879,7 +1096,15 @@ wait_dual_ports() {
   p2="$2"
   tries=0
   while [ "$tries" -lt 12 ]; do
-    if port_is_listening "$p1" && port_is_listening "$p2"; then
+    ok1=0
+    ok2=0
+    if [ -z "$p1" ] || [ "$p1" = "0" ] || port_is_listening "$p1"; then
+      ok1=1
+    fi
+    if [ -z "$p2" ] || [ "$p2" = "0" ] || port_is_listening "$p2"; then
+      ok2=1
+    fi
+    if [ "$ok1" = "1" ] && [ "$ok2" = "1" ]; then
       return 0
     fi
     tries=$((tries + 1))
@@ -954,19 +1179,37 @@ VLESS_PORT="${RH_PARAM_VLESS_PORT:-11443}"
 ANYTLS_PUBLIC_PORT="${RH_PARAM_ANYTLS_PUBLIC_PORT:-0}"
 VLESS_PUBLIC_PORT="${RH_PARAM_VLESS_PUBLIC_PORT:-0}"
 REALITY_SERVER="${RH_PARAM_REALITY_SERVER:-www.apple.com}"
-PUBLIC_HOST="${RH_HOST_ADDR:-}"
+PUBLIC_HOST="${RH_FACTS_PUBLIC_IP:-${RH_HOST_ADDR:-}}"
+SB_CONFIG_PATH="${RH_PARAM_SINGBOX_CONFIG_PATH:-/etc/sing-box/config.json}"
+SB_CONFIG_DIR="$(dirname "$SB_CONFIG_PATH")"
 
-if [ -z "$ANYTLS_PUBLIC_PORT" ] || [ "$ANYTLS_PUBLIC_PORT" = "0" ]; then
+if [ -z "$ANYTLS_PORT" ] || [ "$ANYTLS_PORT" = "0" ]; then
+  ANYTLS_PORT="0"
+  ANYTLS_PUBLIC_PORT="0"
+elif [ -z "$ANYTLS_PUBLIC_PORT" ] || [ "$ANYTLS_PUBLIC_PORT" = "0" ]; then
   ANYTLS_PUBLIC_PORT="$ANYTLS_PORT"
 fi
 if [ -z "$VLESS_PUBLIC_PORT" ] || [ "$VLESS_PUBLIC_PORT" = "0" ]; then
   VLESS_PUBLIC_PORT="$VLESS_PORT"
 fi
 
+sed_escape() {
+  printf '%s' "$1" | sed 's/[\\|&]/\\&/g'
+}
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '
+}
+
+read_cred_key() {
+  awk -F= -v k="$1" '$1==k { sub(/^[^=]*=/, ""); print; exit }' "$2" 2>/dev/null || true
+}
+
 ARCH="$(detect_arch)"
 LIBC="$(detect_libc)"
 LISTEN_ADDR="$(detect_listen_addr)"
 install_singbox_if_needed "$SB_VERSION" "$ARCH" "$LIBC"
+mkdir -p "$SB_CONFIG_DIR" /etc/sing-box /var/log/sing-box
 
 # Best-effort BBR + dual-stack bindv6only tuning (non-fatal on unprivileged podman/LXC containers).
 if [ -d /etc/sysctl.d ] && [ -w /etc/sysctl.d ]; then
@@ -980,10 +1223,20 @@ SYSCTL_EOF
   fi
 fi
 
-# Idempotent 0600 credentials file (preserve existing keys on re-run so active clients keep working).
+# Idempotent 0600 credentials file: inherit ONLY secret keys on re-run so explicit RH_PARAM_*
+# ports and REALITY_SERVER are NEVER clobbered by stale prior-run values.
 CRED_FILE="/etc/sing-box/credentials.env"
+REALITY_PRIVATE_KEY=""
+REALITY_PUBLIC_KEY=""
+REALITY_SHORT_ID=""
+VLESS_UUID=""
+ANYTLS_PASSWORD=""
 if [ -f "$CRED_FILE" ]; then
-  . "$CRED_FILE"
+  REALITY_PRIVATE_KEY="$(read_cred_key REALITY_PRIVATE_KEY "$CRED_FILE")"
+  REALITY_PUBLIC_KEY="$(read_cred_key REALITY_PUBLIC_KEY "$CRED_FILE")"
+  REALITY_SHORT_ID="$(read_cred_key REALITY_SHORT_ID "$CRED_FILE")"
+  VLESS_UUID="$(read_cred_key VLESS_UUID "$CRED_FILE")"
+  ANYTLS_PASSWORD="$(read_cred_key ANYTLS_PASSWORD "$CRED_FILE")"
 fi
 if [ -z "${REALITY_PRIVATE_KEY:-}" ] || [ -z "${REALITY_PUBLIC_KEY:-}" ]; then
   KP="$(/usr/local/bin/sing-box generate reality-keypair)"
@@ -996,7 +1249,7 @@ fi
 if [ -z "${VLESS_UUID:-}" ]; then
   VLESS_UUID="$(/usr/local/bin/sing-box generate uuid)"
 fi
-if [ -z "${ANYTLS_PASSWORD:-}" ]; then
+if [ "$ANYTLS_PORT" != "0" ] && [ -z "${ANYTLS_PASSWORD:-}" ]; then
   ANYTLS_PASSWORD="$(/usr/local/bin/sing-box generate rand --hex 16)"
 fi
 
@@ -1015,29 +1268,79 @@ ANYTLS_PASSWORD=${ANYTLS_PASSWORD}
 EOF
 chmod 0600 "$CRED_FILE"
 
-# Render config.json.tmpl via 0600 temp sed file so secrets NEVER appear in ps/argv.
+# Render config via 0600 temp sed file with escaped replacements so secrets NEVER appear in ps/argv
+# and special characters in REALITY_SERVER (|, &, \) never break sed.
+# On 1-port NAT hosts (ANYTLS_PORT=0), emit a clean VLESS-only config to avoid duplicate listen_port bind errors.
+ESC_LISTEN_ADDR="$(sed_escape "$LISTEN_ADDR")"
+ESC_REALITY_SERVER="$(sed_escape "$REALITY_SERVER")"
+ESC_REALITY_PRIV="$(sed_escape "$REALITY_PRIVATE_KEY")"
+ESC_REALITY_SID="$(sed_escape "$REALITY_SHORT_ID")"
+ESC_VLESS_UUID="$(sed_escape "$VLESS_UUID")"
+ESC_ANYTLS_PASS="$(sed_escape "$ANYTLS_PASSWORD")"
+
 TMP_SED="$(mktemp /tmp/.rh-sb-sed.XXXXXX)"
-trap 'rm -f "$TMP_SED"' EXIT INT TERM
+TMP_TMPL=""
+trap 'rm -f "$TMP_SED" ${TMP_TMPL:+"$TMP_TMPL"}' EXIT INT TERM
 cat > "$TMP_SED" <<EOF
-s|__LISTEN_ADDR__|${LISTEN_ADDR}|g
+s|__LISTEN_ADDR__|${ESC_LISTEN_ADDR}|g
 s|__ANYTLS_PORT__|${ANYTLS_PORT}|g
 s|__VLESS_PORT__|${VLESS_PORT}|g
-s|__REALITY_SERVER__|${REALITY_SERVER}|g
-s|__REALITY_PRIVATE_KEY__|${REALITY_PRIVATE_KEY}|g
-s|__REALITY_SHORT_ID__|${REALITY_SHORT_ID}|g
-s|__VLESS_UUID__|${VLESS_UUID}|g
-s|__ANYTLS_PASSWORD__|${ANYTLS_PASSWORD}|g
+s|__REALITY_SERVER__|${ESC_REALITY_SERVER}|g
+s|__REALITY_PRIVATE_KEY__|${ESC_REALITY_PRIV}|g
+s|__REALITY_SHORT_ID__|${ESC_REALITY_SID}|g
+s|__VLESS_UUID__|${ESC_VLESS_UUID}|g
+s|__ANYTLS_PASSWORD__|${ESC_ANYTLS_PASS}|g
 EOF
 chmod 0600 "$TMP_SED"
-sed -f "$TMP_SED" "${SCRIPT_DIR}/config.json.tmpl" > /etc/sing-box/config.json
+if [ "$ANYTLS_PORT" = "0" ]; then
+  TMP_TMPL="$(mktemp /tmp/.rh-sb-vless.XXXXXX)"
+  cat > "$TMP_TMPL" <<'VLESS_ONLY_EOF'
+{
+  "log": { "level": "warn", "timestamp": true },
+  "dns": {
+    "servers": [{ "type": "local", "tag": "system-dns" }],
+    "strategy": "prefer_ipv4"
+  },
+  "inbounds": [
+    {
+      "type": "vless",
+      "tag": "vless-in",
+      "listen": "__LISTEN_ADDR__",
+      "listen_port": __VLESS_PORT__,
+      "users": [{ "name": "shared", "uuid": "__VLESS_UUID__", "flow": "xtls-rprx-vision" }],
+      "tls": {
+        "enabled": true,
+        "server_name": "__REALITY_SERVER__",
+        "reality": {
+          "enabled": true,
+          "handshake": { "server": "__REALITY_SERVER__", "server_port": 443 },
+          "private_key": "__REALITY_PRIVATE_KEY__",
+          "short_id": ["__REALITY_SHORT_ID__"]
+        }
+      }
+    }
+  ],
+  "outbounds": [{ "type": "direct", "tag": "direct" }],
+  "route": {
+    "default_domain_resolver": { "server": "system-dns", "strategy": "prefer_ipv4" },
+    "final": "direct"
+  }
+}
+VLESS_ONLY_EOF
+  sed -f "$TMP_SED" "$TMP_TMPL" > "$SB_CONFIG_PATH"
+  rm -f "$TMP_TMPL"
+  TMP_TMPL=""
+else
+  sed -f "$TMP_SED" "${SCRIPT_DIR}/config.json.tmpl" > "$SB_CONFIG_PATH"
+fi
 rm -f "$TMP_SED"
-chmod 0600 /etc/sing-box/config.json
+chmod 0600 "$SB_CONFIG_PATH"
 
-/usr/local/bin/sing-box check -c /etc/sing-box/config.json
+/usr/local/bin/sing-box check -c "$SB_CONFIG_PATH"
 
 SVC_MGR="$(detect_service_manager)"
 if [ "$SVC_MGR" = "systemd" ]; then
-  cat > /etc/systemd/system/sing-box.service <<'UNIT_EOF'
+  cat > /etc/systemd/system/sing-box.service <<UNIT_EOF
 [Unit]
 Description=sing-box multi-protocol service
 After=network-online.target
@@ -1045,7 +1348,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/sing-box run -c /etc/sing-box/config.json
+ExecStart=/usr/local/bin/sing-box run -c ${SB_CONFIG_PATH}
 Restart=on-failure
 RestartSec=3
 LimitNOFILE=65536
@@ -1058,12 +1361,12 @@ UNIT_EOF
   systemctl restart sing-box.service
   systemctl is-active --quiet sing-box.service
 elif [ "$SVC_MGR" = "openrc" ]; then
-  cat > /etc/init.d/sing-box <<'ORC_EOF'
+  cat > /etc/init.d/sing-box <<ORC_EOF
 #!/sbin/openrc-run
 name="sing-box"
 description="sing-box multi-protocol service"
 command="/usr/local/bin/sing-box"
-command_args="run -c /etc/sing-box/config.json"
+command_args="run -c ${SB_CONFIG_PATH}"
 command_background=true
 pidfile="/run/sing-box.pid"
 error_log="/var/log/sing-box/stderr.log"
@@ -1085,7 +1388,7 @@ else
   if command -v pkill >/dev/null 2>&1; then
     pkill -x sing-box 2>/dev/null || true
   fi
-  nohup /usr/local/bin/sing-box run -c /etc/sing-box/config.json </dev/null >/var/log/sing-box/stderr.log 2>&1 &
+  nohup /usr/local/bin/sing-box run -c "$SB_CONFIG_PATH" </dev/null >/var/log/sing-box/stderr.log 2>&1 &
   NEW_PID=$!
   printf '%s\n' "$NEW_PID" > "$PID_FILE"
   sleep 1
@@ -1108,29 +1411,43 @@ fi
 # Zero-trust secret bridge: write secrets ONLY to 0600 $RH_SECRETS_FILE (pulled & wiped by Go).
 if [ -n "${RH_SECRETS_FILE:-}" ]; then
   umask 077
-  cat > "$RH_SECRETS_FILE" <<EOF
+  if [ "$ANYTLS_PORT" = "0" ]; then
+    cat > "$RH_SECRETS_FILE" <<EOF
 {
-  "vless_uuid": "${VLESS_UUID}",
-  "anytls_password": "${ANYTLS_PASSWORD}"
+  "vless_uuid": "$(json_escape "$VLESS_UUID")"
 }
 EOF
+  else
+    cat > "$RH_SECRETS_FILE" <<EOF
+{
+  "vless_uuid": "$(json_escape "$VLESS_UUID")",
+  "anytls_password": "$(json_escape "$ANYTLS_PASSWORD")"
+}
+EOF
+  fi
   chmod 0600 "$RH_SECRETS_FILE"
 fi
 
 # Public metadata ONLY to $RH_OUTPUT_FILE (never private_key / uuid / password).
 if [ -n "${RH_OUTPUT_FILE:-}" ]; then
+  if [ "$ANYTLS_PORT" = "0" ]; then
+    SUMMARY_TEXT="sing-box v${SB_VERSION} 已启动 (${SVC_MGR}, ${LISTEN_ADDR}) · VLESS:${VLESS_PORT}->${VLESS_PUBLIC_PORT}"
+  else
+    SUMMARY_TEXT="sing-box v${SB_VERSION} 已启动 (${SVC_MGR}, ${LISTEN_ADDR}) · AnyTLS:${ANYTLS_PORT}->${ANYTLS_PUBLIC_PORT} / VLESS:${VLESS_PORT}->${VLESS_PUBLIC_PORT}"
+  fi
   cat > "$RH_OUTPUT_FILE" <<EOF
 {
-  "summary": "sing-box v${SB_VERSION} 已启动 (${SVC_MGR}, ${LISTEN_ADDR}) · AnyTLS:${ANYTLS_PORT}->${ANYTLS_PUBLIC_PORT} / VLESS:${VLESS_PORT}->${VLESS_PUBLIC_PORT}",
+  "summary": "$(json_escape "$SUMMARY_TEXT")",
   "data": {
-    "version": "${SB_VERSION}",
-    "serviceManager": "${SVC_MGR}",
-    "listenAddr": "${LISTEN_ADDR}",
-    "publicHost": "${PUBLIC_HOST}",
-    "realityServer": "${REALITY_SERVER}",
-    "sni": "${REALITY_SERVER}",
-    "realityPublicKey": "${REALITY_PUBLIC_KEY}",
-    "shortId": "${REALITY_SHORT_ID}",
+    "version": "$(json_escape "$SB_VERSION")",
+    "serviceManager": "$(json_escape "$SVC_MGR")",
+    "configPath": "$(json_escape "$SB_CONFIG_PATH")",
+    "listenAddr": "$(json_escape "$LISTEN_ADDR")",
+    "publicHost": "$(json_escape "$PUBLIC_HOST")",
+    "realityServer": "$(json_escape "$REALITY_SERVER")",
+    "sni": "$(json_escape "$REALITY_SERVER")",
+    "realityPublicKey": "$(json_escape "$REALITY_PUBLIC_KEY")",
+    "shortId": "$(json_escape "$REALITY_SHORT_ID")",
     "vlessPort": ${VLESS_PORT},
     "anytlsPort": ${ANYTLS_PORT},
     "vlessPublicPort": ${VLESS_PUBLIC_PORT},

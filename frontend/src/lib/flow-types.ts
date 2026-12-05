@@ -9,6 +9,8 @@ export type FlowOnErrorPolicy = 'stop' | 'continue' | 'retry' | 'agent_rescue';
 export type FlowOrigin = 'template' | 'user' | 'imported' | 'agent';
 export type FlowBindingMode = 'static' | 'dynamic';
 export type FlowTriggerSource = 'manual' | 'agent' | 'cron' | 'step_test' | 'retry' | 'resume';
+export type FlowTrustMode = 'digest' | 'agent_managed';
+export type FlowRiskTier = 'L0' | 'L1' | 'L2';
 
 export interface DiffLine {
   kind: 'context' | 'add' | 'remove' | string;
@@ -124,6 +126,11 @@ export interface FlowTrust {
   codeDigest: string;
   trustedAt: string;
   trustedSnapshotJson: string;
+  trustMode?: FlowTrustMode | string;
+  trustedBy?: string;
+  lastAppDigest?: string;
+  lastAppActor?: string;
+  importReviewed?: boolean;
 }
 
 export interface TrustDiffReport {
@@ -136,6 +143,14 @@ export interface TrustDiffReport {
   declaredEffects: string[];
   changedFiles: FileDiff[];
   summary: string;
+  riskTier?: FlowRiskTier | string;
+  escalationReasons?: string[];
+  trustMode?: FlowTrustMode | string;
+  trustedBy?: string;
+  lastAppActor?: string;
+  externalDrift?: boolean;
+  importUnreviewed?: boolean;
+  downgradeOnly?: boolean;
 }
 
 export interface FlowStepPatch {
@@ -222,6 +237,9 @@ export interface HostRunResult {
   status: string;
   error?: string;
   failedStep?: string;
+  priorSteps?: Array<string | FlowRunStepRecord>;
+  hostFacts?: Record<string, unknown> | null;
+  diagnostics?: Record<string, unknown> | null;
   steps: FlowRunStepRecord[];
 }
 
@@ -265,7 +283,7 @@ export interface ImportPreview {
 }
 
 export interface CreateFlowRequest {
-  templateId?: 'vps-5step-onboarding' | 'read-only-inspect' | 'blank' | string;
+  templateId?: 'vps-onboarding' | 'vps-5step-onboarding' | 'read-only-inspect' | 'blank' | string;
   slug?: string;
   name?: string;
   description?: string;
@@ -319,6 +337,18 @@ export interface RunFlowRequest {
   triggerSource?: FlowTriggerSource | string;
 }
 
+export interface ResolveFlowChoiceRequest {
+  slug: string;
+  runId: string;
+  hostId?: string;
+  stepId?: string;
+  onlyStepId?: boolean;
+  choice: 'reuse' | 'reinstall';
+  sessionId?: string;
+  messageId?: string;
+  toolCallId?: string;
+}
+
 export interface RunFlowResponse {
   needsTrust?: boolean;
   trustDiff?: TrustDiffReport | null;
@@ -343,6 +373,12 @@ export interface FlowListItemDTO {
   trusted: boolean;
   trustedDigest?: string;
   trustedAt?: string;
+  trustMode?: FlowTrustMode | string;
+  trustedBy?: string;
+  lastAppActor?: string;
+  importUnreviewed?: boolean;
+  riskTier?: FlowRiskTier | string;
+  escalationReasons?: string[];
   binding?: FlowBinding | null;
   schedules: FlowSchedule[];
   lastRun?: FlowRunRecord | null;
@@ -427,6 +463,7 @@ export function normalizeTrustDiffReport(raw: TrustDiffReport): TrustDiffReport 
   return {
     ...raw,
     declaredEffects: Array.isArray(raw.declaredEffects) ? raw.declaredEffects : [],
+    escalationReasons: Array.isArray(raw.escalationReasons) ? raw.escalationReasons : [],
     changedFiles: Array.isArray(raw.changedFiles)
       ? raw.changedFiles.map((f) => ({
           ...f,
@@ -494,6 +531,7 @@ export function normalizeFlowListItem(raw: FlowListItemDTO): FlowListItemDTO {
   return {
     ...raw,
     declaredEffects: Array.isArray(raw.declaredEffects) ? raw.declaredEffects : [],
+    escalationReasons: Array.isArray(raw.escalationReasons) ? raw.escalationReasons : [],
     binding: normalizeFlowBinding(raw.binding),
     schedules: Array.isArray(raw.schedules) ? raw.schedules : [],
     lastRun: raw.lastRun ? normalizeFlowRunRecord(raw.lastRun) : null,
@@ -534,6 +572,13 @@ export function normalizeRunFlowResponse(raw: RunFlowResponse): RunFlowResponse 
                       k,
                       {
                         ...v,
+                        priorSteps: Array.isArray(v.priorSteps)
+                          ? v.priorSteps.map((entry) =>
+                              typeof entry === 'string'
+                                ? entry
+                                : normalizeFlowRunStepRecord(entry),
+                            )
+                          : [],
                         steps: Array.isArray(v.steps)
                           ? v.steps.map(normalizeFlowRunStepRecord)
                           : [],

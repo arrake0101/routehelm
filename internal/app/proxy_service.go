@@ -2386,11 +2386,19 @@ func (s *ProxyService) scheduleAntiLoopReload() {
 		s.reloadTimer = nil
 		s.reloadMu.Unlock()
 
-		if s.deps == nil || s.deps.Proxy == nil {
+		if s.deps == nil || s.deps.Proxy == nil || s.deps.isClosing() || !s.deps.Proxy.IsRunning() {
+			return
+		}
+		if s.deps.FlowSvc != nil && s.deps.FlowSvc.ActiveCount() > 0 {
+			s.scheduleAntiLoopReload()
 			return
 		}
 		s.deps.goBackground(func(bgCtx context.Context) {
 			if bgCtx.Err() != nil || !s.deps.Proxy.IsRunning() {
+				return
+			}
+			if s.deps.FlowSvc != nil && s.deps.FlowSvc.ActiveCount() > 0 {
+				s.scheduleAntiLoopReload()
 				return
 			}
 			// Diff fresh Anti-Loop CIDRs & Domains against last applied set before reloading!

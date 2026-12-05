@@ -49,16 +49,20 @@ type Compiler interface {
 }
 
 var reservedOutboundTags = map[string]bool{
-	"Strict":   true,
-	"Quality":  true,
-	"Proxy":    true,
-	"Download": true,
-	"Direct":   true,
-	"DIRECT":   true,
-	"REJECT":   true,
-	"direct":   true,
-	"block":    true,
-	"dns":      true,
+	"Strict":           true,
+	"Quality":          true,
+	"Proxy":            true,
+	"Download":         true,
+	"Direct":           true,
+	"DIRECT":           true,
+	"REJECT":           true,
+	"direct":           true,
+	"block":            true,
+	"dns":              true,
+	RelaySelectorTag:   true,
+	GlobalSelectorTag:  true,
+	"Relay":            true,
+	"Global":           true,
 }
 
 func compilerForFormat(format, homeDir string) (Compiler, error) {
@@ -81,10 +85,11 @@ func compilerForFormat(format, homeDir string) (Compiler, error) {
 }
 
 // filterNodes applies SubscriptionNodeFilter (sourceTypes, tiers, regions, protocols, activeOnly, primaryPerHostOnly)
-// and resolves any active detour parent nodes needed by selected chain nodes.
+// and resolves any active detour parent nodes or shared relay candidates needed by selected chain nodes.
 func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNode, map[string]ProxyNode, []string) {
 	byID := make(map[string]ProxyNode, len(allNodes))
 	for _, n := range allNodes {
+		n.DetourNodeID = NormalizeDetourNodeID(n.DetourNodeID)
 		byID[n.ID] = n
 	}
 
@@ -113,6 +118,7 @@ func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNo
 	var warnings []string
 
 	for _, n := range allNodes {
+		n.DetourNodeID = NormalizeDetourNodeID(n.DetourNodeID)
 		if activeOnly && (n.Status == "disabled" || n.Status == "dead" || n.Tier == "disabled") {
 			continue
 		}
@@ -142,10 +148,18 @@ func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNo
 		selectedIDs[n.ID] = true
 	}
 
-	// Ensure any detour parent referenced by a selected node is present in outbounds (without elevating its tier!)
+	// Ensure any concrete detour parent referenced by a selected node is present in outbounds (without elevating its tier!)
+	needsRelayHub := false
 	for i := 0; i < len(selected); i++ {
-		detID := strings.TrimSpace(selected[i].DetourNodeID)
-		if detID == "" || selectedIDs[detID] {
+		detID := NormalizeDetourNodeID(selected[i].DetourNodeID)
+		if detID == "" {
+			continue
+		}
+		if detID == DetourRelayGroupSentinel {
+			needsRelayHub = true
+			continue
+		}
+		if selectedIDs[detID] {
 			continue
 		}
 		parent, ok := byID[detID]
@@ -160,6 +174,31 @@ func filterNodes(allNodes []ProxyNode, filter SubscriptionNodeFilter) ([]ProxyNo
 		selectedIDs[parent.ID] = true
 		warnings = append(warnings, fmt.Sprintf("auto-included detour relay node %q for %q", parent.Name, selected[i].Name))
 	}
+
+	// If any selected node depends on "__relay_group__" and filter excluded all encrypted direct-dialing nodes,
+	// auto-include active encrypted direct-dialing nodes from the pool to populate "中转".
+	if needsRelayHub && len(selectRelayCandidateNodes(selected)) == 0 {
+		addedRelay := 0
+		for _, cand := range allNodes {
+			cand.DetourNodeID = NormalizeDetourNodeID(cand.DetourNodeID)
+			if selectedIDs[cand.ID] {
+				continue
+			}
+			if cand.Status == "disabled" || cand.Status == "dead" || cand.Tier == "disabled" {
+				continue
+			}
+			if IsPlaintextResidentialProtocol(cand.Protocol) || cand.DetourNodeID != "" {
+				continue
+			}
+			selected = append(selected, cand)
+			selectedIDs[cand.ID] = true
+			addedRelay++
+		}
+		if addedRelay > 0 {
+			warnings = append(warnings, fmt.Sprintf("auto-included %d encrypted direct node(s) for shared relay group %q", addedRelay, RelaySelectorTag))
+		}
+	}
+
 	return selected, byID, warnings
 }
 
@@ -171,8 +210,8 @@ func validateDetourCycles(nodes []ProxyNode, byID map[string]ProxyNode) error {
 	dfs = func(id string) error {
 		state[id] = 1
 		if n, ok := byID[id]; ok {
-			next := strings.TrimSpace(n.DetourNodeID)
-			if next != "" {
+			next := NormalizeDetourNodeID(n.DetourNodeID)
+			if next != "" && next != DetourRelayGroupSentinel {
 				if next == id {
 					return fmt.Errorf("%w: node %q references itself as detour", ErrDetourCycle, n.Name)
 				}
@@ -199,11 +238,16 @@ func validateDetourCycles(nodes []ProxyNode, byID map[string]ProxyNode) error {
 	return nil
 }
 
-// assignUniqueTags generates deterministic collision-free sing-box tags for all nodes.
-func assignUniqueTags(nodes []ProxyNode) map[string]string {
-	used := make(map[string]bool, len(nodes)+len(reservedOutboundTags))
+// assignUniqueTags generates deterministic collision-free sing-box/mihomo tags for all nodes.
+func assignUniqueTags(nodes []ProxyNode, extraReserved ...string) map[string]string {
+	used := make(map[string]bool, len(nodes)+len(reservedOutboundTags)+len(extraReserved))
 	for k := range reservedOutboundTags {
 		used[k] = true
+	}
+	for _, ex := range extraReserved {
+		if t := strings.TrimSpace(ex); t != "" {
+			used[t] = true
+		}
 	}
 	tagByID := make(map[string]string, len(nodes))
 	for _, n := range nodes {
@@ -223,6 +267,7 @@ func assignUniqueTags(nodes []ProxyNode) map[string]string {
 
 type singBoxCompiler struct {
 	mobile            bool
+	forSidecar        bool
 	homeDir           string
 	customSingBoxPath string
 }
@@ -278,7 +323,7 @@ func (c singBoxCompiler) Compile(
 	preview := CompilePreviewResult{
 		ProfileID:    profile.ID,
 		TargetFormat: c.Format(),
-		Gates:        make([]CompileGateResult, 0, 3),
+		Gates:        make([]CompileGateResult, 0, 4),
 		SlotCounts: map[string]int{
 			"strict":   0,
 			"quality":  0,
@@ -317,14 +362,32 @@ func (c singBoxCompiler) Compile(
 		return CompileArtifact{Preview: preview}, err
 	}
 
-	tagByID := assignUniqueTags(selected)
+	tagByID := assignUniqueTags(selected, collectCustomGroupReservedTags(routing.PolicyGroups)...)
+	relayTags := buildRelayGroupTags(selected, tagByID, defaultRelayNodeIDFromGroups(routing.PolicyGroups))
+
+	// Gate 0: Exit Relay Guard (blocks active http/socks residential nodes from direct dial without relay)
+	if exitOK, exitMsg := checkExitRelayGuard(selected, relayTags); !exitOK {
+		preview.OK = false
+		preview.Errors = append(preview.Errors, exitMsg)
+		preview.Gates = append(preview.Gates, CompileGateResult{
+			Name:     "exit_relay_guard",
+			Passed:   false,
+			Message:  exitMsg,
+			Severity: "error",
+		})
+		return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrExitRelayGuard, exitMsg)
+	}
 
 	// Partition tags into tier slots
 	var strictTags, qualityTags, proxyTags, downloadTags []string
 	tierByTag := make(map[string]string, len(selected))
+	sourceByTag := make(map[string]string, len(selected))
+	nodeByID := make(map[string]ProxyNode, len(selected))
 	for _, n := range selected {
 		tag := tagByID[n.ID]
 		tierByTag[tag] = n.Tier
+		sourceByTag[tag] = n.SourceType
+		nodeByID[n.ID] = n
 		switch n.Tier {
 		case "strict":
 			strictTags = append(strictTags, tag)
@@ -341,19 +404,48 @@ func (c singBoxCompiler) Compile(
 	preview.SlotCounts["proxy"] = len(proxyTags)
 	preview.SlotCounts["download"] = len(downloadTags)
 
-	// Check whether any routing rule or finalSlot references "strict"
+	// Allow an explicitly pinned non-subscription DefaultNodeID on the strict PolicyGroup
+	// (e.g. Webshare manual static residential IP) to satisfy Strict without smuggling external subscriptions.
+	pinnedStrictTags := make(map[string]bool)
+	var strictExternalSubViolation string
+	for _, g := range routing.PolicyGroups {
+		if strings.EqualFold(g.Role, "strict") && g.DefaultNodeID != "" {
+			if pinned, ok := nodeByID[g.DefaultNodeID]; ok && pinned.Status != "dead" && pinned.Status != "disabled" && pinned.Tier != "disabled" {
+				if (profile.StrictGuard || g.StrictNoExternalSub) && pinned.SourceType == "subscription" {
+					strictExternalSubViolation = fmt.Sprintf("strict_guard blocked: external subscription node %q cannot be pinned to strict group %q", pinned.Name, g.Name)
+				} else {
+					ptag := tagByID[pinned.ID]
+					pinnedStrictTags[ptag] = true
+					already := false
+					for _, st := range strictTags {
+						if st == ptag {
+							already = true
+							break
+						}
+					}
+					if !already {
+						strictTags = append([]string{ptag}, strictTags...)
+					}
+				}
+			}
+		}
+	}
+
 	strictSlotUsed := routingReferencesSlot(routing, "strict")
 
 	// Gate 1: Strict Guard hard assertion
 	strictGuardOK := true
 	strictGuardMsg := "Strict slot verified: contains only explicitly approved 'strict' tier nodes"
-	if profile.StrictGuard {
+	if strictExternalSubViolation != "" {
+		strictGuardOK = false
+		strictGuardMsg = strictExternalSubViolation
+	} else if profile.StrictGuard {
 		if strictSlotUsed && len(strictTags) == 0 {
 			strictGuardOK = false
 			strictGuardMsg = "strict_guard blocked: routing rules reference Strict slot, but 0 strict-tier nodes exist (refusing fallback to Proxy/Direct)"
 		} else {
 			for _, tag := range strictTags {
-				if tierByTag[tag] != "strict" || tag == "Direct" {
+				if (tierByTag[tag] != "strict" && !pinnedStrictTags[tag]) || sourceByTag[tag] == "subscription" || tag == "Direct" {
 					strictGuardOK = false
 					strictGuardMsg = fmt.Sprintf("strict_guard blocked: non-strict tag %q entered Strict slot", tag)
 					break
@@ -376,10 +468,22 @@ func (c singBoxCompiler) Compile(
 		return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrStrictGuardBlocked, strictGuardMsg)
 	}
 
+	allProxyTags := make([]string, 0, len(selected))
+	for _, n := range selected {
+		allProxyTags = append(allProxyTags, tagByID[n.ID])
+	}
+
+	selectors, groupSlotMap, hasRelayGroup := buildSingBoxSelectors(
+		routing, selected, tagByID,
+		strictTags, qualityTags, proxyTags, downloadTags, allProxyTags, relayTags,
+		profile.StrictGuard,
+	)
+
 	// Build concrete proxy outbounds (resolving Vault secrets strictly in memory)
 	var extraSecrets []string
 	proxyOutbounds := make([]map[string]any, 0, len(selected))
 	redactedOutbounds := make([]map[string]any, 0, len(selected))
+	setDirectDomainResolver := routing.L0Baseline.RuleSetBootstrapDirect && !c.forSidecar && strings.TrimSpace(routing.CustomTemplatePath) == ""
 
 	for _, n := range selected {
 		tag := tagByID[n.ID]
@@ -392,29 +496,20 @@ func (c singBoxCompiler) Compile(
 			secMap = smap
 			extraSecrets = append(extraSecrets, rawVals...)
 		}
-		detourTag := ""
-		if strings.TrimSpace(n.DetourNodeID) != "" {
-			detourTag = tagByID[n.DetourNodeID]
-		}
-		ob, redOb := buildSingBoxOutbound(n, tag, detourTag, secMap)
+		detourTag := resolveDetourTagForNode(n, tag, tagByID, hasRelayGroup)
+		ob, redOb := buildSingBoxOutboundWithOpts(n, tag, detourTag, secMap, setDirectDomainResolver)
 		proxyOutbounds = append(proxyOutbounds, ob)
 		redactedOutbounds = append(redactedOutbounds, redOb)
 	}
 
-	// Build selector groups (NEVER empty! NEVER put Direct/non-strict into Strict!)
-	allProxyTags := make([]string, 0, len(selected))
-	for _, n := range selected {
-		allProxyTags = append(allProxyTags, tagByID[n.ID])
-	}
-	selectors := buildTierSelectors(strictTags, qualityTags, proxyTags, downloadTags, allProxyTags, profile.StrictGuard)
-
-	fullDoc, err := c.assembleSingBoxDocument(routing, selectors, proxyOutbounds)
+	fullDoc, mobileWarnings, err := c.assembleSingBoxDocument(routing, selected, selectors, groupSlotMap, proxyOutbounds)
 	if err != nil {
 		preview.OK = false
 		preview.Errors = append(preview.Errors, err.Error())
 		return CompileArtifact{Preview: preview}, err
 	}
-	redactedDoc, err := c.assembleSingBoxDocument(routing, selectors, redactedOutbounds)
+	preview.Warnings = append(preview.Warnings, mobileWarnings...)
+	redactedDoc, _, err := c.assembleSingBoxDocument(routing, selected, selectors, groupSlotMap, redactedOutbounds)
 	if err != nil {
 		preview.OK = false
 		preview.Errors = append(preview.Errors, err.Error())
@@ -474,6 +569,142 @@ func (c singBoxCompiler) Compile(
 		Preview:      preview,
 		ExtraSecrets: extraSecrets,
 	}, nil
+}
+
+func buildSingBoxSelectors(
+	routing RoutingProfile,
+	selected []ProxyNode,
+	tagByID map[string]string,
+	strictTags, qualityTags, proxyTags, downloadTags, allTags, relayTags []string,
+	strictGuard bool,
+) (selectors []map[string]any, groupSlotMap map[string]string, hasRelayGroup bool) {
+	groupSlotMap = make(map[string]string)
+
+	if len(routing.PolicyGroups) == 0 {
+		selectors = buildTierSelectors(strictTags, qualityTags, proxyTags, downloadTags, allTags, strictGuard)
+		if anyNodeUsesRelaySentinel(selected) && len(relayTags) > 0 {
+			// Insert "中转" right before trailing Direct outbound
+			directOb := selectors[len(selectors)-1]
+			selectors = append(selectors[:len(selectors)-1],
+				map[string]any{
+					"type":                        "selector",
+					"tag":                         RelaySelectorTag,
+					"outbounds":                   relayTags,
+					"default":                     relayTags[0],
+					"interrupt_exist_connections": true,
+				},
+				directOb,
+			)
+			hasRelayGroup = true
+		}
+		return selectors, groupSlotMap, hasRelayGroup
+	}
+
+	var bizSelectors []map[string]any
+	var bizGroupTags []string
+	emittedTags := make(map[string]bool)
+	hasRelaySpec := false
+
+	for _, g := range routing.PolicyGroups {
+		role := strings.ToLower(strings.TrimSpace(g.Role))
+		if role == "relay" {
+			hasRelaySpec = true
+			continue
+		}
+		obTag := compiledGroupOutboundTag(g)
+		if obTag == "" || emittedTags[obTag] {
+			continue
+		}
+		cands := candidateNodesForPolicyGroup(selected, g)
+		memberTags := make([]string, 0, len(cands))
+		for _, cn := range cands {
+			if t := tagByID[cn.ID]; t != "" {
+				memberTags = append(memberTags, t)
+			}
+		}
+		if role == "strict" && len(memberTags) == 0 && !strictGuard && !g.StrictNoExternalSub {
+			memberTags = append(memberTags, allTags...)
+		}
+		if len(memberTags) == 0 {
+			continue
+		}
+		defTag := memberTags[0]
+		if g.DefaultNodeID != "" {
+			if dt := tagByID[g.DefaultNodeID]; dt != "" {
+				for idx, mt := range memberTags {
+					if mt == dt {
+						defTag = dt
+						if idx > 0 {
+							reordered := make([]string, 0, len(memberTags))
+							reordered = append(reordered, dt)
+							reordered = append(reordered, memberTags[:idx]...)
+							reordered = append(reordered, memberTags[idx+1:]...)
+							memberTags = reordered
+						}
+						break
+					}
+				}
+			}
+		}
+		bizSelectors = append(bizSelectors, map[string]any{
+			"type":                        "selector",
+			"tag":                         obTag,
+			"outbounds":                   memberTags,
+			"default":                     defTag,
+			"interrupt_exist_connections": true,
+		})
+		bizGroupTags = append(bizGroupTags, obTag)
+		emittedTags[obTag] = true
+		if g.ID != "" {
+			groupSlotMap[strings.ToLower(strings.TrimSpace(g.ID))] = obTag
+		}
+		if g.Name != "" {
+			groupSlotMap[strings.ToLower(strings.TrimSpace(g.Name))] = obTag
+		}
+		if g.NameEN != "" {
+			groupSlotMap[strings.ToLower(strings.TrimSpace(g.NameEN))] = obTag
+		}
+	}
+
+	// Top-level "全局" (Global) meta-selector referencing active business groups + Direct
+	if len(bizGroupTags) > 0 && !emittedTags[GlobalSelectorTag] {
+		globalMembers := make([]string, 0, len(bizGroupTags)+1)
+		globalMembers = append(globalMembers, bizGroupTags...)
+		globalMembers = append(globalMembers, "Direct")
+		defBiz := bizGroupTags[0]
+		for _, bt := range bizGroupTags {
+			if bt == "Proxy" {
+				defBiz = "Proxy"
+				break
+			}
+		}
+		selectors = append(selectors, map[string]any{
+			"type":                        "selector",
+			"tag":                         GlobalSelectorTag,
+			"outbounds":                   globalMembers,
+			"default":                     defBiz,
+			"interrupt_exist_connections": true,
+		})
+	}
+
+	selectors = append(selectors, bizSelectors...)
+
+	if (hasRelaySpec || anyNodeUsesRelaySentinel(selected)) && len(relayTags) > 0 && !emittedTags[RelaySelectorTag] {
+		selectors = append(selectors, map[string]any{
+			"type":                        "selector",
+			"tag":                         RelaySelectorTag,
+			"outbounds":                   relayTags,
+			"default":                     relayTags[0],
+			"interrupt_exist_connections": true,
+		})
+		hasRelayGroup = true
+	}
+
+	selectors = append(selectors, map[string]any{
+		"type": "direct",
+		"tag":  "Direct",
+	})
+	return selectors, groupSlotMap, hasRelayGroup
 }
 
 func buildTierSelectors(strictTags, qualityTags, proxyTags, downloadTags, allTags []string, strictGuard bool) []map[string]any {
@@ -551,9 +782,12 @@ func buildTierSelectors(strictTags, qualityTags, proxyTags, downloadTags, allTag
 
 func (c singBoxCompiler) assembleSingBoxDocument(
 	routing RoutingProfile,
+	selected []ProxyNode,
 	selectors []map[string]any,
+	groupSlotMap map[string]string,
 	proxyOutbounds []map[string]any,
-) (map[string]any, error) {
+) (map[string]any, []string, error) {
+	var warnings []string
 	allOutbounds := make([]any, 0, len(selectors)+len(proxyOutbounds))
 	for _, s := range selectors {
 		allOutbounds = append(allOutbounds, s)
@@ -566,25 +800,24 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 	if tplPath := strings.TrimSpace(routing.CustomTemplatePath); tplPath != "" {
 		cleanPath, verr := validateCustomTemplatePath(tplPath, c.homeDir)
 		if verr != nil {
-			return nil, verr
+			return nil, nil, verr
 		}
 		info, serr := os.Stat(cleanPath)
 		if serr != nil || info.IsDir() || !info.Mode().IsRegular() || info.Size() > 2<<20 {
-			return nil, fmt.Errorf("customTemplatePath %q unreadable or exceeds 2 MiB", tplPath)
+			return nil, nil, fmt.Errorf("customTemplatePath %q unreadable or exceeds 2 MiB", tplPath)
 		}
 		rawTpl, rerr := os.ReadFile(cleanPath)
 		if rerr != nil {
-			return nil, fmt.Errorf("read customTemplatePath: %w", rerr)
+			return nil, nil, fmt.Errorf("read customTemplatePath: %w", rerr)
 		}
 		stripped := StripJSONC(string(rawTpl))
 		var tplDoc map[string]any
 		if jerr := json.Unmarshal([]byte(stripped), &tplDoc); jerr != nil {
-			return nil, fmt.Errorf("parse customTemplatePath JSONC: %w", jerr)
+			return nil, nil, fmt.Errorf("parse customTemplatePath JSONC: %w", jerr)
 		}
 		if tplDoc == nil {
 			tplDoc = map[string]any{}
 		}
-		// Keep any non-colliding custom structural outbounds from template (never duplicating our tags!)
 		injectedTags := make(map[string]bool, len(allOutbounds))
 		for _, item := range allOutbounds {
 			if m, ok := item.(map[string]any); ok {
@@ -602,7 +835,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 			}
 		}
 		tplDoc["outbounds"] = allOutbounds
-		return tplDoc, nil
+		return tplDoc, nil, nil
 	}
 
 	// Standard built-in sing-box 1.12+ / 1.14+ compilation
@@ -652,7 +885,15 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		return false
 	}
 
-	// Build DNS section (sing-box 1.12+ typed servers; NEVER sets "detour": "direct"!)
+	resolveSlotOutbound := func(slot string) string {
+		low := strings.ToLower(strings.TrimSpace(slot))
+		if customTag, ok := groupSlotMap[low]; ok && hasSelector(customTag) {
+			return customTag
+		}
+		return slotToOutboundTag(slot, hasSelector)
+	}
+
+	// Build DNS section (sing-box 1.12+/1.14+ typed servers; NEVER sets "detour": "direct"!)
 	dnsServers := []map[string]any{
 		{
 			"tag":    "dns_direct",
@@ -660,6 +901,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 			"server": "223.5.5.5",
 		},
 	}
+	customDNSTagByOutbound := make(map[string]string)
 	if routing.L0Baseline.DNSSplitBySlot {
 		if hasSelector("Strict") {
 			dnsServers = append(dnsServers, map[string]any{
@@ -693,12 +935,35 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 				"detour": "Download",
 			})
 		}
+		for idx, g := range routing.PolicyGroups {
+			if strings.EqualFold(g.Role, "custom") {
+				obTag := compiledGroupOutboundTag(g)
+				if obTag != "" && hasSelector(obTag) && obTag != "Strict" && obTag != "Quality" && obTag != "Proxy" && obTag != "Download" {
+					dTag := fmt.Sprintf("dns_custom_%d", idx+1)
+					dnsServers = append(dnsServers, map[string]any{
+						"tag":    dTag,
+						"type":   "https",
+						"server": "1.1.1.1",
+						"detour": obTag,
+					})
+					customDNSTagByOutbound[obTag] = dTag
+				}
+			}
+		}
 	} else if hasSelector("Proxy") {
 		dnsServers = append(dnsServers, map[string]any{
 			"tag":    "dns_proxy",
 			"type":   "https",
 			"server": "1.1.1.1",
 			"detour": "Proxy",
+		})
+	}
+	if routing.L0Baseline.EnableFakeIP {
+		dnsServers = append(dnsServers, map[string]any{
+			"tag":         "dns_fakeip",
+			"type":        "fakeip",
+			"inet4_range": "198.19.0.0/16",
+			"inet6_range": "fc00::/18",
 		})
 	}
 
@@ -711,19 +976,50 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		return false
 	}
 
+	resolveDNSTagForSlot := func(slot string) string {
+		if dt := dnsTagForSlot(slot, hasSelector); dt != "" {
+			return dt
+		}
+		obTag := resolveSlotOutbound(slot)
+		if dTag, ok := customDNSTagByOutbound[obTag]; ok {
+			return dTag
+		}
+		if hasDNSServer("dns_proxy") {
+			return "dns_proxy"
+		}
+		return ""
+	}
+
 	dnsRules := make([]map[string]any, 0)
-	if routing.L0Baseline.BlockAAAA {
+	if routing.L0Baseline.PredefinedNoErrorAAAA && (routing.L0Baseline.BlockAAAA || routing.L0Baseline.BlockHttpsSvcb) {
+		var qtypes []string
+		if routing.L0Baseline.BlockAAAA {
+			qtypes = append(qtypes, "AAAA")
+		}
+		if routing.L0Baseline.BlockHttpsSvcb {
+			qtypes = append(qtypes, "HTTPS", "SVCB")
+		}
 		dnsRules = append(dnsRules, map[string]any{
-			"query_type": []string{"AAAA"},
-			"action":     "reject",
+			"query_type": qtypes,
+			"action":     "predefined",
+			"rcode":      "NOERROR",
+			"answer":     []any{},
 		})
+	} else {
+		if routing.L0Baseline.BlockAAAA {
+			dnsRules = append(dnsRules, map[string]any{
+				"query_type": []string{"AAAA"},
+				"action":     "reject",
+			})
+		}
+		if routing.L0Baseline.BlockHttpsSvcb {
+			dnsRules = append(dnsRules, map[string]any{
+				"query_type": []string{"HTTPS", "SVCB"},
+				"action":     "reject",
+			})
+		}
 	}
-	if routing.L0Baseline.BlockHttpsSvcb {
-		dnsRules = append(dnsRules, map[string]any{
-			"query_type": []string{"HTTPS", "SVCB"},
-			"action":     "reject",
-		})
-	}
+
 	if routing.L0Baseline.DNSSplitBySlot {
 		dnsRules = append(dnsRules, map[string]any{
 			"clash_mode": "Direct",
@@ -737,24 +1033,58 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		}
 	}
 
-	// Build Route rules (modern sing-box 1.12+ actions + clash_mode + L1 custom rules + L2 .srs rule sets)
+	// FakeIP filter exemptions (STUN / NTP / LAN / Captive Portal / Remote Desktop) -> real DNS via dns_direct
+	if routing.L0Baseline.EnableFakeIP {
+		dnsRules = append(dnsRules,
+			map[string]any{
+				"domain_suffix": []string{
+					"lan", "local", "localhost", "arpa",
+					"msftconnecttest.com", "msftncsi.com", "captive.apple.com", "push.apple.com",
+					"pool.ntp.org", "time.apple.com", "time.windows.com", "ntp.aliyun.com",
+					"todesk.com", "oray.com", "oray.net", "rustdesk.com",
+				},
+				"server": "dns_direct",
+			},
+			map[string]any{
+				"domain_keyword": []string{"stun"},
+				"server":         "dns_direct",
+			},
+		)
+	}
+
+	// Build Route rules (modern sing-box 1.12+/1.14+ actions + clash_mode + L1 + Scenarios + L2)
+	sniffRule := map[string]any{"action": "sniff"}
+	if sniffExcludes := collectSniffExcludeDomains(routing); len(sniffExcludes) > 0 {
+		sniffRule["domain_suffix"] = sniffExcludes
+		sniffRule["invert"] = true
+		sniffRule["timeout"] = "300ms"
+	}
+
 	globalOutboundTag := resolveGlobalOutboundTag(selectors)
 	routeRules := []map[string]any{
-		{"action": "sniff"},
+		sniffRule,
 		{"protocol": "dns", "action": "hijack-dns"},
 		{"ip_is_private": true, "outbound": "Direct"},
 		{"clash_mode": "Direct", "outbound": "Direct"},
 		{"clash_mode": "Global", "outbound": globalOutboundTag},
 	}
 
+	useDirectBootstrap := routing.L0Baseline.RuleSetBootstrapDirect && !c.forSidecar
+	hasRemoteRuleSet := false
 	ruleSetMap := make(map[string]map[string]any)
-	ensureRuleSet := func(tag, customURL string) {
+
+	ensureRemoteRuleSet := func(tag, customURL string) {
 		if _, exists := ruleSetMap[tag]; exists {
 			return
 		}
+		hasRemoteRuleSet = true
 		rsURL := strings.TrimSpace(customURL)
 		if rsURL == "" {
-			rsURL = defaultSRSURLForTag(tag)
+			if useDirectBootstrap {
+				rsURL = cdnSRSURLForTag(tag)
+			} else {
+				rsURL = defaultSRSURLForTag(tag)
+			}
 		}
 		rsEntry := map[string]any{
 			"tag":    tag,
@@ -762,17 +1092,56 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 			"format": "binary",
 			"url":    rsURL,
 		}
-		if hasSelector("Download") {
-			rsEntry["download_detour"] = "Download"
-		} else if hasSelector("Proxy") {
-			rsEntry["download_detour"] = "Proxy"
+		if useDirectBootstrap {
+			rsEntry["update_interval"] = "7d"
+		} else {
+			if hasSelector("Download") {
+				rsEntry["download_detour"] = "Download"
+			} else if hasSelector("Proxy") {
+				rsEntry["download_detour"] = "Proxy"
+			}
 		}
 		ruleSetMap[tag] = rsEntry
 	}
 
-	// L1 Custom Rules
+	applySlotRuleAction := func(rule map[string]any, slot string) {
+		if strings.EqualFold(strings.TrimSpace(slot), "block") {
+			rule["action"] = "reject"
+			return
+		}
+		ob := resolveSlotOutbound(slot)
+		if ob == "" {
+			ob = "Direct"
+		}
+		rule["outbound"] = ob
+	}
+
+	maybeAppendHTTPGroupUDPReject := func(matchClone map[string]any, slot string) {
+		if !routing.L0Baseline.RejectQUIC || len(matchClone) == 0 {
+			return
+		}
+		if !slotUsesHTTPProxy(slot, routing.PolicyGroups, selected) {
+			return
+		}
+		rej := make(map[string]any, len(matchClone)+3)
+		for k, v := range matchClone {
+			rej[k] = v
+		}
+		rej["network"] = []string{"udp"}
+		rej["action"] = "reject"
+		rej["no_drop"] = true
+		routeRules = append(routeRules, rej)
+	}
+
+	strippedMobileProcess := 0
+
+	// L1 Custom Rules (highest user precedence)
 	for _, r := range routing.L1CustomRules {
 		if !r.Enabled || len(r.Values) == 0 {
+			continue
+		}
+		if c.mobile && (r.MatchType == "process_name" || r.MatchType == "process_path") {
+			strippedMobileProcess++
 			continue
 		}
 		cleanVals := make([]string, 0, len(r.Values))
@@ -790,7 +1159,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		case "domain", "domain_suffix", "domain_keyword":
 			ruleObj[r.MatchType] = cleanVals
 			dnsRuleObj = map[string]any{r.MatchType: cleanVals}
-		case "ip_cidr", "process_name":
+		case "ip_cidr", "process_name", "process_path":
 			ruleObj[r.MatchType] = cleanVals
 		case "geosite":
 			tags := make([]string, 0, len(cleanVals))
@@ -800,7 +1169,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 					tag = "geosite-" + tag
 				}
 				tags = append(tags, tag)
-				ensureRuleSet(tag, "")
+				ensureRemoteRuleSet(tag, "")
 			}
 			ruleObj["rule_set"] = tags
 			dnsRuleObj = map[string]any{"rule_set": tags}
@@ -812,51 +1181,307 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 					tag = "geoip-" + tag
 				}
 				tags = append(tags, tag)
-				ensureRuleSet(tag, "")
+				ensureRemoteRuleSet(tag, "")
 			}
 			ruleObj["rule_set"] = tags
 		default:
 			continue
 		}
-		applySlotAction(ruleObj, r.Slot, hasSelector)
+		matchOnly := cloneMapShallow(ruleObj)
+		maybeAppendHTTPGroupUDPReject(matchOnly, r.Slot)
+		applySlotRuleAction(ruleObj, r.Slot)
 		routeRules = append(routeRules, ruleObj)
 		if dnsRuleObj != nil && routing.L0Baseline.DNSSplitBySlot {
-			if dnsTag := dnsTagForSlot(r.Slot, hasSelector); dnsTag != "" {
+			if dnsTag := resolveDNSTagForSlot(r.Slot); dnsTag != "" {
 				dnsRuleObj["server"] = dnsTag
 				dnsRules = append(dnsRules, dnsRuleObj)
 			}
 		}
 	}
 
-	// L2 RuleSet Presets
-	for _, rs := range routing.L2RuleSets {
-		if !rs.Enabled || len(rs.RuleSetTags) == 0 {
+	// Pre-build inline scenario rule-sets (when not compiling for Sidecar, where route.rule_set stays remote-only)
+	scenarioInlineBuilt := make(map[string]bool)
+	if !c.forSidecar {
+		for _, sc := range routing.ScenarioPresets {
+			if !sc.Enabled {
+				continue
+			}
+			inlineRules := buildInlineRulesForScenario(sc, c.mobile, &strippedMobileProcess)
+			if len(inlineRules) > 0 {
+				inTag := inlineTagForScenario(sc.ID)
+				ruleSetMap[inTag] = map[string]any{
+					"tag":   inTag,
+					"type":  "inline",
+					"rules": inlineRules,
+				}
+				scenarioInlineBuilt[inTag] = true
+			}
+		}
+	}
+
+	emitScenario := func(sc ScenarioPreset) {
+		if !sc.Enabled {
+			return
+		}
+		var tags []string
+		inTag := inlineTagForScenario(sc.ID)
+		if !c.forSidecar && scenarioInlineBuilt[inTag] {
+			tags = append(tags, inTag)
+		}
+		for _, rt := range sc.RuleSetTags {
+			cleanTag := strings.TrimSpace(rt)
+			if cleanTag != "" {
+				ensureRemoteRuleSet(cleanTag, "")
+				tags = append(tags, cleanTag)
+			}
+		}
+
+		if c.forSidecar {
+			// Sidecar mode: expand inline domain/cidr/process matchers directly into route.rules
+			// so route.rule_set contains ONLY remote .srs entries.
+			for _, ir := range buildInlineRulesForScenario(sc, c.mobile, &strippedMobileProcess) {
+				rCopy := cloneMapShallow(ir)
+				maybeAppendHTTPGroupUDPReject(ir, sc.Slot)
+				applySlotRuleAction(rCopy, sc.Slot)
+				routeRules = append(routeRules, rCopy)
+			}
+			var remoteOnly []string
+			for _, rt := range sc.RuleSetTags {
+				if ct := strings.TrimSpace(rt); ct != "" {
+					remoteOnly = append(remoteOnly, ct)
+				}
+			}
+			if len(remoteOnly) > 0 {
+				roRule := map[string]any{"rule_set": remoteOnly}
+				maybeAppendHTTPGroupUDPReject(map[string]any{"rule_set": remoteOnly}, sc.Slot)
+				applySlotRuleAction(roRule, sc.Slot)
+				routeRules = append(routeRules, roRule)
+			}
+		} else if len(tags) > 0 {
+			var validExcludes []string
+			for _, ex := range sc.ExcludeRuleSetTags {
+				exClean := strings.TrimSpace(ex)
+				if exClean != "" && ruleSetMap[exClean] != nil {
+					validExcludes = append(validExcludes, exClean)
+				}
+			}
+			if len(validExcludes) > 0 {
+				logRule := map[string]any{
+					"type": "logical",
+					"mode": "and",
+					"rules": []map[string]any{
+						{"rule_set": tags},
+						{"rule_set": validExcludes, "invert": true},
+					},
+				}
+				applySlotRuleAction(logRule, sc.Slot)
+				routeRules = append(routeRules, logRule)
+			} else {
+				rObj := map[string]any{"rule_set": tags}
+				maybeAppendHTTPGroupUDPReject(map[string]any{"rule_set": tags}, sc.Slot)
+				applySlotRuleAction(rObj, sc.Slot)
+				routeRules = append(routeRules, rObj)
+			}
+		}
+
+		// DNS split binding for scenario domains & geosite rule-sets
+		if routing.L0Baseline.DNSSplitBySlot {
+			if dnsTag := resolveDNSTagForSlot(sc.Slot); dnsTag != "" {
+				var domTags []string
+				if !c.forSidecar && scenarioInlineBuilt[inTag] && len(sc.Domains) > 0 {
+					domTags = append(domTags, inTag)
+				}
+				for _, rt := range sc.RuleSetTags {
+					ct := strings.TrimSpace(rt)
+					if strings.HasPrefix(ct, "geosite-") {
+						domTags = append(domTags, ct)
+					}
+				}
+				if c.forSidecar && len(sc.Domains) > 0 {
+					dnsRules = append(dnsRules, map[string]any{
+						"domain_suffix": cleanDomainSuffixes(sc.Domains),
+						"server":        dnsTag,
+					})
+				}
+				if len(domTags) > 0 {
+					dnsRules = append(dnsRules, map[string]any{
+						"rule_set": domTags,
+						"server":   dnsTag,
+					})
+				}
+			}
+		}
+	}
+
+	// 1. Emit direct- bypass scenarios (ToDesk / WeChat / CN Mirrors) BEFORE RejectQUIC
+	for _, sc := range routing.ScenarioPresets {
+		if sc.Enabled && strings.EqualFold(sc.Slot, "direct") && !strings.EqualFold(sc.ID, "sc_cn_base") {
+			emitScenario(sc)
+		}
+	}
+
+	// 2. Overseas RejectQUIC / STUN / DoT 853 active ICMP no_drop rejection (domestic CN exempted)
+	if routing.L0Baseline.RejectQUIC {
+		var cnTags []string
+		for _, sc := range routing.ScenarioPresets {
+			if sc.Enabled && strings.EqualFold(sc.ID, "sc_cn_base") {
+				for _, t := range sc.RuleSetTags {
+					ct := strings.TrimSpace(t)
+					if ct != "" {
+						ensureRemoteRuleSet(ct, "")
+						cnTags = append(cnTags, ct)
+					}
+				}
+			}
+		}
+		for _, rs := range routing.L2RuleSets {
+			if rs.Enabled && strings.EqualFold(rs.Slot, "direct") {
+				for _, t := range rs.RuleSetTags {
+					ct := strings.TrimSpace(t)
+					if ct == "geosite-cn" || ct == "geoip-cn" {
+						ensureRemoteRuleSet(ct, "")
+						already := false
+						for _, ex := range cnTags {
+							if ex == ct {
+								already = true
+								break
+							}
+						}
+						if !already {
+							cnTags = append(cnTags, ct)
+						}
+					}
+				}
+			}
+		}
+		if len(cnTags) > 0 {
+			routeRules = append(routeRules, map[string]any{
+				"type": "logical",
+				"mode": "and",
+				"rules": []map[string]any{
+					{"protocol": []string{"quic", "stun"}},
+					{"rule_set": cnTags, "invert": true},
+				},
+				"action":  "reject",
+				"no_drop": true,
+			})
+		} else {
+			routeRules = append(routeRules, map[string]any{
+				"protocol": []string{"quic", "stun"},
+				"action":   "reject",
+				"no_drop":  true,
+			})
+		}
+		routeRules = append(routeRules, map[string]any{
+			"port":    []int{853},
+			"action":  "reject",
+			"no_drop": true,
+		})
+	}
+
+	// 3. Emit non-direct & CN-base Scenario Presets
+	// Note: in Sidecar mode (where inline rule_sets are expanded flatly), emit sc_dev_dl before sc_ai_split
+	// so *.hf.co model weights match Download before HuggingFace web matches AI.
+	if c.forSidecar {
+		for _, sc := range routing.ScenarioPresets {
+			if sc.Enabled && strings.EqualFold(sc.ID, "sc_dev_dl") {
+				emitScenario(sc)
+			}
+		}
+	}
+	for _, sc := range routing.ScenarioPresets {
+		if !sc.Enabled {
 			continue
 		}
+		if strings.EqualFold(sc.Slot, "direct") && !strings.EqualFold(sc.ID, "sc_cn_base") {
+			continue
+		}
+		if c.forSidecar && strings.EqualFold(sc.ID, "sc_dev_dl") {
+			continue
+		}
+		emitScenario(sc)
+	}
+
+	// 4. L2 RuleSet Presets (avoiding duplicate rule_set rules already covered identically by ScenarioPresets)
+	coveredRuleSetPair := make(map[string]bool)
+	for _, sc := range routing.ScenarioPresets {
+		if sc.Enabled && len(sc.ExcludeRuleSetTags) == 0 {
+			ob := resolveSlotOutbound(sc.Slot)
+			for _, t := range sc.RuleSetTags {
+				coveredRuleSetPair[strings.TrimSpace(t)+"->"+ob] = true
+			}
+		}
+	}
+
+	for _, rs := range routing.L2RuleSets {
+		if !rs.Enabled {
+			continue
+		}
+		if len(rs.Domains) > 0 {
+			dObj := map[string]any{"domain_suffix": cleanDomainSuffixes(rs.Domains)}
+			maybeAppendHTTPGroupUDPReject(cloneMapShallow(dObj), rs.Slot)
+			applySlotRuleAction(dObj, rs.Slot)
+			routeRules = append(routeRules, dObj)
+		}
+		if len(rs.ProcessNames) > 0 {
+			if c.mobile {
+				strippedMobileProcess++
+			} else {
+				pObj := map[string]any{"process_name": rs.ProcessNames}
+				applySlotRuleAction(pObj, rs.Slot)
+				routeRules = append(routeRules, pObj)
+			}
+		}
+		if len(rs.RuleSetTags) == 0 {
+			continue
+		}
+		obTarget := resolveSlotOutbound(rs.Slot)
 		validTags := make([]string, 0, len(rs.RuleSetTags))
 		for idx, rawTag := range rs.RuleSetTags {
 			tag := strings.TrimSpace(rawTag)
 			if tag == "" {
 				continue
 			}
-			validTags = append(validTags, tag)
 			customURL := ""
 			if idx < len(rs.RuleSetURLs) {
 				customURL = rs.RuleSetURLs[idx]
 			}
-			ensureRuleSet(tag, customURL)
+			ensureRemoteRuleSet(tag, customURL)
+			if !coveredRuleSetPair[tag+"->"+obTarget] {
+				validTags = append(validTags, tag)
+			}
 		}
 		if len(validTags) == 0 {
 			continue
 		}
-		ruleObj := map[string]any{"rule_set": validTags}
-		applySlotAction(ruleObj, rs.Slot, hasSelector)
-		routeRules = append(routeRules, ruleObj)
+		var validExcludes []string
+		for _, ex := range rs.ExcludeRuleSetTags {
+			exClean := strings.TrimSpace(ex)
+			if exClean != "" && ruleSetMap[exClean] != nil {
+				validExcludes = append(validExcludes, exClean)
+			}
+		}
+		if len(validExcludes) > 0 {
+			ruleObj := map[string]any{
+				"type": "logical",
+				"mode": "and",
+				"rules": []map[string]any{
+					{"rule_set": validTags},
+					{"rule_set": validExcludes, "invert": true},
+				},
+			}
+			applySlotRuleAction(ruleObj, rs.Slot)
+			routeRules = append(routeRules, ruleObj)
+		} else {
+			ruleObj := map[string]any{"rule_set": validTags}
+			maybeAppendHTTPGroupUDPReject(map[string]any{"rule_set": validTags}, rs.Slot)
+			applySlotRuleAction(ruleObj, rs.Slot)
+			routeRules = append(routeRules, ruleObj)
+		}
 
 		// Matching split DNS rule for this L2 slot
 		if routing.L0Baseline.DNSSplitBySlot {
-			if dnsTag := dnsTagForSlot(rs.Slot, hasSelector); dnsTag != "" {
-				// Only bind domain-oriented geosite rule sets to DNS rules
+			if dnsTag := resolveDNSTagForSlot(rs.Slot); dnsTag != "" {
 				var domainTags []string
 				for _, t := range validTags {
 					if strings.HasPrefix(t, "geosite-") {
@@ -873,6 +1498,40 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		}
 	}
 
+	// Unknown domestic domain ECS 223.5.5.0/24 evaluate + geoip-cn response matching
+	if routing.L0Baseline.ECSEvaluate {
+		ensureRemoteRuleSet("geoip-cn", "")
+		ecsServer := "dns_direct"
+		if hasDNSServer("dns_proxy") {
+			ecsServer = "dns_proxy"
+		}
+		dnsRules = append(dnsRules,
+			map[string]any{
+				"server":        ecsServer,
+				"action":        "evaluate",
+				"client_subnet": "223.5.5.0/24",
+			},
+			map[string]any{
+				"match_response": true,
+				"rule_set":       []string{"geoip-cn"},
+				"server":         "dns_direct",
+			},
+		)
+	}
+
+	// FakeIP catch-all for remaining overseas A/AAAA queries
+	if routing.L0Baseline.EnableFakeIP && hasDNSServer("dns_fakeip") {
+		dnsRules = append(dnsRules, map[string]any{
+			"query_type":  []string{"A", "AAAA"},
+			"server":      "dns_fakeip",
+			"rewrite_ttl": 1,
+		})
+	}
+
+	if c.mobile && strippedMobileProcess > 0 {
+		warnings = append(warnings, fmt.Sprintf("singbox_mobile target automatically stripped %d desktop-only process rule(s)", strippedMobileProcess))
+	}
+
 	// Deterministic sorted rule_set list
 	ruleSetKeys := make([]string, 0, len(ruleSetMap))
 	for k := range ruleSetMap {
@@ -884,7 +1543,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		ruleSets = append(ruleSets, ruleSetMap[k])
 	}
 
-	finalOutbound := slotToOutboundTag(routing.FinalSlot, hasSelector)
+	finalOutbound := resolveSlotOutbound(routing.FinalSlot)
 	if finalOutbound == "" {
 		finalOutbound = "Direct"
 	}
@@ -894,7 +1553,7 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 		"outbound":   finalOutbound,
 	})
 	dnsFinal := "dns_proxy"
-	if !hasSelector("Proxy") {
+	if !hasDNSServer("dns_proxy") {
 		dnsFinal = "dns_direct"
 	}
 
@@ -907,6 +1566,26 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 	if len(ruleSets) > 0 {
 		routeObj["rule_set"] = ruleSets
 	}
+	if useDirectBootstrap && hasRemoteRuleSet {
+		routeObj["default_http_client"] = "rh-http-direct"
+	}
+
+	dnsStrategy := "prefer_ipv4"
+	if routing.L0Baseline.BlockAAAA && !routing.L0Baseline.PredefinedNoErrorAAAA {
+		dnsStrategy = "ipv4_only"
+	}
+
+	expObj := map[string]any{
+		"clash_api": map[string]any{
+			"default_mode": "Rule",
+		},
+	}
+	if routing.L0Baseline.EnableFakeIP {
+		expObj["cache_file"] = map[string]any{
+			"enabled":      true,
+			"store_fakeip": true,
+		}
+	}
 
 	doc := map[string]any{
 		"log": map[string]any{
@@ -917,24 +1596,86 @@ func (c singBoxCompiler) assembleSingBoxDocument(
 			"servers":  dnsServers,
 			"rules":    dnsRules,
 			"final":    dnsFinal,
-			"strategy": map[bool]string{true: "ipv4_only", false: "prefer_ipv4"}[routing.L0Baseline.BlockAAAA],
+			"strategy": dnsStrategy,
 		},
-		"inbounds":  inbounds,
-		"outbounds": allOutbounds,
-		"route":     routeObj,
-		"experimental": map[string]any{
-			"clash_api": map[string]any{
-				"default_mode": "Rule",
-			},
-		},
+		"inbounds":     inbounds,
+		"outbounds":    allOutbounds,
+		"route":        routeObj,
+		"experimental": expObj,
 	}
-	return doc, nil
+	if useDirectBootstrap && hasRemoteRuleSet {
+		doc["http_clients"] = []map[string]any{
+			{"tag": "rh-http-direct"},
+		}
+	}
+	return doc, warnings, nil
+}
+
+func buildInlineRulesForScenario(sc ScenarioPreset, isMobile bool, strippedCount *int) []map[string]any {
+	var rules []map[string]any
+	if doms := cleanDomainSuffixes(sc.Domains); len(doms) > 0 {
+		rules = append(rules, map[string]any{"domain_suffix": doms})
+	}
+	var cidrs []string
+	for _, c := range sc.IPCIDRs {
+		if ct := strings.TrimSpace(c); ct != "" {
+			cidrs = append(cidrs, ct)
+		}
+	}
+	if len(cidrs) > 0 {
+		rules = append(rules, map[string]any{"ip_cidr": cidrs})
+	}
+	var procs []string
+	for _, p := range sc.ProcessNames {
+		if pt := strings.TrimSpace(p); pt != "" {
+			procs = append(procs, pt)
+		}
+	}
+	if len(procs) > 0 {
+		if isMobile {
+			if strippedCount != nil {
+				*strippedCount++
+			}
+		} else {
+			rules = append(rules, map[string]any{"process_name": procs})
+		}
+	}
+	return rules
+}
+
+func cleanDomainSuffixes(raw []string) []string {
+	var out []string
+	seen := make(map[string]bool, len(raw))
+	for _, d := range raw {
+		clean := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(d)), ".")
+		if clean != "" && !seen[clean] {
+			seen[clean] = true
+			out = append(out, clean)
+		}
+	}
+	return out
+}
+
+func cloneMapShallow(src map[string]any) map[string]any {
+	out := make(map[string]any, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
 }
 
 func buildSingBoxOutbound(n ProxyNode, tag, detourTag string, secrets map[string]string) (full map[string]any, redacted map[string]any) {
+	return buildSingBoxOutboundWithOpts(n, tag, detourTag, secrets, false)
+}
+
+func buildSingBoxOutboundWithOpts(n ProxyNode, tag, detourTag string, secrets map[string]string, setDirectResolver bool) (full map[string]any, redacted map[string]any) {
 	pub := map[string]any{}
 	if strings.TrimSpace(n.ConfigJSON) != "" {
 		_ = json.Unmarshal([]byte(n.ConfigJSON), &pub)
+	}
+	proto, err := ValidateProtocol(n.Protocol)
+	if err != nil {
+		proto = strings.ToLower(strings.TrimSpace(n.Protocol))
 	}
 	build := func(redact bool) map[string]any {
 		sec := func(k string) string {
@@ -948,15 +1689,17 @@ func buildSingBoxOutbound(n ProxyNode, tag, detourTag string, secrets map[string
 			return v
 		}
 		ob := map[string]any{
-			"type":        n.Protocol,
+			"type":        proto,
 			"tag":         tag,
 			"server":      n.Server,
 			"server_port": n.Port,
 		}
 		if detourTag != "" && detourTag != "Direct" && detourTag != "direct" {
 			ob["detour"] = detourTag
+		} else if setDirectResolver {
+			ob["domain_resolver"] = "dns_direct"
 		}
-		switch n.Protocol {
+		switch proto {
 		case "vless":
 			ob["uuid"] = sec("uuid")
 			if flow := strFromAny(pub["flow"]); flow != "" {
@@ -1049,22 +1792,52 @@ func buildSingBoxOutbound(n ProxyNode, tag, detourTag string, secrets map[string
 				tlsObj["insecure"] = true
 			}
 			ob["tls"] = tlsObj
-		}
-		if trType := strFromAny(pub["type"]); trType == "ws" || trType == "grpc" || trType == "http" {
-			tr := map[string]any{"type": trType}
-			if trType == "ws" {
-				if p := strFromAny(pub["path"]); p != "" {
-					tr["path"] = p
-				}
-				if h := strFromAny(pub["host"]); h != "" {
-					tr["headers"] = map[string]any{"Host": h}
-				}
-			} else if trType == "grpc" {
-				if sn := strFromAny(pub["serviceName"]); sn != "" {
-					tr["service_name"] = sn
-				}
+		case "http":
+			if u := sec("username"); u != "" {
+				ob["username"] = u
 			}
-			ob["transport"] = tr
+			if pw := sec("password"); pw != "" {
+				ob["password"] = pw
+			}
+			if p := strFromAny(pub["path"]); p != "" {
+				ob["path"] = p
+			}
+			if tlsFlag, _ := pub["tls"].(bool); tlsFlag {
+				tlsObj := map[string]any{"enabled": true}
+				if sni := strFromAny(pub["sni"]); sni != "" {
+					tlsObj["server_name"] = sni
+				}
+				if ins, _ := pub["insecure"].(bool); ins {
+					tlsObj["insecure"] = true
+				}
+				ob["tls"] = tlsObj
+			}
+		case "socks":
+			ob["version"] = firstNonEmpty(strFromAny(pub["version"]), "5")
+			if u := sec("username"); u != "" {
+				ob["username"] = u
+			}
+			if pw := sec("password"); pw != "" {
+				ob["password"] = pw
+			}
+		}
+		if proto != "http" && proto != "socks" {
+			if trType := strFromAny(pub["type"]); trType == "ws" || trType == "grpc" || trType == "http" {
+				tr := map[string]any{"type": trType}
+				if trType == "ws" {
+					if p := strFromAny(pub["path"]); p != "" {
+						tr["path"] = p
+					}
+					if h := strFromAny(pub["host"]); h != "" {
+						tr["headers"] = map[string]any{"Host": h}
+					}
+				} else if trType == "grpc" {
+					if sn := strFromAny(pub["serviceName"]); sn != "" {
+						tr["service_name"] = sn
+					}
+				}
+				ob["transport"] = tr
+			}
 		}
 		return ob
 	}
@@ -1077,6 +1850,11 @@ func routingReferencesSlot(r RoutingProfile, slot string) bool {
 	}
 	for _, rule := range r.L1CustomRules {
 		if rule.Enabled && strings.EqualFold(strings.TrimSpace(rule.Slot), slot) {
+			return true
+		}
+	}
+	for _, sc := range r.ScenarioPresets {
+		if sc.Enabled && strings.EqualFold(strings.TrimSpace(sc.Slot), slot) {
 			return true
 		}
 	}
@@ -1108,7 +1886,8 @@ func resolveGlobalOutboundTag(selectors []map[string]any) string {
 	}
 	for _, s := range selectors {
 		if strings.EqualFold(strings.TrimSpace(strFromAny(s["type"])), "selector") {
-			if tag := strings.TrimSpace(strFromAny(s["tag"])); tag != "" {
+			tag := strings.TrimSpace(strFromAny(s["tag"]))
+			if tag != "" && tag != GlobalSelectorTag && tag != RelaySelectorTag {
 				return tag
 			}
 		}
@@ -1141,6 +1920,9 @@ func slotToOutboundTag(slot string, hasSelector func(string) bool) string {
 	case "direct":
 		return "Direct"
 	default:
+		if raw := strings.TrimSpace(slot); raw != "" && hasSelector(raw) {
+			return raw
+		}
 		return "Proxy"
 	}
 }
@@ -1260,7 +2042,6 @@ func ValidateSingBox112Config(rawJSON []byte, expectMobileMTU bool) error {
 	if err := json.Unmarshal(rawJSON, &doc); err != nil {
 		return fmt.Errorf("invalid sing-box JSON: %w", err)
 	}
-	// Recursively forbid `"detour": "direct"` or `"detour": "Direct"` anywhere
 	if err := checkNoDirectDetour(doc); err != nil {
 		return err
 	}
@@ -1293,14 +2074,12 @@ func ValidateSingBox112Config(rawJSON []byte, expectMobileMTU bool) error {
 			}
 		}
 	}
-	// Verify every proxy detour references an existing outbound tag
 	for _, item := range rawOutbounds {
 		ob, _ := item.(map[string]any)
 		if det := strings.TrimSpace(strFromAny(ob["detour"])); det != "" && !tags[det] {
 			return fmt.Errorf("outbound %q references unknown detour tag %q", strFromAny(ob["tag"]), det)
 		}
 	}
-	// Reject legacy sing-box 1.11 dns.servers[].address (removed in sing-box 1.14.0)
 	if dnsObj, ok := doc["dns"].(map[string]any); ok {
 		if servers, ok := dnsObj["servers"].([]any); ok {
 			for i, item := range servers {
@@ -1412,7 +2191,6 @@ func StripJSONC(src string) string {
 		out.WriteByte(c)
 	}
 
-	// Second pass: strip trailing commas before '}' or ']' outside string literals
 	raw := out.String()
 	var clean bytes.Buffer
 	clean.Grow(len(raw))
@@ -1459,7 +2237,7 @@ func (uriListCompiler) Format() string { return "uri_list" }
 func (uriListCompiler) Compile(
 	ctx context.Context,
 	profile SubscriptionProfile,
-	_ RoutingProfile,
+	routing RoutingProfile,
 	allNodes []ProxyNode,
 	resolveSecret SecretResolverFunc,
 	scrubFn func(string, ...string) string,
@@ -1480,6 +2258,20 @@ func (uriListCompiler) Compile(
 		preview.StrictGuardPassed = false
 		preview.Errors = append(preview.Errors, "no active proxy nodes matched the profile filter")
 		return CompileArtifact{Preview: preview}, fmt.Errorf("%w: filtered node pool is empty", ErrStrictGuardBlocked)
+	}
+
+	tagByID := assignUniqueTags(selected, collectCustomGroupReservedTags(routing.PolicyGroups)...)
+	relayTags := buildRelayGroupTags(selected, tagByID, defaultRelayNodeIDFromGroups(routing.PolicyGroups))
+	if exitOK, exitMsg := checkExitRelayGuard(selected, relayTags); !exitOK {
+		preview.OK = false
+		preview.Errors = append(preview.Errors, exitMsg)
+		preview.Gates = append(preview.Gates, CompileGateResult{
+			Name:     "exit_relay_guard",
+			Passed:   false,
+			Message:  exitMsg,
+			Severity: "error",
+		})
+		return CompileArtifact{Preview: preview}, fmt.Errorf("%w: %s", ErrExitRelayGuard, exitMsg)
 	}
 
 	var (
@@ -1533,10 +2325,14 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 		_ = json.Unmarshal([]byte(n.ConfigJSON), &pub)
 	}
 	sec := func(k string) string {
+		v := strings.TrimSpace(secrets[k])
+		if v == "" {
+			return ""
+		}
 		if redact {
 			return "REDACTED"
 		}
-		return strings.TrimSpace(secrets[k])
+		return v
 	}
 	frag := url.QueryEscape(n.Name)
 	hostPort := fmt.Sprintf("%s:%d", formatHostForURL(n.Server), n.Port)
@@ -1623,6 +2419,22 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 		}
 		b, _ := json.Marshal(obj)
 		return "vmess://" + base64.StdEncoding.EncodeToString(b)
+	case "http":
+		scheme := "http"
+		if tlsFlag, _ := pub["tls"].(bool); tlsFlag {
+			scheme = "https"
+		}
+		u, p := sec("username"), sec("password")
+		if u != "" || p != "" {
+			return fmt.Sprintf("%s://%s:%s@%s#%s", scheme, url.PathEscape(u), url.PathEscape(p), hostPort, frag)
+		}
+		return fmt.Sprintf("%s://%s#%s", scheme, hostPort, frag)
+	case "socks":
+		u, p := sec("username"), sec("password")
+		if u != "" || p != "" {
+			return fmt.Sprintf("socks5://%s:%s@%s#%s", url.PathEscape(u), url.PathEscape(p), hostPort, frag)
+		}
+		return fmt.Sprintf("socks5://%s#%s", hostPort, frag)
 	default:
 		return fmt.Sprintf("%s://%s#%s", n.Protocol, hostPort, frag)
 	}

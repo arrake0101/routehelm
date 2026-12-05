@@ -161,12 +161,14 @@ func computeDigestFromParts(spec FlowSpec, skeletonBytes []byte, fileBytes map[s
 
 	digest := hex.EncodeToString(h.Sum(nil))
 	readOnly := computeEffectiveReadOnly(spec, declaredEffects)
+	caps := computeCapabilityProfile(spec, snapFiles, declaredEffects)
 	snap := TrustSnapshot{
 		CodeDigest:      digest,
 		SkeletonYAML:    string(skeletonBytes),
 		Files:           snapFiles,
 		DeclaredEffects: declaredEffects,
 		ReadOnly:        readOnly,
+		Capabilities:    caps,
 	}
 	return digest, snap, nil
 }

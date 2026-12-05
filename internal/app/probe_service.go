@@ -32,6 +32,14 @@ func (p *ProbeService) GetHostTelemetry(hostID string) *probe.HostTelemetryFrame
 	return p.deps.ProbeHub.GetHostTelemetry(strings.TrimSpace(hostID))
 }
 
+func (p *ProbeService) GetMonitorSnapshot() probe.MonitorSnapshotDTO {
+	return p.deps.ProbeHub.GetMonitorSnapshot(context.Background())
+}
+
+func (p *ProbeService) RefreshMonitor() probe.MonitorSnapshotDTO {
+	return p.deps.ProbeHub.RefreshMonitor(context.Background())
+}
+
 func (p *ProbeService) SaveHubConfig(cfg config.ProbeHubSettings) (config.ProbeHubSettings, error) {
 	res, _, err := p.saveHubConfigWithRev(cfg)
 	return res, err

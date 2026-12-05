@@ -121,6 +121,24 @@ export type ApprovalKind =
 
 export type AgentRiskTier = 'L0' | 'L1' | 'L2';
 
+export interface AirlockHit {
+  kind: string;
+  confidence: 'high' | 'suspicious' | string;
+  hint: string;
+  length: number;
+  hostHint?: string;
+  ephemeralRef?: string;
+  placeholder?: string;
+}
+
+export interface AirlockPreviewResult {
+  displayText: string;
+  llmText?: string;
+  hits: AirlockHit[];
+  hasSecrets: boolean;
+  hasSuspicious: boolean;
+}
+
 export interface UIMessagePart {
   type:
     | 'text'
@@ -131,6 +149,7 @@ export interface UIMessagePart {
     | 'secret-input-request'
     | 'data-progress';
   text?: string;
+  airlockHits?: AirlockHit[];
   toolCallId?: string;
   toolName?: string;
   args?: Record<string, unknown>;
@@ -230,6 +249,7 @@ export interface SendMessageInput {
   scenario?: 'chat' | 'patrol';
   retryFromMessageId?: string;
   interrupt?: boolean;
+  sealSuspicious?: boolean;
 }
 
 export interface SendMessageAck {

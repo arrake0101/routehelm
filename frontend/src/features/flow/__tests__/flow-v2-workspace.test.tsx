@@ -1,5 +1,4 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import {
@@ -9,11 +8,11 @@ import {
   ShellApi,
   type DataDirInfoDTO,
   type FlowFullDTO,
-  type ManagedSingBoxInfo,
+  type HostRecord,
   type RunFlowResponse,
-  type TrustDiffReport,
 } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
+import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { FlowWorkspace } from '../FlowWorkspace';
 import { extractStepUri, isStepMutating, normalizeFlowStatus } from '../flowUtils';
 
@@ -37,39 +36,93 @@ function assertNoCjkInMonoElements(container: HTMLElement): void {
   for (const el of Array.from(monoEls)) {
     const text = el.textContent ?? '';
     expect(hasCjk(text), `Unexpected CJK inside monospace element: "${text}"`).toBe(false);
+    expect(/[^\x00-\x7f]/.test(text), `Non-ASCII inside monospace element: "${text}"`).toBe(false);
   }
 }
 
-describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
+function makeCleanMockHosts(): HostRecord[] {
+  return [
+    {
+      id: 'jp-tokyo-01',
+      name: 'JP-Tokyo-01',
+      host: '203.0.113.42',
+      port: 22,
+      username: 'root',
+      authType: 'password',
+      credRef: 'vault://ssh/jp-tokyo-01',
+      status: 'online',
+      region: 'JP',
+      tags: ['prod'],
+    } as unknown as HostRecord,
+    {
+      id: 'sg-bgp-02',
+      name: 'SG-BGP-02',
+      host: '198.51.100.22',
+      port: 22,
+      username: 'root',
+      authType: 'password',
+      credRef: 'vault://ssh/sg-bgp-02',
+      status: 'online',
+      region: 'SG',
+      tags: ['edge'],
+    } as unknown as HostRecord,
+  ];
+}
+
+describe('Phase 4 Clean-Slate Runbook FlowWorkspace, Sidebar & DataDir Lifecycle', () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
   });
 
-  it('renders minimalist 3-region Flow v2 layout with 0 Save/Dirty/Eject ceremony, 0 banned zh-CN words, and 0 CJK in en-US/mono', async () => {
-    const zhView = render(
-      <FlowWorkspace locale="zh-CN" onAskAgent={() => {}} />,
-    );
+  it('renders 232px warm-stone left flow sidebar + centered Runbook canvas with zero code-review/export/inspector chrome, zero banned words, and strict ASCII mono', async () => {
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(makeCleanMockHosts());
+
+    const zhView = render(<FlowWorkspace locale="zh-CN" onAskAgent={() => {}} />);
 
     await screen.findByTestId('flow-workspace');
     await screen.findByTestId('flow-step-row-01-inspect');
-    await screen.findByTestId('flow-step-row-05-install-probe');
+    await screen.findByTestId('flow-step-row-03-reconcile-singbox');
+    await screen.findByTestId('flow-step-row-04-speedtest');
 
-    expect(screen.getByTestId('flow-topbar')).toBeInTheDocument();
+    // Left 232px multi-flow sidebar + right centered Runbook stage
     expect(screen.getByTestId('flow-sidebar')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-new-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-sidebar-list')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-sidebar-footer')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-sidebar-count')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-topbar')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-step-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-run-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-overflow-menu-btn')).toBeInTheDocument();
     expect(screen.getByTestId('flow-hosts-bar')).toBeInTheDocument();
-    expect(screen.getByTestId('flow-trust-pill')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-host-select')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-policy-select')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-toggle-ai-prompt-btn')).toBeInTheDocument();
     expect(screen.getByTestId('flow-steps-list')).toBeInTheDocument();
+    expect(screen.getByTestId('flow-footnote')).toBeInTheDocument();
 
-    // Right inspector MUST be collapsed by default (on-demand only)
+    // Legacy Flow v2 CI-pipeline / trust-blocking / export UI MUST NOT exist
     expect(screen.queryByTestId('flow-step-inspector')).not.toBeInTheDocument();
-    // Legacy canvas/outline/launch/save/eject artifacts MUST NOT exist
-    expect(screen.queryByTestId('runbook-outline')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('wf-topology-btn')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('workflow-launch-modal')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('flow-add-step-btn')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('flow-trust-pill')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('flow-run-status-panel')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('flow-trust-modal')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('flow-dir-modal')).not.toBeInTheDocument();
+    expect(zhView.container.querySelectorAll('input[type="checkbox"]').length).toBe(0);
     expect(zhView.container.textContent ?? '').not.toMatch(/Eject|转自定义脚本|未保存/);
 
-    // Wave 9 commercial zh-CN copy hygiene + ASCII-only mono guard
+    // Overflow menu MUST NOT expose Trust Review, Export, or Disk Dir
+    fireEvent.click(screen.getByTestId('flow-overflow-menu-btn'));
+    const overflow = await screen.findByTestId('flow-overflow-menu');
+    expect(within(overflow).getByTestId('flow-menu-schedule')).toBeInTheDocument();
+    expect(within(overflow).getByTestId('flow-menu-delete')).toBeInTheDocument();
+    expect(within(overflow).queryByTestId('flow-menu-trust')).not.toBeInTheDocument();
+    expect(within(overflow).queryByTestId('flow-menu-export')).not.toBeInTheDocument();
+    expect(within(overflow).queryByTestId('flow-menu-dir')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('flow-overflow-menu-btn'));
+
+    // Wave 9 commercial zh-CN copy hygiene + strict ASCII mono guard
     const zhText = zhView.container.textContent ?? '';
     for (const pat of BANNED_ZH_COPY_PATTERNS) {
       expect(zhText, `Banned Wave 9 term ${pat} leaked into zh-CN FlowWorkspace`).not.toMatch(pat);
@@ -78,16 +131,18 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
     zhView.unmount();
 
     // en-US view MUST NOT leak CJK in built-in labels/chrome
-    const enView = render(
-      <FlowWorkspace locale="en-US" onAskAgent={() => {}} />,
-    );
+    const enView = render(<FlowWorkspace locale="en-US" onAskAgent={() => {}} />);
     await screen.findByTestId('flow-step-row-01-inspect');
+    expect(hasCjk(screen.getByTestId('flow-sidebar').textContent ?? '')).toBe(false);
     expect(hasCjk(screen.getByTestId('flow-topbar').textContent ?? '')).toBe(false);
+    expect(hasCjk(screen.getByTestId('flow-hosts-bar').textContent ?? '')).toBe(false);
     expect(hasCjk(screen.getByTestId('flow-steps-list').textContent ?? '')).toBe(false);
+    expect(hasCjk(screen.getByTestId('flow-footnote').textContent ?? '')).toBe(false);
     assertNoCjkInMonoElements(enView.container);
   });
 
-  it('supports inline Static & Dynamic Host Picker Popover, shows First-Host Acceptance on >=2 hosts, and never invalidates trust', async () => {
+  it('persists inline host and reconcile policy switches via updateBinding without triggering trust checks', async () => {
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(makeCleanMockHosts());
     const updateBindingSpy = vi.spyOn(FlowApi, 'updateBinding');
     const trustDiffSpy = vi.spyOn(FlowApi, 'getTrustDiff');
 
@@ -95,42 +150,37 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
     await screen.findByTestId('flow-step-row-01-inspect');
     const trustCallsBefore = trustDiffSpy.mock.calls.length;
 
-    // Open inline Host Picker Popover -> select 2 hosts (static mode)
-    fireEvent.click(screen.getByTestId('flow-hosts-picker-btn'));
-    await screen.findByTestId('flow-host-popover');
-
-    fireEvent.click(screen.getByTestId('flow-hp-host-jp-tokyo-01'));
-    fireEvent.click(screen.getByTestId('flow-hp-host-sg-bgp-02'));
-
+    fireEvent.change(screen.getByTestId('flow-host-select'), { target: { value: 'sg-bgp-02' } });
     await waitFor(() => {
-      expect(updateBindingSpy).toHaveBeenCalled();
-    });
-    const firstAcceptBar = await screen.findByTestId('flow-first-host-accept-bar');
-    expect(firstAcceptBar.textContent).toContain('首发单机验收');
-    expect(firstAcceptBar.textContent).not.toContain('金丝雀');
-
-    // Switch to Dynamic tag match tab -> bind all hosts dynamically
-    fireEvent.click(screen.getByTestId('flow-hp-tab-dynamic'));
-    fireEvent.click(await screen.findByTestId('flow-hp-dyn-all'));
-    await waitFor(() => {
-      const lastCall = updateBindingSpy.mock.calls[updateBindingSpy.mock.calls.length - 1]?.[0];
-      expect(lastCall?.mode).toBe('dynamic');
+      expect(updateBindingSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mode: 'static',
+          hostIds: ['sg-bgp-02'],
+        }),
+      );
     });
 
-    // Trust diff MUST NOT have been re-triggered by host binding changes
+    fireEvent.change(screen.getByTestId('flow-policy-select'), { target: { value: 'unattended' } });
+    await waitFor(() => {
+      expect(updateBindingSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          params: expect.objectContaining({ reconcile_action: 'unattended' }),
+        }),
+      );
+    });
+
     expect(trustDiffSpy.mock.calls.length).toBe(trustCallsBefore);
   });
 
-  it('opens centered Step Inspector Dialog coexisting with AgentDrawer, saves edited script file to disk, and surfaces Managed sing-box download', async () => {
-    const onCloseAgentDrawer = vi.fn();
-    const writeFileSpy = vi.spyOn(FlowApi, 'writeFlowFile');
-    const openDirSpy = vi.spyOn(FlowApi, 'openFlowDir');
-    const singBoxStatus: ManagedSingBoxInfo = {
-      installed: false,
-      expectedPath: '/mock/data/workspace/bin/sing-box',
-      source: 'missing',
-    };
-    vi.spyOn(SettingsApi, 'getManagedSingBoxStatus').mockResolvedValue(singBoxStatus);
+  it('toggles inline script preview on row click (zero popup inspector) and surfaces Managed sing-box banner when missing', async () => {
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(makeCleanMockHosts());
+    const readFileSpy = vi
+      .spyOn(FlowApi, 'readFlowFile')
+      .mockResolvedValue('#!/usr/bin/env sh\necho inspect-host\n');
+    const runSpy = vi.spyOn(FlowApi, 'runFlow').mockResolvedValue({
+      needsTrust: false,
+      singBoxMissing: true,
+    } as RunFlowResponse);
     const downloadSingBoxSpy = vi
       .spyOn(SettingsApi, 'downloadManagedSingBox')
       .mockResolvedValue({
@@ -141,80 +191,34 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
         version: '1.11.4',
       });
 
-    function StatefulHostWrapper() {
-      const [drawerOpen, setDrawerOpen] = useState(true);
-      return (
-        <FlowWorkspace
-          locale="zh-CN"
-          agentDrawerOpen={drawerOpen}
-          onCloseAgentDrawer={() => {
-            onCloseAgentDrawer();
-            setDrawerOpen(false);
-          }}
-          onAskAgent={() => {}}
-        />
-      );
-    }
+    render(<FlowWorkspace locale="zh-CN" onAskAgent={() => {}} />);
 
-    render(<StatefulHostWrapper />);
-
-    // Click step 3 (script step) -> opens centered 740px Dialog without closing AgentDrawer
-    const step3 = await screen.findByTestId('flow-step-row-03-deploy-singbox');
-    fireEvent.click(step3);
-    const inspector3 = await screen.findByTestId('flow-step-inspector');
-    expect(inspector3).toHaveAttribute('aria-modal', 'true');
-    expect(onCloseAgentDrawer).not.toHaveBeenCalled();
-
-    // Switch to Script Files tab -> edit & save directly to disk, open external editor
-    fireEvent.click(screen.getByTestId('flow-inspector-tab-files'));
-    const editor = (await screen.findByTestId('flow-inspector-file-textarea')) as HTMLTextAreaElement;
-    fireEvent.change(editor, { target: { value: '#!/usr/bin/env sh\necho updated-singbox\n' } });
-    fireEvent.click(screen.getByTestId('flow-inspector-save-file-btn'));
+    const step1 = await screen.findByTestId('flow-step-row-01-inspect');
+    fireEvent.click(step1);
+    expect(await screen.findByTestId('flow-step-sheet-01-inspect')).toBeInTheDocument();
+    expect(screen.queryByTestId('flow-step-inspector')).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(writeFileSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: '#!/usr/bin/env sh\necho updated-singbox\n',
-        }),
-      );
+      expect(readFileSpy).toHaveBeenCalled();
     });
+    expect((await screen.findByTestId('flow-step-sheet-script-01-inspect')).textContent).toContain(
+      'echo inspect-host',
+    );
 
-    fireEvent.click(screen.getByTestId('flow-inspector-open-external-btn'));
+    fireEvent.click(screen.getByTestId('flow-run-btn'));
     await waitFor(() => {
-      expect(openDirSpy).toHaveBeenCalled();
+      expect(runSpy).toHaveBeenCalled();
     });
-
-    // Close Step 3 Dialog cleanly before opening Step 4
-    fireEvent.click(screen.getByTestId('flow-inspector-close-btn'));
-    await waitFor(() => {
-      expect(screen.queryByTestId('flow-step-inspector')).not.toBeInTheDocument();
-    });
-
-    // Click step 4 (local app step: speedtest) -> shows Managed sing-box card + 1-click download
-    fireEvent.click(screen.getByTestId('flow-step-row-04-speedtest'));
-    await screen.findByTestId('flow-step-inspector');
-    fireEvent.click(screen.getByTestId('flow-inspector-tab-params'));
-    await screen.findByTestId('flow-inspector-singbox-card');
-    fireEvent.click(await screen.findByTestId('flow-inspector-singbox-download-btn'));
+    const missingBanner = await screen.findByTestId('flow-singbox-missing-banner');
+    expect(missingBanner).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('flow-inline-download-singbox-btn'));
     await waitFor(() => {
       expect(downloadSingBoxSpy).toHaveBeenCalled();
-      expect(screen.getByTestId('flow-inspector-singbox-ready')).toBeInTheDocument();
-    });
-
-    // Local app step has no editable script file (and zero Eject button!)
-    fireEvent.click(screen.getByTestId('flow-inspector-tab-files'));
-    await screen.findByTestId('flow-inspector-no-script-files');
-
-    // Escape closes the centered Step Inspector Dialog cleanly
-    fireEvent.keyDown(screen.getByTestId('flow-step-inspector'), {
-      key: 'Escape',
-      code: 'Escape',
-    });
-    await waitFor(() => {
-      expect(screen.queryByTestId('flow-step-inspector')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('flow-singbox-missing-banner')).not.toBeInTheDocument();
     });
   });
 
-  it('handles One-Time Trust Diff Modal, in-place pass URI/QR, in-place failure recovery (4 actions + AI rescue), and Undo AI Change', async () => {
+  it('executes directly with zero code-review modal, renders inline URI/QR, kernel failure diagnostics, and Undo AI via overflow menu', async () => {
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(makeCleanMockHosts());
     const onAskAgent = vi.fn();
     const baseDto = await FlowApi.getFlow('vps-5step-onboarding');
     const dtoWithUndo: FlowFullDTO = {
@@ -226,36 +230,19 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
           hasUndo: true,
         },
       },
-      trust: null,
-      trustDiff: {
+      binding: {
         slug: 'vps-5step-onboarding',
-        newDigest: 'sha256:newdigest123',
-        firstTrust: true,
-        trusted: false,
-        readOnly: false,
-        declaredEffects: ['node.upsert', 'host.set_tags'],
-        changedFiles: [
-          {
-            path: 'scripts/03-deploy-singbox/run.sh',
-            status: 'added',
-            lines: [
-              { kind: 'add', newLine: 1, text: '#!/usr/bin/env sh' },
-              { kind: 'add', newLine: 2, text: 'echo deploy sing-box' },
-            ],
-          },
-        ],
-        summary: 'First trust review',
+        mode: 'static',
+        hostIds: ['jp-tokyo-01'],
+        canaryFirst: false,
       },
     };
     vi.spyOn(FlowApi, 'getFlow').mockResolvedValue(dtoWithUndo);
-
-    const trustDiffReport: TrustDiffReport = dtoWithUndo.trustDiff;
-    vi.spyOn(FlowApi, 'getTrustDiff').mockResolvedValue(trustDiffReport);
     const undoSpy = vi.spyOn(FlowApi, 'undoLastAIChange').mockResolvedValue({
-      ...baseDto,
+      ...dtoWithUndo,
       detail: {
-        ...baseDto.detail,
-        summary: { ...baseDto.detail.summary, hasUndo: false },
+        ...dtoWithUndo.detail,
+        summary: { ...dtoWithUndo.detail.summary, hasUndo: false },
       },
     });
 
@@ -263,12 +250,12 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
       needsTrust: false,
       result: {
         run: {
-          id: 'run-flow-v2-001',
+          id: 'run-flow-v4-001',
           slug: 'vps-5step-onboarding',
           flowName: '新主机五步上线',
           triggerSource: 'manual',
           status: 'failed',
-          codeDigest: 'sha256:newdigest123',
+          codeDigest: dtoWithUndo.detail.summary.codeDigest,
           hostIds: ['jp-tokyo-01'],
           summary: 'Step 03 failed on jp-tokyo-01',
           startedAt: '2026-12-02T10:00:01Z',
@@ -285,7 +272,7 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
             steps: [
               {
                 id: 1,
-                runId: 'run-flow-v2-001',
+                runId: 'run-flow-v4-001',
                 slug: 'vps-5step-onboarding',
                 hostId: 'jp-tokyo-01',
                 stepId: '01-inspect',
@@ -304,7 +291,7 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
               },
               {
                 id: 3,
-                runId: 'run-flow-v2-001',
+                runId: 'run-flow-v4-001',
                 slug: 'vps-5step-onboarding',
                 hostId: 'jp-tokyo-01',
                 stepId: '03-deploy-singbox',
@@ -313,6 +300,13 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
                 status: 'failed',
                 summary: 'systemd unit reload failed: port 443 busy',
                 logText: 'stderr: bind 0.0.0.0:443 address already in use',
+                output: {
+                  diagnostics: {
+                    fixNote: '检测到端口 443 被占用，建议改用未占用的高位端口并重启服务。',
+                    suggestedDiff: '- listen_port: 443\n+ listen_port: 24443',
+                    stderrTail: 'stderr: bind 0.0.0.0:443 address already in use',
+                  },
+                },
                 durationMs: 850,
                 startedAt: '2026-12-02T10:00:03Z',
                 finishedAt: '2026-12-02T10:00:04Z',
@@ -326,57 +320,59 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
     render(<FlowWorkspace locale="zh-CN" onAskAgent={onAskAgent} />);
     await screen.findByTestId('flow-step-row-01-inspect');
 
-    // Undo AI Change bar appears when hasUndo=true
-    await screen.findByTestId('flow-undo-ai-bar');
-
-    // Click Review & Run -> opens TrustDiffModal with declared effects + unified diff
+    // Direct execution with zero TrustDiffModal gate
     fireEvent.click(screen.getByTestId('flow-run-btn'));
-    const trustModal = await screen.findByTestId('flow-trust-modal');
-    expect(within(trustModal).getByTestId('flow-trust-effects-list').textContent).toBeTruthy();
-    expect(within(trustModal).getByTestId('flow-trust-diff-files').textContent).toContain(
-      'scripts/03-deploy-singbox/run.sh',
-    );
-
-    // Approve & Run -> atomically passes trustCodeDigest to runFlow -> renders in-place pass + failure recovery
-    fireEvent.click(within(trustModal).getByTestId('flow-trust-approve-run-btn'));
     await waitFor(() => {
-      expect(runSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          slug: 'vps-5step-onboarding',
-          trustCodeDigest: 'sha256:newdigest123',
-        }),
+      expect(runSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId('flow-trust-modal')).not.toBeInTheDocument();
+
+    // Wait for Step 1 passed + Step 3 failed to settle
+    await waitFor(() => {
+      expect(screen.getByTestId('flow-step-row-01-inspect')).toHaveAttribute(
+        'data-step-status',
+        'passed',
+      );
+      expect(screen.getByTestId('flow-step-row-03-deploy-singbox')).toHaveAttribute(
+        'data-step-status',
+        'failed',
       );
     });
 
-    // In-place step 1 result + offline QR data URI (0 dangerouslySetInnerHTML)
+    // Step 1 prep step auto-collapses; clicking row expands inline result with URI + offline QR data URI
+    const step1Row = screen.getByTestId('flow-step-row-01-inspect');
+    expect(step1Row).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(step1Row);
     await screen.findByTestId('flow-step-result-01-inspect');
     fireEvent.click(screen.getByTestId('flow-step-qr-01-inspect'));
     const qrImg = (await screen.findByTestId('flow-step-qr-img-01-inspect')) as HTMLImageElement;
     expect(qrImg.src.startsWith('data:image/svg+xml')).toBe(true);
 
-    // In-place step 3 failure recovery bar with 4 buttons -> AI rescue passes full flowSlug/flowRunId/flowStepId
+    // Failed Step 3 auto-expands kernel fixNote + collapsible suggestedDiff + Apply Fix & Continue -> onAskAgent
     await screen.findByTestId('flow-step-failure-bar-03-deploy-singbox');
-    expect(screen.getByTestId('flow-fail-retry-03-deploy-singbox')).toBeInTheDocument();
-    expect(screen.getByTestId('flow-fail-skip-03-deploy-singbox')).toBeInTheDocument();
-    expect(screen.getByTestId('flow-fail-script-03-deploy-singbox')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('flow-fail-rescue-03-deploy-singbox'));
+    expect(screen.getByTestId('flow-rescue-note').textContent).toContain('端口 443 被占用');
+    fireEvent.click(screen.getByTestId('flow-rescue-diff-toggle'));
+    expect((await screen.findByTestId('flow-rescue-diff')).textContent).toContain('24443');
+
+    fireEvent.click(screen.getByTestId('flow-rescue-apply-btn'));
     expect(onAskAgent).toHaveBeenCalledWith(
       expect.objectContaining({
         flowSlug: 'vps-5step-onboarding',
-        flowRunId: 'run-flow-v2-001',
+        flowRunId: 'run-flow-v4-001',
         flowStepId: '03-deploy-singbox',
         errorExcerpt: expect.stringContaining('443'),
       }),
     );
 
-    // Click Undo AI Change
-    fireEvent.click(screen.getByTestId('flow-undo-ai-btn'));
+    // Undo AI Change via ⋯ overflow menu
+    fireEvent.click(screen.getByTestId('flow-overflow-menu-btn'));
+    fireEvent.click(await screen.findByTestId('flow-menu-undo'));
     await waitFor(() => {
       expect(undoSpy).toHaveBeenCalledWith('vps-5step-onboarding');
     });
   });
 
-  it('wires First-Launch DataDir Dialog, Titlebar clickable Flow Dir badge, and Settings General DataDir & Managed sing-box Card in App', { timeout: 15000 }, async () => {
+  it('wires First-Launch DataDir Dialog and Settings General DataDir & Managed sing-box Card in App', { timeout: 15000 }, async () => {
     const mockDataDirInfo: DataDirInfoDTO = {
       dataDir: 'D:/RouteHelmData',
       cacheDir: 'C:/Users/demo/AppData/Local/RouteHelm/cache',
@@ -457,11 +453,9 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
       expect(screen.queryByTestId('first-launch-datadir-dialog')).not.toBeInTheDocument();
     });
 
-    // 2. Titlebar displays clickable Flow Dir pill on Flows route -> opens DiskDirInspectorModal
-    const dirPill = await screen.findByTestId('titlebar-flow-dir-pill');
-    fireEvent.click(dirPill);
-    await screen.findByTestId('flow-dir-modal');
-    fireEvent.keyDown(screen.getByTestId('flow-dir-modal'), { key: 'Escape', code: 'Escape' });
+    // 2. Workflows route mounts clean 2-pane sidebar + Runbook workspace (zero disk-dir modal)
+    await screen.findByTestId('flow-workspace');
+    await screen.findByTestId('flow-sidebar');
 
     // 3. Settings -> General renders Storage & Managed sing-box Card with all actions
     fireEvent.click(screen.getByTestId('rail-settings'));
@@ -495,6 +489,7 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
   it('normalizes canonical Go Flow statuses, extracts nested art.payload URIs per host, and keeps local_script mutating', () => {
     expect(normalizeFlowStatus('succeeded')).toBe('passed');
     expect(normalizeFlowStatus('waiting_canary')).toBe('paused');
+    expect(normalizeFlowStatus('waiting_choice')).toBe('waiting_choice');
     expect(normalizeFlowStatus('degraded')).toBe('partial');
     expect(normalizeFlowStatus('needs_rescue')).toBe('failed');
     expect(normalizeFlowStatus('canceled')).toBe('canceled');
@@ -543,5 +538,82 @@ describe('Wave 29 Flow v2 Minimalist Workspace & DataDir Lifecycle', () => {
         entry: 'scripts/01-local/run.sh',
       }),
     ).toBe(true);
+  });
+
+  it('preserves HITL L1/L2 approval cards with zero banned jargon and strict ASCII mono', async () => {
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+    const onApproveWithScope = vi.fn().mockResolvedValue(undefined);
+    const onReject = vi.fn().mockResolvedValue(undefined);
+    const onRetryHost = vi.fn().mockResolvedValue(undefined);
+
+    const hitlView = render(
+      <div>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-flow-l1',
+            approvalKind: 'flow_run',
+            approvalStatus: 'pending',
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+            flowSlug: 'agent-deploy',
+            summary: '运行流程 agent-deploy',
+            flowTrustDiff: {
+              slug: 'agent-deploy',
+              newDigest: 'sha256:abc123456789',
+              declaredEffects: [],
+              escalationReasons: [],
+              changedFiles: [],
+            },
+          }}
+          onApprove={onApprove}
+          onApproveWithScope={onApproveWithScope}
+          onReject={onReject}
+          onRetryHost={onRetryHost}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-flow-l2',
+            approvalKind: 'flow_run',
+            approvalStatus: 'pending',
+            riskTier: 'L2',
+            canGrantSessionHost: false,
+            flowSlug: 'imp-flow',
+            summary: '运行流程 imp-flow',
+            flowTrustDiff: {
+              slug: 'imp-flow',
+              newDigest: 'sha256:def987654321',
+              declaredEffects: ['node.upsert'],
+              escalationReasons: ['import_unreviewed', 'rm_var_poisoning'],
+              changedFiles: [],
+            },
+          }}
+          onApprove={onApprove}
+          onApproveWithScope={onApproveWithScope}
+          onReject={onReject}
+          onRetryHost={onRetryHost}
+        />
+      </div>,
+    );
+
+    const grantBtn = screen.getByTestId('agent-hitl-grant-session-btn-hitl-flow-l1');
+    expect(grantBtn.textContent).toContain('批准并本会话自动执行此流程');
+    fireEvent.click(grantBtn);
+    await waitFor(() => {
+      expect(onApproveWithScope).toHaveBeenCalledWith('hitl-flow-l1', undefined, true);
+    });
+
+    const escBadges = screen.getByTestId('agent-hitl-flow-escalation-hitl-flow-l2');
+    expect(escBadges.textContent).toContain('外部导入包待首次人工审阅');
+    expect(escBadges.textContent).toContain('清理目录变量赋值存在风险');
+    expect(screen.queryByTestId('agent-hitl-grant-session-btn-hitl-flow-l2')).not.toBeInTheDocument();
+
+    for (const pat of BANNED_ZH_COPY_PATTERNS) {
+      expect(hitlView.container.textContent ?? '').not.toMatch(pat);
+    }
+    assertNoCjkInMonoElements(hitlView.container);
   });
 });

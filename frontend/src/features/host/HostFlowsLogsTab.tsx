@@ -1,6 +1,6 @@
 import { BotIcon, ExternalLinkIcon, Loader2, XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -19,11 +19,38 @@ import {
 import {
   FlowApi,
   HostsApi,
+  LogsApi,
   type FlowRunRecord,
   type HostLogRecord,
   type HostRecord,
 } from '@/lib/bridge';
 import { stripCjkInMono, translate } from '@/lib/i18n';
+
+const TERMINAL_OR_CHOICE_EVENTS = new Set([
+  'flow:run_finished',
+  'flow:choice_required',
+  'flow:rescue_required',
+  'flow:canary_paused',
+]);
+
+const TERMINAL_OR_CHOICE_STATUSES = new Set([
+  'passed',
+  'succeeded',
+  'failed',
+  'partial',
+  'degraded',
+  'needs_rescue',
+  'waiting_choice',
+  'waiting_gate',
+  'waiting_hitl',
+  'aborted',
+  'canceled',
+  'cancelled',
+  'rolled_back',
+  'interrupted',
+  'error',
+  'circuit_broken',
+]);
 
 export interface HostFlowsLogsTabProps {
   host: HostRecord;
@@ -43,36 +70,118 @@ export function HostFlowsLogsTab({
   const [logs, setLogs] = useState<HostLogRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const requestSeqRef = useRef(0);
+  const prevHostIdRef = useRef(host.id);
+
+  const loadHostData = useCallback(async (hostId: string, resetState: boolean) => {
+    const seq = ++requestSeqRef.current;
+    if (resetState) {
+      setRuns([]);
+      setLogs([]);
+      setErrorMsg('');
+      setLoading(true);
+    }
+    try {
+      const [r, l] = await Promise.all([
+        FlowApi.listHostRuns(hostId, 50),
+        HostsApi.listLogs(hostId, 100),
+      ]);
+      if (seq !== requestSeqRef.current) return;
+      setRuns(r);
+      setLogs(l);
+      setErrorMsg('');
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    setRuns([]);
-    setLogs([]);
-    setErrorMsg('');
-    setLoading(true);
-    void Promise.all([FlowApi.listHostRuns(host.id, 50), HostsApi.listLogs(host.id, 100)])
-      .then(([r, l]) => {
-        if (cancelled) return;
-        setRuns(r);
-        setLogs(l);
-      })
-      .catch((err) => {
-        if (cancelled) return;
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
+    const hostChanged = prevHostIdRef.current !== host.id;
+    prevHostIdRef.current = host.id;
+    void loadHostData(host.id, hostChanged || requestSeqRef.current === 0);
     return () => {
-      cancelled = true;
+      requestSeqRef.current += 1;
     };
-  }, [host.id, host.updatedAt]);
+  }, [host.id, host.updatedAt, loadHostData]);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const unrelatedRunIds = new Set<string>();
+
+    const scheduleRefresh = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        void loadHostData(host.id, false);
+      }, 150);
+    };
+
+    const unsub = LogsApi.subscribe(
+      (ev, data) => {
+        if (ev !== 'flow:run' || !data || typeof data !== 'object') return;
+        const rec = data as Record<string, unknown>;
+        const evKind =
+          typeof rec.event === 'string'
+            ? rec.event
+            : typeof rec.eventType === 'string'
+              ? rec.eventType
+              : '';
+        const runId = typeof rec.runId === 'string' ? rec.runId : '';
+        const status = typeof rec.status === 'string' ? rec.status.toLowerCase() : '';
+        const hostIds = Array.isArray(rec.hostIds)
+          ? rec.hostIds.filter((id): id is string => typeof id === 'string')
+          : null;
+        const singleHostId = typeof rec.hostId === 'string' ? rec.hostId : '';
+
+        if (evKind === 'flow:run_started' && runId) {
+          if (hostIds && !hostIds.includes(host.id)) {
+            unrelatedRunIds.add(runId);
+          }
+          return;
+        }
+
+        const isTerminalOrChoice =
+          TERMINAL_OR_CHOICE_EVENTS.has(evKind) || TERMINAL_OR_CHOICE_STATUSES.has(status);
+        if (!isTerminalOrChoice) return;
+
+        if (hostIds !== null) {
+          if (!hostIds.includes(host.id)) return;
+        } else if (singleHostId) {
+          if (singleHostId !== host.id) return;
+        } else if (runId && unrelatedRunIds.has(runId)) {
+          unrelatedRunIds.delete(runId);
+          return;
+        }
+        if (runId) {
+          unrelatedRunIds.delete(runId);
+        }
+        scheduleRefresh();
+      },
+      { events: ['flow:run'] },
+    );
+
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      unsub();
+    };
+  }, [host.id, loadHostData]);
 
   const runStatusBadge = (status: string): 'success' | 'warning' | 'danger' | 'neutral' => {
     if (status === 'passed' || status === 'succeeded') return 'success';
     if (
       status === 'partial' ||
+      status === 'degraded' ||
       status === 'running' ||
+      status === 'waiting_choice' ||
       status === 'waiting_gate' ||
       status === 'waiting_hitl' ||
       status === 'paused' ||
@@ -82,7 +191,10 @@ export function HostFlowsLogsTab({
     }
     if (
       status === 'failed' ||
+      status === 'needs_rescue' ||
       status === 'aborted' ||
+      status === 'canceled' ||
+      status === 'cancelled' ||
       status === 'circuit_broken' ||
       status === 'rolled_back' ||
       status === 'interrupted' ||

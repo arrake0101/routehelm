@@ -3,18 +3,559 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RouteHelm — Host Overview &amp; 系统与硬件信息</title>
+  <title>RouteHelm — Host Overview (Option A High-Density Bento Inspector)</title>
   <link rel="stylesheet" href="../../tokens.css" />
   <link rel="stylesheet" href="../proto-base.css" />
+  <style>
+    /* Option A: High-Density Container-Aware Bento Inspector (100% token-driven, zero CDN) */
+    .rh-center {
+      container-type: inline-size;
+    }
+
+    .rh-overview-body {
+      padding: 12px 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    /* Compact 232px Asset Tree enhancements */
+    .rh-tree-filter-wrap {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .rh-tree-chips {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .rh-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: var(--rh-radius-full);
+      border: 1px solid var(--rh-border-subtle);
+      background: transparent;
+      color: var(--rh-text-secondary);
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1.35;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 100%;
+    }
+
+    .rh-chip.is-active {
+      border-color: var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+    }
+
+    .rh-tag-dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 999px;
+      background: currentColor;
+      flex-shrink: 0;
+    }
+
+    .rh-tree-host {
+      padding: 7px 8px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid transparent;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .rh-tree-host.is-selected {
+      background: var(--rh-primary-soft);
+      border-color: var(--rh-primary-border);
+    }
+
+    .rh-tree-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 0 5px;
+      border-radius: 4px;
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-surface);
+      color: var(--rh-text-secondary);
+      font-size: 10px;
+      line-height: 16px;
+      white-space: nowrap;
+    }
+
+    .rh-tree-pill.is-success {
+      border-color: var(--rh-success-border);
+      background: var(--rh-success-soft);
+      color: var(--rh-success);
+    }
+
+    .rh-tree-pill.is-primary {
+      border-color: var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+    }
+
+    .rh-tree-pill.is-warn {
+      border-color: var(--rh-warning-border);
+      background: var(--rh-warning-soft);
+      color: var(--rh-warning);
+    }
+
+    /* Row A: Compact Pipeline & Probe Stage Bar (~34px) */
+    .rh-overview-pipeline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 6px 10px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      min-width: 0;
+    }
+
+    .rh-overview-pipeline-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex-wrap: wrap;
+      font-size: 11.5px;
+    }
+
+    .rh-overview-pipeline-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    /* Row B: Compact Single-Surface Tag Strip (~34px) */
+    .rh-overview-tagstrip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 10px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-surface);
+      min-width: 0;
+    }
+
+    .rh-tag-sep {
+      width: 1px;
+      height: 14px;
+      background: var(--rh-border-default);
+      flex-shrink: 0;
+    }
+
+    .rh-tag-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 1px 7px;
+      border-radius: var(--rh-radius-full);
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-subtle);
+      color: var(--rh-text-primary);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.45;
+      white-space: nowrap;
+    }
+
+    .rh-tag-pill.is-success {
+      border-color: var(--rh-success-border);
+      background: var(--rh-success-soft);
+      color: var(--rh-success);
+    }
+
+    .rh-tag-pill.is-primary {
+      border-color: var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+    }
+
+    .rh-tag-pill.is-warn {
+      border-color: var(--rh-warning-border);
+      background: var(--rh-warning-soft);
+      color: var(--rh-warning);
+    }
+
+    .rh-tag-pill-x {
+      border: none;
+      background: transparent;
+      color: inherit;
+      opacity: 0.72;
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 11px;
+      line-height: 1;
+    }
+
+    .rh-tag-input-wrap {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .rh-tag-input {
+      width: 108px;
+      height: 24px;
+      padding: 2px 7px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-input);
+      color: var(--rh-text-primary);
+      font-size: 11px;
+      transition: width 0.14s ease;
+    }
+
+    .rh-tag-input:focus {
+      width: 152px;
+      outline: 2px solid var(--rh-primary-border);
+      border-color: var(--rh-primary);
+    }
+
+    /* Row 1: Container-Responsive 3-Col Vital Strip */
+    .rh-overview-vitals {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .rh-vital-card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-md);
+      box-shadow: var(--rh-shadow-card);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .rh-vital-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .rh-vital-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--rh-text-secondary);
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .rh-vital-kpi {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      color: var(--rh-text-primary);
+      white-space: nowrap;
+    }
+
+    .rh-meter-track {
+      height: 4px;
+      width: 100%;
+      border-radius: 999px;
+      background: var(--rh-bg-muted);
+      overflow: hidden;
+    }
+
+    .rh-meter-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--rh-primary);
+    }
+
+    .rh-meter-fill.is-success { background: var(--rh-success); }
+    .rh-meter-fill.is-warn { background: var(--rh-warning); }
+    .rh-meter-fill.is-danger { background: var(--rh-danger); }
+
+    .rh-resource-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .rh-resource-cell {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    /* Row 2: Adaptive Single-Surface Live Telemetry Card */
+    .rh-overview-telemetry-grid {
+      display: grid;
+      grid-template-columns: minmax(188px, 210px) minmax(0, 1fr);
+      gap: 12px;
+      align-items: stretch;
+      min-width: 0;
+    }
+
+    .rh-telemetry-metrics {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 6px;
+      padding-right: 12px;
+      border-right: 1px solid var(--rh-border-subtle);
+      font-size: 11.5px;
+      min-width: 0;
+    }
+
+    .rh-telemetry-collapsed {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-height: 36px;
+      padding: 6px 12px;
+      background: var(--rh-bg-surface);
+      border: 1px dashed var(--rh-border-default);
+      border-radius: var(--rh-radius-md);
+      font-size: 11.5px;
+    }
+
+    .is-telemetry-empty #telemetryPopulated { display: none; }
+    .is-telemetry-empty #telemetryCollapsed { display: flex; }
+
+    /* Row 3: 2-Col Inspector Split */
+    .rh-overview-split {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .rh-kv-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+
+    .rh-kv-val {
+      text-align: right;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--rh-text-secondary);
+    }
+
+    .rh-link-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: none;
+      background: transparent;
+      padding: 0;
+      color: var(--rh-brand-text);
+      font-size: 11.5px;
+      cursor: pointer;
+      max-width: 100%;
+    }
+
+    .rh-link-btn:hover {
+      text-decoration: underline;
+    }
+
+    /* Nested Container-Responsive Unlock Matrix */
+    .rh-overview-unlock-wrap {
+      container-type: inline-size;
+      min-width: 0;
+    }
+
+    .rh-overview-unlock-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .rh-unlock-cell {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      padding: 5px 8px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      font-size: 11px;
+      min-width: 0;
+    }
+
+    .rh-risk-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 8px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      font-size: 11px;
+    }
+
+    /* Row 4: Speedtest v1 Strip */
+    .rh-overview-speedtest-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+
+    .rh-speed-cell {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      font-size: 11.5px;
+      min-width: 0;
+    }
+
+    /* Optional 376px Agent Drawer preview (hidden by default) */
+    #previewDrawer {
+      display: none;
+    }
+
+    .is-drawer-open #previewDrawer {
+      display: flex;
+    }
+
+    /* Container Queries — placed strictly AFTER base grid rules */
+    @container (max-width: 679px) {
+      .rh-overview-vitals {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .rh-overview-vitals > .rh-vital-compute {
+        grid-column: 1 / -1;
+      }
+      .rh-overview-split {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .rh-overview-pipeline {
+        flex-direction: column;
+        align-items: flex-start;
+      }
+    }
+
+    @container (max-width: 539px) {
+      .rh-overview-telemetry-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .rh-telemetry-metrics {
+        padding-right: 0;
+        padding-bottom: 8px;
+        border-right: none;
+        border-bottom: 1px solid var(--rh-border-subtle);
+      }
+    }
+
+    @container (max-width: 479px) {
+      .rh-overview-speedtest-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @container (max-width: 459px) {
+      .rh-overview-vitals {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @container (max-width: 420px) {
+      .rh-tag-input-wrap {
+        margin-left: 0;
+        width: 100%;
+      }
+      .rh-tag-input,
+      .rh-tag-input:focus {
+        flex: 1;
+        width: auto;
+        min-width: 0;
+      }
+    }
+
+    /* Nested Unlock Matrix breakpoints */
+    @container (max-width: 419px) {
+      .rh-overview-unlock-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @container (max-width: 259px) {
+      .rh-overview-unlock-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 640px) {
+      .rh-titlebar {
+        height: auto;
+        min-height: var(--rh-titlebar-h);
+        padding: 4px 8px;
+        flex-wrap: wrap;
+      }
+      .rh-titlebar-actions {
+        flex-wrap: wrap;
+      }
+      .rh-overview-body {
+        padding: 10px;
+      }
+      .rh-pane-header {
+        padding: 8px 10px;
+      }
+    }
+  </style>
 </head>
 <body>
-  <div class="rh-app">
+  <div class="rh-app" id="appRoot">
     <header class="rh-titlebar">
       <div class="rh-titlebar-left">
-        <span class="rh-titlebar-crumb">主机 / JP-Tokyo-01 · 主机概览</span>
+        <span class="rh-titlebar-crumb">RouteHelm / 主机 / JP-Tokyo-01 · 概览 (Option A)</span>
       </div>
       <div class="rh-titlebar-drag" aria-hidden="true"></div>
       <div class="rh-titlebar-actions">
+        <button class="rh-btn rh-btn-sm" type="button" id="btnTelemetryMode">无探针折叠态</button>
+        <button class="rh-btn rh-btn-sm" type="button" id="btnDrawerToggle">抽屉 376px</button>
         <button class="rh-btn rh-btn-sm" type="button" id="btnThemeToggle">暗色预览</button>
       </div>
     </header>
@@ -22,48 +563,101 @@
     <div class="rh-shell-body">
       <nav class="rh-rail" aria-label="主导航">
         <div class="rh-rail-group">
-          <a class="rh-rail-item is-active" href="ssh.html" title="主机">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          <a class="rh-rail-item is-active" href="overview.html" title="主机">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
           </a>
           <a class="rh-rail-item" href="../workflow-hub/default.html" title="流程">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
           </a>
         </div>
         <div class="rh-rail-group">
           <a class="rh-rail-item" href="../agent-drawer/chat.html" title="Agent 抽屉">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M8 2l1.4 3.6L13 7l-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.4L8 2z"/></svg>
           </a>
           <a class="rh-rail-item" href="../settings-general/default.html" title="设置">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/></svg>
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/></svg>
           </a>
         </div>
       </nav>
 
       <div class="rh-main-col">
         <main class="rh-workspace">
+          <!-- 232px Compact Host Asset Tree (max 3 dynamic tags + Popover overflow, 5px dots) -->
           <aside class="rh-tree" aria-label="主机列表">
-            <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; justify-content: space-between; align-items: center;">
-              <strong style="font-size: 12.5px;">主机列表 (4)</strong>
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--rh-border-subtle); display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+              <strong style="font-size: 12px;">主机列表 (4)</strong>
               <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">+ 新增</a>
             </div>
-            <div style="padding: 8px; display: flex; flex-direction: column; gap: 4px;">
-              <div class="rh-card" style="padding: 7px 9px; border-color: var(--rh-primary-border); background: var(--rh-primary-soft);">
-                <div class="rh-row" style="justify-content: space-between;"><strong class="mono" style="font-size: 12px;">JP-Tokyo-01</strong><span class="rh-badge rh-badge-success mono">38ms</span></div>
+            <div class="rh-tree-filter-wrap">
+              <input class="rh-input" type="search" placeholder="搜索主机 / IP / 标签..." aria-label="搜索主机" style="height: 26px; font-size: 11.5px; padding: 3px 8px;" />
+              <div class="rh-tree-chips">
+                <span class="rh-chip is-active">全部</span>
+                <span class="rh-chip">直连</span>
+                <span class="rh-chip">中转</span>
+                <span class="rh-chip"><span class="rh-tag-dot" style="color: var(--rh-success);"></span>原生IP</span>
+                <span class="rh-chip"><span class="rh-tag-dot" style="color: var(--rh-brand-text);"></span>全解锁</span>
+                <span class="rh-chip">+4</span>
               </div>
-              <div style="padding: 7px 9px;" class="rh-row"><span class="rh-dot rh-dot-danger"></span><span class="mono" style="font-size: 12px;">LA-Trial-09</span></div>
+            </div>
+            <div style="padding: 6px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; flex: 1;">
+              <div class="rh-tree-host is-selected">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <span class="rh-row" style="gap: 6px; min-width: 0;"><span class="rh-dot rh-dot-success"></span><strong style="font-size: 12px;">JP-Tokyo-01</strong></span>
+                  <span class="rh-badge rh-badge-success mono" style="padding: 0 5px; font-size: 10px;">&gt;_</span>
+                </div>
+                <div class="rh-row" style="justify-content: space-between; font-size: 10.5px; padding-left: 13px;">
+                  <span class="rh-muted">直连 · Tokyo</span>
+                  <span class="mono rh-secondary">22% | 12.7 MB/s</span>
+                </div>
+                <div class="rh-row-wrap" style="gap: 4px; padding-left: 13px; margin-top: 1px;">
+                  <span class="rh-tree-pill is-success"><span class="rh-tag-dot"></span>探针在线</span>
+                  <span class="rh-tree-pill is-success"><span class="rh-tag-dot"></span>原生IP</span>
+                  <span class="rh-tree-pill is-primary"><span class="rh-tag-dot"></span>全解锁</span>
+                  <span class="rh-tree-pill">+2</span>
+                </div>
+              </div>
+
+              <div class="rh-tree-host">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <span class="rh-row" style="gap: 6px;"><span class="rh-dot rh-dot-success"></span><span style="font-size: 12px; font-weight: 500;">SG-BGP-02</span></span>
+                  <span class="mono rh-muted" style="font-size: 10.5px;">52ms</span>
+                </div>
+                <div class="rh-row" style="justify-content: space-between; font-size: 10.5px; padding-left: 13px;">
+                  <span class="rh-muted">中转 · SG</span>
+                  <span class="mono rh-secondary">9% | 4.1 MB/s</span>
+                </div>
+              </div>
+
+              <div class="rh-tree-host">
+                <div class="rh-row" style="justify-content: space-between;">
+                  <span class="rh-row" style="gap: 6px;"><span class="rh-dot rh-dot-danger"></span><span style="font-size: 12px; font-weight: 500;">LA-NAT-Podman</span></span>
+                  <span class="mono rh-muted" style="font-size: 10.5px;">--</span>
+                </div>
+                <div class="rh-row-wrap" style="gap: 4px; padding-left: 13px; margin-top: 1px;">
+                  <span class="rh-tree-pill is-warn"><span class="rh-tag-dot"></span>NAT</span>
+                  <span class="rh-tree-pill">待装探针</span>
+                </div>
+              </div>
             </div>
           </aside>
 
+          <!-- Center Host Workspace (Option A High-Density Bento Inspector) -->
           <section class="rh-center">
+            <!-- Streamlined Pane Header: single status/identity + non-competing secondary buttons -->
             <div class="rh-pane-header">
-              <div class="rh-row-wrap">
-                <strong class="mono">JP-Tokyo-01</strong>
-                <span class="rh-badge">标签: 直连 / 日本</span>
-                <span class="rh-badge mono">vault://ssh-jp-01</span>
+              <div class="rh-row-wrap" style="gap: 7px; min-width: 0;">
+                <span class="rh-dot rh-dot-success" aria-hidden="true"></span>
+                <strong style="font-size: 13.5px;">JP-Tokyo-01</strong>
+                <button type="button" class="rh-btn rh-btn-ghost rh-btn-sm mono" style="padding: 2px 6px; font-size: 11.5px;" title="复制连接地址">
+                  <span>203.0.113.88:22022</span>
+                </button>
+                <span class="rh-badge rh-badge-primary">代理通道</span>
+                <span class="rh-badge rh-badge-success">后台 PTY 保活</span>
               </div>
-              <div class="rh-row-wrap">
+              <div class="rh-row-wrap" style="gap: 6px;">
                 <a class="rh-btn rh-btn-sm" href="../host-add-modal/default.html">编辑</a>
-                <a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-hub/default.html">运行体检流程</a>
+                <button type="button" class="rh-btn rh-btn-sm">立即检测</button>
+                <a class="rh-btn rh-btn-sm" href="../workflow-hub/default.html">运行流程</a>
               </div>
             </div>
 
@@ -74,76 +668,330 @@
               <a class="rh-tab" href="../workflow-canvas/replay.html">流程与日志</a>
             </div>
 
-            <div style="padding: 14px; display: flex; flex-direction: column; gap: 12px;">
-              <div class="rh-grid-3">
-                <div class="rh-card rh-card-body">
-                  <div class="rh-muted" style="font-size: 11px;">IP 欺诈分 (Scamalytics)</div>
-                  <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
-                    <strong class="mono" style="font-size: 18px;">18 / 100</strong>
-                    <span class="rh-badge rh-badge-success">低风险</span>
+            <div class="rh-overview-body">
+              <!-- Row A: Compact Pipeline & Progressive Probe Stage Strip (~34px) -->
+              <div class="rh-overview-pipeline">
+                <div class="rh-overview-pipeline-meta">
+                  <span style="font-weight: 600; color: var(--rh-text-primary);">快捷验机与上线</span>
+                  <span class="rh-muted">·</span>
+                  <span class="rh-muted">最近检测 <span class="mono">2026-12-04 11:25</span></span>
+                </div>
+                <div class="rh-overview-pipeline-actions">
+                  <a class="rh-btn rh-btn-sm" href="../workflow-hub/default.html">只读验机 (①②)</a>
+                  <a class="rh-btn rh-btn-sm rh-btn-primary" href="../workflow-hub/default.html">5 步上线 (①→⑤)</a>
+                </div>
+              </div>
+
+              <!-- Row B: Single-Line Compact Unified Tag Strip (~34px, zero CardHeader waste) -->
+              <div class="rh-overview-tagstrip" aria-label="主机标签">
+                <span class="rh-tag-pill is-success"><span class="rh-tag-dot"></span>探针在线<button class="rh-tag-pill-x" type="button" aria-label="屏蔽探针在线">×</button></span>
+                <span class="rh-tag-pill is-success"><span class="rh-tag-dot"></span>原生IP<button class="rh-tag-pill-x" type="button" aria-label="屏蔽原生IP">×</button></span>
+                <span class="rh-tag-pill is-success"><span class="rh-tag-dot"></span>低风控<button class="rh-tag-pill-x" type="button" aria-label="屏蔽低风控">×</button></span>
+                <span class="rh-tag-pill is-primary"><span class="rh-tag-dot"></span>全解锁<button class="rh-tag-pill-x" type="button" aria-label="屏蔽全解锁">×</button></span>
+                <span class="rh-tag-pill is-warn"><span class="rh-tag-dot"></span>NAT<button class="rh-tag-pill-x" type="button" aria-label="屏蔽NAT">×</button></span>
+                <span class="rh-tag-sep" aria-hidden="true"></span>
+                <span class="rh-tag-pill">主力落地<button class="rh-tag-pill-x" type="button" aria-label="移除主力落地">×</button></span>
+                <div class="rh-tag-input-wrap">
+                  <input class="rh-tag-input" type="text" placeholder="+ 手动标签..." aria-label="添加手动标签" />
+                  <button class="rh-btn rh-btn-sm" type="button" style="height: 24px; padding: 0 7px;">+</button>
+                </div>
+              </div>
+
+              <!-- Row 1: 3-Col Container-Aware Vital Strip -->
+              <div class="rh-overview-vitals">
+                <!-- Card 1: Physical Direct NIC Probe -->
+                <div class="rh-vital-card">
+                  <div class="rh-vital-head">
+                    <span class="rh-vital-title">本机网卡直连探活</span>
+                    <div class="rh-row" style="gap: 4px; flex-shrink: 0;">
+                      <span class="rh-badge rh-badge-success">直连可达</span>
+                      <button class="rh-btn rh-btn-ghost rh-btn-sm" type="button" style="padding: 2px 5px;" title="复测本机网卡直连" aria-label="复测本机网卡直连">
+                        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="rh-row" style="justify-content: space-between; align-items: baseline;">
+                    <span class="rh-vital-kpi mono">68ms</span>
+                    <span style="font-size: 11px; color: var(--rh-text-muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                      <span>以太网</span> | <span class="mono">192.168.1.25</span>
+                    </span>
                   </div>
                 </div>
-                <div class="rh-card rh-card-body">
-                  <div class="rh-muted" style="font-size: 11px;">直连延迟与丢包</div>
-                  <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
-                    <strong class="mono" style="font-size: 18px;">38ms / 0.0%</strong>
-                    <span class="rh-badge rh-badge-success">正常</span>
+
+                <!-- Card 2: SSH Management Channel -->
+                <div class="rh-vital-card">
+                  <div class="rh-vital-head">
+                    <span class="rh-vital-title">SSH 管理通道</span>
+                    <span class="rh-badge rh-badge-success">在线</span>
+                  </div>
+                  <div class="rh-row" style="justify-content: space-between; align-items: baseline;">
+                    <span class="rh-vital-kpi mono">42ms</span>
+                    <span style="font-size: 11px; color: var(--rh-text-muted);">丢包 <span class="mono">0.0%</span></span>
+                  </div>
+                  <div class="rh-row" style="justify-content: space-between; gap: 6px; min-width: 0;">
+                    <span class="rh-badge rh-badge-primary" style="font-size: 10px; padding: 1px 6px;">SOCKS5 代理</span>
+                    <span class="mono rh-muted" style="font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">socks5://127.0.0.1:7897</span>
                   </div>
                 </div>
-                <div class="rh-card rh-card-body">
-                  <div class="rh-muted" style="font-size: 11px;">月流量配额 &amp; 实时负载</div>
-                  <div class="rh-row" style="justify-content: space-between; margin-top: 4px;">
-                    <strong class="mono" style="font-size: 16px;">312 GB / 1 TB</strong>
-                    <span class="rh-badge mono">CPU 14%</span>
+
+                <!-- Card 3: Compute (CPU / Live RAM / Disk) & Monthly Quota -->
+                <div class="rh-vital-card rh-vital-compute">
+                  <div class="rh-vital-head">
+                    <span class="rh-vital-title">实时资源与月配额</span>
+                    <span class="mono rh-muted" style="font-size: 11px;">312 / 1000 GB (31%)</span>
+                  </div>
+                  <div class="rh-resource-grid">
+                    <div class="rh-resource-cell">
+                      <div class="rh-row" style="justify-content: space-between; font-size: 10.5px;">
+                        <span class="rh-muted">CPU</span>
+                        <span class="mono" style="font-weight: 600;">22%</span>
+                      </div>
+                      <div class="rh-meter-track"><div class="rh-meter-fill" style="width: 22%;"></div></div>
+                    </div>
+                    <div class="rh-resource-cell">
+                      <div class="rh-row" style="justify-content: space-between; font-size: 10.5px;">
+                        <span class="rh-muted">RAM</span>
+                        <span class="mono" style="font-weight: 600;">25%</span>
+                      </div>
+                      <div class="rh-meter-track"><div class="rh-meter-fill is-success" style="width: 25%;"></div></div>
+                    </div>
+                    <div class="rh-resource-cell">
+                      <div class="rh-row" style="justify-content: space-between; font-size: 10.5px;">
+                        <span class="rh-muted">Disk</span>
+                        <span class="mono" style="font-weight: 600;">20%</span>
+                      </div>
+                      <div class="rh-meter-track"><div class="rh-meter-fill" style="width: 20%;"></div></div>
+                    </div>
+                  </div>
+                  <div class="rh-meter-track" title="本月累计流量 31%"><div class="rh-meter-fill" style="width: 31%;"></div></div>
+                </div>
+              </div>
+
+              <!-- Row 2: Adaptive Single-Surface Live Telemetry (Populated vs 36px Empty Collapsed State) -->
+              <div class="rh-card" id="telemetryPopulated">
+                <div class="rh-card-header" style="padding: 7px 12px;">
+                  <div class="rh-row" style="gap: 7px;">
+                    <strong style="font-size: 12px;">实时网速与三网延迟</strong>
+                    <span class="rh-badge rh-badge-success"><span class="rh-dot rh-dot-success" style="width: 5px; height: 5px;"></span>实时</span>
+                    <span class="rh-badge mono" style="font-size: 10px;">cfsm-1.5.0</span>
+                  </div>
+                  <div class="rh-row" style="gap: 4px;">
+                    <a class="rh-btn rh-btn-ghost rh-btn-sm" href="../settings-general/default.html">探针中枢设置</a>
+                  </div>
+                </div>
+                <div class="rh-card-body" style="padding: 10px 12px;">
+                  <div class="rh-overview-telemetry-grid">
+                    <div class="rh-telemetry-metrics">
+                      <div class="rh-row" style="justify-content: space-between;">
+                        <span class="rh-muted">下行 Rx</span>
+                        <span class="mono" style="font-weight: 600; color: var(--rh-success);">5.5 MB/s</span>
+                      </div>
+                      <div class="rh-row" style="justify-content: space-between;">
+                        <span class="rh-muted">上行 Tx</span>
+                        <span class="mono" style="font-weight: 600; color: var(--rh-brand-text);">7.2 MB/s</span>
+                      </div>
+                      <div class="rh-row" style="justify-content: space-between; border-top: 1px solid var(--rh-border-subtle); padding-top: 5px; font-size: 11px;">
+                        <span class="rh-muted">运行时长</span>
+                        <span class="mono rh-secondary">12d 5h</span>
+                      </div>
+                      <div class="rh-row" style="justify-content: space-between; font-size: 11px;">
+                        <span class="rh-muted">丢包率</span>
+                        <span class="mono rh-secondary">0.4%</span>
+                      </div>
+                    </div>
+
+                    <div style="display: flex; flex-direction: column; gap: 6px; min-width: 0;">
+                      <div class="rh-row-wrap" style="justify-content: space-between; font-size: 10.5px;">
+                        <div class="rh-row-wrap" style="gap: 10px;">
+                          <span class="rh-row" style="gap: 4px;"><span class="rh-dot rh-dot-primary" style="width: 6px; height: 6px;"></span>电信 CT <strong class="mono">41ms</strong></span>
+                          <span class="rh-row" style="gap: 4px;"><span class="rh-dot rh-dot-success" style="width: 6px; height: 6px;"></span>联通 CU <strong class="mono">36ms</strong></span>
+                          <span class="rh-row" style="gap: 4px;"><span class="rh-dot rh-dot-warning" style="width: 6px; height: 6px;"></span>移动 CM <strong class="mono">49ms</strong></span>
+                        </div>
+                        <span class="mono rh-muted">34-52ms</span>
+                      </div>
+                      <!-- Unstretched pure SVG sparkline (uniform aspect ratio, non-scaling-stroke) -->
+                      <svg viewBox="0 0 420 64" width="100%" height="64" role="img" aria-label="三网延迟趋势" style="display: block;">
+                        <line x1="6" y1="10" x2="414" y2="10" stroke="var(--rh-border-subtle)" stroke-width="1" stroke-dasharray="2 3" />
+                        <line x1="6" y1="32" x2="414" y2="32" stroke="var(--rh-border-subtle)" stroke-width="1" stroke-dasharray="2 3" />
+                        <line x1="6" y1="56" x2="414" y2="56" stroke="var(--rh-border-subtle)" stroke-width="1" />
+                        <polyline fill="none" stroke="var(--rh-primary)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="10,40 78,36 146,38 214,30 282,35 350,33 410,34" />
+                        <polyline fill="none" stroke="var(--rh-success)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="10,48 78,44 146,45 214,42 282,44 350,41 410,43" />
+                        <polyline fill="none" stroke="var(--rh-warning)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" points="10,24 78,22 146,26 214,18 282,21 350,24 410,20" />
+                        <circle cx="410" cy="34" r="2.6" fill="var(--rh-primary)" />
+                        <circle cx="410" cy="43" r="2.6" fill="var(--rh-success)" />
+                        <circle cx="410" cy="20" r="2.6" fill="var(--rh-warning)" />
+                      </svg>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div class="rh-grid-2">
+              <!-- Collapsed 36px Empty Telemetry Bar (toggled via titlebar button for review) -->
+              <div class="rh-telemetry-collapsed" id="telemetryCollapsed">
+                <div class="rh-row-wrap" style="gap: 8px;">
+                  <span class="rh-badge">等待探针实时上报</span>
+                  <span class="rh-muted">配置并下发探针后自动推送实时速率与三网折线</span>
+                </div>
+                <a class="rh-btn rh-btn-ghost rh-btn-sm" href="../settings-general/default.html">前往探针中枢设置</a>
+              </div>
+
+              <!-- Row 3: 2-Col Inspector Split (System & Container Profile | IPQuality Risk & Unlock) -->
+              <div class="rh-overview-split">
+                <!-- Left: System & Container Profile -->
                 <div class="rh-card">
-                  <div class="rh-card-header">
-                    <strong>系统与硬件信息</strong>
-                    <span class="rh-badge mono">KVM · Debian 12</span>
+                  <div class="rh-card-header" style="padding: 8px 12px;">
+                    <strong style="font-size: 12.5px;">系统与容器画像</strong>
+                    <span class="rh-badge mono" style="font-size: 10px;">systemd</span>
                   </div>
-                  <div class="rh-card-body rh-col" style="font-size: 12px;">
-                    <div class="rh-row" style="justify-content: space-between;"><span class="rh-muted">CPU / RAM</span><span class="mono">2 vCPU AMD EPYC · 420 MB / 2048 MB</span></div>
-                    <div class="rh-row" style="justify-content: space-between;"><span class="rh-muted">Kernel / BBR</span><span class="mono">6.1.0-26-amd64 · bbr + fq</span></div>
-                    <div class="rh-row" style="justify-content: space-between;"><span class="rh-muted">到期时间 / 商家</span><span>2027-02-15 · AkariCloud JP</span></div>
+                  <div class="rh-card-body rh-col" style="padding: 10px 12px; gap: 7px;">
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">虚拟化 / 系统</span>
+                      <span class="rh-kv-val mono" style="color: var(--rh-text-primary); font-weight: 500;">KVM | Debian GNU/Linux 12</span>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">CPU / 内存 / 磁盘</span>
+                      <span class="rh-kv-val mono">2 vCPU | 512/2048 MB | Disk 4.0/20.0 GB</span>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">处理器型号</span>
+                      <span class="rh-kv-val mono">AMD EPYC 7763 64-Core</span>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">内核 / BBR / 提权</span>
+                      <span class="rh-kv-val mono">6.1.0-26-amd64 | bbr + fq (root)</span>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">公网出口地址</span>
+                      <div class="rh-row" style="justify-content: flex-end; gap: 5px; min-width: 0;">
+                        <span class="rh-badge rh-badge-warning mono" style="font-size: 10px; padding: 0 5px;">NAT</span>
+                        <span class="rh-kv-val mono">203.0.113.88 / 2001:db8::88</span>
+                      </div>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">系统 DNS 配置</span>
+                      <span class="rh-kv-val mono">1.1.1.1, 8.8.8.8</span>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">服务商 / 到期 / 端口</span>
+                      <span class="rh-kv-val">AkariCloud · <span class="mono">2027-03-01</span> · <span class="mono">20000-20020</span></span>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">云商控制台</span>
+                      <div class="rh-row" style="justify-content: flex-end; min-width: 0;">
+                        <button type="button" class="rh-link-btn mono" title="在浏览器打开受校验的 https:// 控制台">
+                          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">https://panel.example.com/vm/88</span>
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M9.5 2.5h4v4M13.5 2.5l-6 6M6.5 4H3.5a1 1 0 0 0-1 1v7.5a1 1 0 0 0 1 1H11a1 1 0 0 0 1-1v-3"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                    <div class="rh-kv-row">
+                      <span class="rh-muted">主机备注</span>
+                      <span class="rh-kv-val">东京主力直连，续费周期年付</span>
+                    </div>
+                    <div class="rh-row" style="justify-content: space-between; border-top: 1px solid var(--rh-border-subtle); padding-top: 8px; margin-top: 2px;">
+                      <span class="mono rh-secondary" style="font-size: 11.5px;">vault://ssh/jp_tokyo_01</span>
+                      <a class="rh-btn rh-btn-ghost rh-btn-sm" href="../settings-vault/default.html">前往保险箱管理</a>
+                    </div>
                   </div>
                 </div>
 
+                <!-- Right: IPQuality Risk & Unlock Matrix -->
                 <div class="rh-card">
-                  <div class="rh-card-header">
-                    <strong>AI 与流媒体解锁矩阵</strong>
+                  <div class="rh-card-header" style="padding: 8px 12px;">
+                    <strong style="font-size: 12.5px;">IP 质量与风控解锁</strong>
                     <span class="rh-badge rh-badge-primary">6/6 已检测</span>
                   </div>
-                  <div class="rh-card-body rh-row-wrap">
-                    <span class="rh-badge rh-badge-success">ChatGPT · JP</span>
-                    <span class="rh-badge rh-badge-success">Claude · JP</span>
-                    <span class="rh-badge rh-badge-success">Gemini · JP</span>
-                    <span class="rh-badge rh-badge-success">Netflix · Full</span>
-                    <span class="rh-badge rh-badge-success">YouTube · JP</span>
-                    <span class="rh-badge rh-badge-warning">Disney+ · CDN</span>
+                  <div class="rh-card-body rh-col" style="padding: 10px 12px; gap: 9px;">
+                    <div class="rh-row-wrap" style="gap: 5px;">
+                      <span class="rh-badge mono" style="font-size: 10px;">AS24940</span>
+                      <span class="rh-badge" style="font-size: 10px;">JP-Tokyo</span>
+                      <span class="rh-badge rh-badge-success" style="font-size: 10px;">原生 IP</span>
+                      <span class="rh-badge" style="font-size: 10px;">家宽 / ISP</span>
+                      <span class="rh-badge rh-badge-success" style="font-size: 10px;">黑名单洁净</span>
+                    </div>
+
+                    <div class="rh-row-wrap" style="gap: 6px;">
+                      <span class="rh-risk-pill"><span class="mono rh-secondary">IPPure</span><strong class="mono">12</strong><span class="rh-badge rh-badge-success" style="font-size: 9.5px; padding: 0 5px;">低风险</span></span>
+                      <span class="rh-risk-pill"><span class="mono rh-secondary">ipapi.is</span><strong class="mono">18</strong><span class="rh-badge rh-badge-success" style="font-size: 9.5px; padding: 0 5px;">低风险</span></span>
+                      <span class="rh-risk-pill"><span class="mono rh-secondary">Scamalytics</span><span class="rh-badge" style="font-size: 9.5px; padding: 0 5px;">已降级</span></span>
+                    </div>
+
+                    <div class="rh-overview-unlock-wrap">
+                      <div class="rh-overview-unlock-grid">
+                        <div class="rh-unlock-cell"><span>ChatGPT</span><span class="rh-badge rh-badge-success" style="font-size: 10px; padding: 0 5px;">JP</span></div>
+                        <div class="rh-unlock-cell"><span>Claude</span><span class="rh-badge rh-badge-success" style="font-size: 10px; padding: 0 5px;">JP</span></div>
+                        <div class="rh-unlock-cell"><span>Gemini</span><span class="rh-badge rh-badge-success" style="font-size: 10px; padding: 0 5px;">JP</span></div>
+                        <div class="rh-unlock-cell"><span>Netflix</span><span class="rh-badge rh-badge-success" style="font-size: 10px; padding: 0 5px;">Full</span></div>
+                        <div class="rh-unlock-cell"><span>YouTube</span><span class="rh-badge rh-badge-success" style="font-size: 10px; padding: 0 5px;">JP</span></div>
+                        <div class="rh-unlock-cell"><span>Disney+</span><span class="rh-badge rh-badge-danger" style="font-size: 10px; padding: 0 5px;">受限</span></div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Row 4: Step 5 Speedtest v1 Strip -->
+              <div class="rh-card">
+                <div class="rh-card-header" style="padding: 7px 12px;">
+                  <strong style="font-size: 12px;">本机网卡隔离快测</strong>
+                  <div class="rh-row" style="gap: 6px;">
+                    <span class="rh-badge" style="font-size: 10px;">以太网 | <span class="mono">192.168.1.25</span></span>
+                    <span class="rh-badge rh-badge-success" style="font-size: 10px;">已绕过系统 TUN</span>
+                  </div>
+                </div>
+                <div class="rh-card-body" style="padding: 9px 12px;">
+                  <div class="rh-overview-speedtest-grid">
+                    <div class="rh-speed-cell">
+                      <strong class="mono">VLESS-Vision</strong>
+                      <span class="mono rh-secondary">52ms | 145/260 Mbps</span>
+                    </div>
+                    <div class="rh-speed-cell">
+                      <strong class="mono">AnyTLS-REALITY</strong>
+                      <span class="mono rh-secondary">61ms | 132/240 Mbps</span>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </section>
+
+          <!-- Optional 376px Agent Drawer Preview to verify @container reflow -->
+          <aside class="rh-drawer" id="previewDrawer" aria-label="Agent 抽屉预览">
+            <div class="rh-pane-header">
+              <strong style="font-size: 12.5px;">Agent 助手 (376px 抽屉)</strong>
+              <span class="rh-badge rh-badge-agent">智能托管</span>
+            </div>
+            <div style="padding: 12px; font-size: 12px;" class="rh-muted">
+              展开 376px 抽屉时，居中主机概览容器自动触发 <span class="mono">@container</span> 响应式重排：顶部 3 列生命体征自动折叠为 2+1 布局，下方画像与 IP 质量退化为单列堆叠，零横向溢出。
+            </div>
+          </aside>
         </main>
+
         <footer class="rh-logbar">
-          <span class="mono rh-muted" style="font-size: 11.5px;">[20:10:00] host.facts.cached jp-tokyo-01 rtt=38ms</span>
+          <span class="mono rh-muted" style="font-size: 11.5px;">[11:25:04] probe.updated host=jp-tokyo-01 stage=done rtt=42ms</span>
           <span class="rh-badge">Live Logs</span>
         </footer>
       </div>
     </div>
   </div>
   <script>
-    document.getElementById('btnThemeToggle').addEventListener('click', function () {
+    (function () {
       var root = document.documentElement;
-      var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      root.setAttribute('data-theme', next);
-      this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
-    });
+      var appRoot = document.getElementById('appRoot');
+      document.getElementById('btnThemeToggle').addEventListener('click', function () {
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        this.textContent = next === 'dark' ? '浅色预览' : '暗色预览';
+      });
+      document.getElementById('btnTelemetryMode').addEventListener('click', function () {
+        var empty = appRoot.classList.toggle('is-telemetry-empty');
+        this.textContent = empty ? '探针实时态' : '无探针折叠态';
+      });
+      document.getElementById('btnDrawerToggle').addEventListener('click', function () {
+        var open = appRoot.classList.toggle('is-drawer-open');
+        this.textContent = open ? '收起抽屉' : '抽屉 376px';
+      });
+    })();
   </script>
 </body>
 </html>

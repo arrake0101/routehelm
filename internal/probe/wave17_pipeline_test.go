@@ -404,4 +404,29 @@ func TestWave17Step5_IsolatedSpeedtestAndIncrementalProbeMerge(t *testing.T) {
 	}); serr == nil {
 		t.Fatalf("expected SSRF metadata probeUrl blocked by RunProtocolQuickSpeedtest")
 	}
+
+	// 5. Wave 2B Host Preview Hardening: parallel zero-write POSIX egress check & progressive stage callbacks
+	factsScript := probe.HostFactsProbeScript()
+	if !strings.Contains(factsScript, "printf 'EGRESS_V4=%s\\n'") ||
+		!strings.Contains(factsScript, "printf 'EGRESS_V6=%s\\n'") ||
+		!strings.Contains(factsScript, "wait") ||
+		strings.Contains(factsScript, "/tmp/") {
+		t.Fatalf("expected parallel zero-write POSIX EGRESS_V4/EGRESS_V6 subshells with wait and zero /tmp writes, got:\n%s", factsScript)
+	}
+	var seenStages []string
+	progSnap, progErr := probe.RunReadOnlyAuditWithProgress(ctx, sshMgr, st, "jp-tokyo-01", "", func(stage string, partial probe.ProbeSnapshot) {
+		seenStages = append(seenStages, stage)
+		if stage == "direct_and_facts" && partial.Facts.OS == "" {
+			t.Errorf("expected Stage 1 direct_and_facts snapshot to carry HostFacts.OS")
+		}
+	})
+	if progErr != nil || progSnap.IPQuality == nil {
+		t.Fatalf("RunReadOnlyAuditWithProgress failed: snap=%+v err=%v", progSnap, progErr)
+	}
+	if len(seenStages) < 2 || seenStages[0] != "direct_and_facts" || seenStages[1] != "ip_quality" {
+		t.Fatalf("expected progressive stages [direct_and_facts, ip_quality], got %v", seenStages)
+	}
+	if progSnap.Speedtest == nil || progSnap.Speedtest.Summary != "seeded-speedtest" {
+		t.Fatalf("RunReadOnlyAuditWithProgress clobbered pre-existing speedtest: %+v", progSnap.Speedtest)
+	}
 }

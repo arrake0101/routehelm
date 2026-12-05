@@ -97,6 +97,23 @@ type HubManager struct {
 	cachedHealthLatMs  int64
 	cachedHealthErr    string
 
+	telemetrySeq       atomic.Uint64
+	panelServers       []CFPanelServerDTO
+	panelServersAt     time.Time
+	panelServersEP     string
+	panelServersSynced bool
+	panelRefreshFlight bool
+	serverToHost       map[string]string
+	cfsmAdminJWT       string
+	cfsmAdminJWTExp    time.Time
+	cfsmAdminJWTEP     string
+	cfsmAuthMode       string
+	cfsmAuthModeEP     string
+	cachedThemes       *CFSMThemeState
+	cachedThemesAt     time.Time
+	cachedThemesEP     string
+
+	loopCtx    context.Context
 	loopCancel context.CancelFunc
 	reconnect  chan struct{}
 	stopOnce   sync.Once
@@ -123,6 +140,7 @@ func NewHubManager(
 		syncedProbeOnline: make(map[string]syncedProbeEntry),
 		syncedSubHealth:   make(map[string]syncedSubEntry),
 		cachedHostBw:      make(map[string]cachedHostBwEntry),
+		serverToHost:      make(map[string]string),
 		connectionState:   "disabled",
 		reconnect:         make(chan struct{}, 1),
 	}
@@ -431,6 +449,28 @@ func (m *HubManager) loadCacheFromStore(ctx context.Context) {
 	for _, id := range bogusIDs {
 		_ = m.store.DeleteHostTelemetryCache(ctx, id)
 	}
+
+	// Hydrate persisted CF-Server-Monitor panel servers cache for instant cold-boot Monitor Wall first paint (<5ms).
+	_, backend, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	if backend != "none" && rawEndpoint != "" && cacheEP != "" {
+		if rec, cerr := m.store.GetPanelServersCache(ctx, cacheEP); cerr == nil && strings.TrimSpace(rec.ServersJSON) != "" {
+			var cached []CFPanelServerDTO
+			if jerr := json.Unmarshal([]byte(rec.ServersJSON), &cached); jerr == nil && len(cached) > 0 {
+				var updatedAt time.Time
+				if t, terr := time.Parse(time.RFC3339, strings.TrimSpace(rec.UpdatedAt)); terr == nil {
+					updatedAt = t.UTC()
+				}
+				m.mu.Lock()
+				if len(m.panelServers) == 0 {
+					m.panelServers = cached
+					m.panelServersAt = updatedAt
+					m.panelServersEP = cacheEP
+					m.panelServersSynced = false
+				}
+				m.mu.Unlock()
+			}
+		}
+	}
 }
 
 func (m *HubManager) refreshInitialState() {
@@ -456,6 +496,7 @@ func (m *HubManager) Start() {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	m.loopCtx = ctx
 	m.loopCancel = cancel
 	m.running = true
 	m.mu.Unlock()
@@ -494,11 +535,337 @@ func (m *HubManager) Close() {
 		m.mu.Lock()
 		phc := m.pooledHTTP
 		m.pooledHTTP = nil
+		m.loopCtx = nil
+		m.clearCFSMAuthStateLocked()
 		m.mu.Unlock()
 		if phc != nil {
 			phc.CloseIdleConnections()
 		}
 	})
+}
+
+func (m *HubManager) clearCFSMAuthStateLocked() {
+	m.cfsmAdminJWT = ""
+	m.cfsmAdminJWTExp = time.Time{}
+	m.cfsmAdminJWTEP = ""
+	m.cfsmAuthMode = ""
+	m.cfsmAuthModeEP = ""
+}
+
+func (m *HubManager) invalidateThemeCacheLocked() {
+	m.cachedThemes = nil
+	m.cachedThemesAt = time.Time{}
+	m.cachedThemesEP = ""
+}
+
+const cfsmAdminJWTTTL = 5 * time.Minute
+
+func (m *HubManager) getCachedCFSMAuth(cacheEP string) (authMode, jwtTok string) {
+	if m == nil || cacheEP == "" {
+		return "", ""
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.cfsmAuthModeEP == cacheEP {
+		authMode = m.cfsmAuthMode
+	}
+	if m.cfsmAdminJWTEP == cacheEP && m.cfsmAdminJWT != "" && time.Now().Before(m.cfsmAdminJWTExp) {
+		jwtTok = m.cfsmAdminJWT
+	}
+	return authMode, jwtTok
+}
+
+func (m *HubManager) updateCachedCFSMAuth(cacheEP, authMode, jwtTok string, authInvalidated bool) {
+	if m == nil || cacheEP == "" {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if authInvalidated && jwtTok == "" {
+		m.clearCFSMAuthStateLocked()
+		return
+	}
+	if authMode != "" {
+		m.cfsmAuthMode = authMode
+		m.cfsmAuthModeEP = cacheEP
+	}
+	if jwtTok != "" {
+		m.cfsmAdminJWT = jwtTok
+		m.cfsmAdminJWTEP = cacheEP
+		m.cfsmAdminJWTExp = time.Now().Add(cfsmAdminJWTTTL)
+	}
+}
+
+func (m *HubManager) persistPanelServersCache(ctx context.Context, cacheEP string, servers []CFPanelServerDTO) {
+	if m == nil || m.store == nil || cacheEP == "" {
+		return
+	}
+	raw, err := json.Marshal(servers)
+	if err != nil {
+		return
+	}
+	_ = m.store.UpsertPanelServersCache(ctx, m.vault, store.PanelServersCacheRecord{
+		Endpoint:    cacheEP,
+		ServersJSON: string(raw),
+		UpdatedAt:   time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func isPermanentWSUnavailableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	for _, needle := range []string{
+		"status code 503",
+		"status code 501",
+		"status code 404",
+		"status code 426",
+		"but got 503",
+		"but got 501",
+		"but got 404",
+		"but got 426",
+		"http 503",
+		"http 501",
+		"http 404",
+		"http 426",
+		"service unavailable",
+		"not implemented",
+		"metrics_broadcaster",
+		"websocket not enabled",
+	} {
+		if strings.Contains(msg, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *HubManager) hasFreshFramesSince(maxAge time.Duration) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.frames) == 0 || m.lastPushAt == "" {
+		return false
+	}
+	t := parseTelemetryReportedAt(m.lastPushAt)
+	return !t.IsZero() && time.Since(t) <= maxAge
+}
+
+func (m *HubManager) activePanelCacheEndpoint() (cfg config.ProbeHubSettings, backend string, rawEndpoint string, cacheEP string) {
+	cfg = config.DefaultProbeHubSettings()
+	if m.cfgMgr != nil {
+		cfg = m.cfgMgr.Get().ProbeHub
+	}
+	backend, rawEndpoint = ResolveActiveHub(cfg)
+	if rawEndpoint != "" {
+		cacheEP = RedactEndpointForDisplay(normalizeCFSMPanelBaseURL(rawEndpoint))
+	}
+	return cfg, backend, rawEndpoint, cacheEP
+}
+
+func clonePanelServers(in []CFPanelServerDTO) []CFPanelServerDTO {
+	if len(in) == 0 {
+		return []CFPanelServerDTO{}
+	}
+	out := make([]CFPanelServerDTO, len(in))
+	for i, s := range in {
+		cp := s
+		if s.CarrierRTTMs != nil {
+			rtt := *s.CarrierRTTMs
+			cp.CarrierRTTMs = &rtt
+		}
+		if len(s.Tags) > 0 {
+			cp.Tags = append([]string(nil), s.Tags...)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
+func enrichPanelServersWithLocalStore(ctx context.Context, st *store.Store, servers []CFPanelServerDTO) []CFPanelServerDTO {
+	if len(servers) == 0 {
+		return []CFPanelServerDTO{}
+	}
+	out := clonePanelServers(servers)
+	if st == nil {
+		return out
+	}
+	hosts, _ := st.ListHosts(ctx)
+	nodeCountByHost := map[string]int{}
+	if nodes, nerr := st.ListProxyNodes(ctx); nerr == nil {
+		for _, n := range nodes {
+			if hid := strings.TrimSpace(n.HostID); hid != "" {
+				nodeCountByHost[hid]++
+			}
+		}
+	}
+	for i := range out {
+		out[i].BoundHostID = ""
+		out[i].BoundHostName = ""
+		out[i].NodeCount = 0
+		if matched := matchRouteHelmHostForCFSM(hosts, out[i].ServerID, out[i].Name, out[i].IP); matched != nil {
+			out[i].BoundHostID = matched.ID
+			out[i].BoundHostName = matched.Name
+			if out[i].Provider == "" {
+				out[i].Provider = strings.TrimSpace(matched.Provider)
+			}
+			if out[i].Region == "" {
+				out[i].Region = strings.TrimSpace(matched.Region)
+			}
+			out[i].NodeCount = nodeCountByHost[matched.ID]
+			out[i].Tags = mergeCleanPanelTags(out[i].Tags, parseHostTagsJSON(matched.TagsJSON))
+		}
+	}
+	return out
+}
+
+// GetMonitorSnapshot returns a complete, strictly local-only Monitor Wall snapshot (<5ms, 0 remote HTTP calls)
+// assembled from Go memory + local SQLite host enrichment.
+func (m *HubManager) GetMonitorSnapshot(ctx context.Context) MonitorSnapshotDTO {
+	if m == nil {
+		return MonitorSnapshotDTO{
+			Frames:       []HostTelemetryFrame{},
+			PanelServers: []CFPanelServerDTO{},
+		}
+	}
+	cfg, backend, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	st := m.getHubStatus(true)
+	frames := m.GetAllTelemetry()
+	seq := m.telemetrySeq.Load()
+
+	m.mu.RLock()
+	var cachedSrvs []CFPanelServerDTO
+	var updatedAt time.Time
+	synced := false
+	syncing := m.panelRefreshFlight
+	if cacheEP != "" && m.panelServersEP == cacheEP && len(m.panelServers) > 0 {
+		cachedSrvs = clonePanelServers(m.panelServers)
+		updatedAt = m.panelServersAt
+		synced = m.panelServersSynced
+	}
+	themeName := ""
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP && m.cachedThemes.ActiveThemeName != "" {
+		themeName = m.cachedThemes.ActiveThemeName
+	}
+	m.mu.RUnlock()
+
+	if themeName == "" && strings.TrimSpace(cfg.DefaultThemeURL) != "" {
+		themeName = resolveThemeNameByURL(cfg.DefaultThemeURL, curatedBuiltinCFSMThemes())
+	}
+
+	enriched := enrichPanelServersWithLocalStore(ctx, m.store, cachedSrvs)
+	updatedAtStr := ""
+	if !updatedAt.IsZero() {
+		updatedAtStr = updatedAt.UTC().Format(time.RFC3339)
+	}
+	stale := false
+	if backend != "none" && rawEndpoint != "" && IsNativeCFSMHub(cfg) {
+		if !synced || len(enriched) == 0 || updatedAt.IsZero() || time.Since(updatedAt) > 30*time.Second {
+			stale = true
+		}
+	}
+
+	return MonitorSnapshotDTO{
+		Status:                st,
+		Frames:                frames,
+		PanelServers:          enriched,
+		PanelServersUpdatedAt: updatedAtStr,
+		PanelServersStale:     stale,
+		Syncing:               syncing || st.ConnectionState == "connecting",
+		ActiveThemeName:       themeName,
+		Seq:                   seq,
+	}
+}
+
+// RefreshMonitor triggers a singleflight non-blocking remote sync and returns the current local snapshot immediately (<5ms).
+func (m *HubManager) RefreshMonitor(ctx context.Context) MonitorSnapshotDTO {
+	if m == nil {
+		return MonitorSnapshotDTO{
+			Frames:       []HostTelemetryFrame{},
+			PanelServers: []CFPanelServerDTO{},
+		}
+	}
+	cfg, backend, rawEndpoint, _ := m.activePanelCacheEndpoint()
+	if backend != "none" && rawEndpoint != "" {
+		m.triggerPanelServersRefreshAsync(IsNativeCFSMHub(cfg))
+		m.mu.RLock()
+		connState := m.connectionState
+		running := m.running
+		m.mu.RUnlock()
+		if running && connState == "disconnected" {
+			select {
+			case m.reconnect <- struct{}{}:
+			default:
+			}
+		}
+	}
+	return m.GetMonitorSnapshot(ctx)
+}
+
+func (m *HubManager) triggerPanelServersRefreshAsync(nativeCFSM bool) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.panelRefreshFlight {
+		m.mu.Unlock()
+		return
+	}
+	parentCtx := m.loopCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.panelRefreshFlight = true
+	m.wg.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.wg.Done()
+		defer func() {
+			m.mu.Lock()
+			m.panelRefreshFlight = false
+			m.mu.Unlock()
+		}()
+		reqCtx, cancel := context.WithTimeout(parentCtx, 15*time.Second)
+		defer cancel()
+
+		cfg, backend, endpoint, _ := m.activePanelCacheEndpoint()
+		if backend == "none" || endpoint == "" {
+			return
+		}
+		if nativeCFSM || IsNativeCFSMHub(cfg) {
+			apiSec, appPass := m.resolveCFSMSecrets(reqCtx, cfg)
+			defer func() { apiSec = ""; appPass = "" }()
+			frames, srvIDMap, _, _, err := m.fetchCFSMSnapshotFrames(reqCtx, m.deployDeps().httpClient(), endpoint, apiSec, appPass)
+			if err != nil {
+				return
+			}
+			m.mu.Lock()
+			for k, v := range srvIDMap {
+				m.serverToHost[k] = v
+			}
+			m.mu.Unlock()
+			prunedIDs := m.pruneStaleFrames(reqCtx, frames)
+			if len(frames) > 0 || len(prunedIDs) > 0 {
+				m.applySnapshotFramesWithPrune(reqCtx, frames, "snapshot_init", prunedIDs)
+			}
+			return
+		}
+		tok, err := m.resolveReadToken(reqCtx, cfg)
+		if err != nil || tok == "" {
+			return
+		}
+		defer func() { tok = "" }()
+		frames, ferr := m.fetchSnapshotHTTP(reqCtx, m.deployDeps().httpClient(), endpoint, tok)
+		if ferr != nil || len(frames) == 0 {
+			return
+		}
+		m.applySnapshotFrames(reqCtx, frames, "snapshot_init")
+	}()
 }
 
 // Reconnect wakes the passive WS receiver to immediately connect/reconnect using current Settings.ProbeHub.
@@ -508,6 +875,8 @@ func (m *HubManager) Reconnect() ProbeHubStatus {
 	m.cachedHealthEP = ""
 	m.connectedEndpoint = ""
 	m.cachedHostCountAt = time.Time{}
+	m.clearCFSMAuthStateLocked()
+	m.invalidateThemeCacheLocked()
 	m.mu.Unlock()
 	m.Start()
 	select {
@@ -1254,14 +1623,25 @@ func (m *HubManager) runLoop(ctx context.Context) {
 			return m.fetchSnapshotHTTP(ctx, m.deployDeps().httpClient(), curEndpoint, tok)
 		}
 
-		if consecutiveWSFailures >= 2 {
-			frames, herr := pollHTTPOnce(cfg, endpoint, nativeCFSM)
+		// Enter snappy fallback_http immediately on permanent WS unavailability (e.g. 503 DO not bound / 404 / 501)
+		// or after >=2 consecutive transient WS failures.
+		enterFallbackNow := consecutiveWSFailures >= 2 || (nativeCFSM && isPermanentWSUnavailableErr(wsErr))
+		if enterFallbackNow {
+			var frames []HostTelemetryFrame
+			var herr error
+			reusedInitialREST := nativeCFSM && consecutiveWSFailures == 1 && m.hasFreshFramesSince(15*time.Second)
+			if !reusedInitialREST {
+				frames, herr = pollHTTPOnce(cfg, endpoint, nativeCFSM)
+			}
 			if herr == nil {
-				if nativeCFSM {
-					m.pruneStaleFrames(ctx, frames)
-				}
 				m.setConnState("fallback_http", cleanErr)
-				m.applySnapshotFrames(ctx, frames, "snapshot_init")
+				if !reusedInitialREST {
+					var pruned []string
+					if nativeCFSM {
+						pruned = m.pruneStaleFrames(ctx, frames)
+					}
+					m.applySnapshotFramesWithPrune(ctx, frames, "snapshot_init", pruned)
+				}
 
 				pollInterval, wsRetryInterval, _ := getFallbackTimings()
 				pollTicker := time.NewTicker(pollInterval)
@@ -1291,10 +1671,11 @@ func (m *HubManager) runLoop(ctx context.Context) {
 							break
 						}
 						if nextFrames, perr := pollHTTPOnce(nextCfg, nextEP, nativeCFSM); perr == nil {
+							var nextPruned []string
 							if nativeCFSM {
-								m.pruneStaleFrames(ctx, nextFrames)
+								nextPruned = m.pruneStaleFrames(ctx, nextFrames)
 							}
-							m.applySnapshotFrames(ctx, nextFrames, "telemetry_delta")
+							m.applySnapshotFramesWithPrune(ctx, nextFrames, "telemetry_delta", nextPruned)
 						} else {
 							pErrStr := perr.Error()
 							if m.vault != nil {
@@ -1454,12 +1835,17 @@ func (m *HubManager) setConnState(state, lastErr string) {
 		m.connectedEndpoint = ""
 	}
 	m.lastError = lastErr
+	var seq uint64
+	if changed {
+		seq = m.telemetrySeq.Add(1)
+	}
 	m.mu.Unlock()
 	if changed {
 		m.emit("probe:telemetry", ProbeTelemetryEvent{
 			Status:    m.getHubStatus(true),
 			Frames:    []HostTelemetryFrame{},
 			EventType: "status_change",
+			Seq:       seq,
 		})
 	}
 }
@@ -1590,8 +1976,9 @@ func mergeSparklineChronological(prev, incoming []TelemetrySparkPoint) []Telemet
 }
 
 // pruneStaleFrames removes any cached frames (and their SQLite host_telemetry_cache rows)
-// that are no longer present in an authoritative CF-Server-Monitor /api/servers snapshot.
-func (m *HubManager) pruneStaleFrames(ctx context.Context, authoritativeFrames []HostTelemetryFrame) int {
+// that are no longer present in an authoritative CF-Server-Monitor /api/servers snapshot,
+// returning the pruned host IDs so callers can propagate atomic deletions to the frontend.
+func (m *HubManager) pruneStaleFrames(ctx context.Context, authoritativeFrames []HostTelemetryFrame) []string {
 	keep := make(map[string]struct{}, len(authoritativeFrames))
 	for _, f := range authoritativeFrames {
 		id := strings.TrimSpace(f.HostID)
@@ -1609,17 +1996,24 @@ func (m *HubManager) pruneStaleFrames(ctx context.Context, authoritativeFrames [
 		}
 	}
 	m.mu.Unlock()
+	sort.Strings(removed)
 	if m.store != nil {
 		for _, id := range removed {
 			_ = m.store.DeleteHostTelemetryCache(ctx, id)
 		}
 	}
-	return len(removed)
+	return removed
 }
 
 func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelemetryFrame, eventType string) {
+	m.applySnapshotFramesWithPrune(ctx, frames, eventType, nil)
+}
+
+func (m *HubManager) applySnapshotFramesWithPrune(ctx context.Context, frames []HostTelemetryFrame, eventType string, prunedHostIDs []string) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	validFrames := make([]HostTelemetryFrame, 0, len(frames))
+	_, _, _, cacheEP := m.activePanelCacheEndpoint()
+
 	m.mu.Lock()
 	for _, f := range frames {
 		if strings.TrimSpace(f.HostID) == "" || isBogusCFSMCacheKey(f.HostID) {
@@ -1655,6 +2049,43 @@ func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelem
 		validFrames = append(validFrames, f)
 	}
 	m.lastPushAt = now
+	seq := m.telemetrySeq.Add(1)
+
+	var emitFrames []HostTelemetryFrame
+	if eventType == "telemetry_delta" {
+		// Lightweight delta payload on periodic 45s reconcile / 5s poll: emit 1-point sparklines instead of full 1440-pt rings!
+		emitFrames = make([]HostTelemetryFrame, 0, len(validFrames))
+		for _, f := range validFrames {
+			ef := f
+			if n := len(f.Sparkline); n > 0 {
+				ef.Sparkline = []TelemetrySparkPoint{f.Sparkline[n-1]}
+			} else {
+				ef.Sparkline = []TelemetrySparkPoint{}
+			}
+			emitFrames = append(emitFrames, ef)
+		}
+	} else {
+		emitFrames = make([]HostTelemetryFrame, 0, len(m.frames))
+		for _, f := range m.frames {
+			cp := f
+			if len(f.Sparkline) > 0 {
+				cp.Sparkline = append([]TelemetrySparkPoint(nil), f.Sparkline...)
+			} else {
+				cp.Sparkline = []TelemetrySparkPoint{}
+			}
+			emitFrames = append(emitFrames, cp)
+		}
+		sort.Slice(emitFrames, func(i, j int) bool { return emitFrames[i].HostID < emitFrames[j].HostID })
+	}
+
+	var cachedSrvs []CFPanelServerDTO
+	var panelUpdatedAt string
+	if cacheEP != "" && m.panelServersEP == cacheEP && len(m.panelServers) > 0 {
+		cachedSrvs = clonePanelServers(m.panelServers)
+		if !m.panelServersAt.IsZero() {
+			panelUpdatedAt = m.panelServersAt.UTC().Format(time.RFC3339)
+		}
+	}
 	m.mu.Unlock()
 
 	m.persistFramesBatch(ctx, validFrames)
@@ -1663,65 +2094,101 @@ func (m *HubManager) applySnapshotFrames(ctx context.Context, frames []HostTelem
 		m.evaluateSubscriptionLink(ctx, f)
 	}
 
+	var enrichedSrvs []CFPanelServerDTO
+	if len(cachedSrvs) > 0 {
+		enrichedSrvs = enrichPanelServersWithLocalStore(ctx, m.store, cachedSrvs)
+	}
+
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
-		Status:    m.getHubStatus(false),
-		Frames:    m.GetAllTelemetry(),
-		EventType: eventType,
+		Status:                m.getHubStatus(false),
+		Frames:                emitFrames,
+		EventType:             eventType,
+		Seq:                   seq,
+		PanelServers:          enrichedSrvs,
+		PanelServersUpdatedAt: panelUpdatedAt,
+		PrunedHostIDs:         prunedHostIDs,
 	})
 }
 
 func (m *HubManager) applyDeltaFrame(ctx context.Context, frame HostTelemetryFrame, eventType string) {
-	if strings.TrimSpace(frame.HostID) == "" || isBogusCFSMCacheKey(frame.HostID) {
+	m.applyDeltaFramesBatch(ctx, []HostTelemetryFrame{frame}, eventType)
+}
+
+// applyDeltaFramesBatch merges 1..N incremental telemetry frames under a single lock acquire
+// and emits ONE batched `probe:telemetry` IPC event carrying a monotonic sequence number.
+func (m *HubManager) applyDeltaFramesBatch(ctx context.Context, frames []HostTelemetryFrame, eventType string) {
+	if len(frames) == 0 {
 		return
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	emitFrames := make([]HostTelemetryFrame, 0, len(frames))
+	persistFrames := make([]HostTelemetryFrame, 0, len(frames))
+	sideEffectFrames := make([]HostTelemetryFrame, 0, len(frames))
+
 	m.mu.Lock()
-	prev, hasPrev := m.frames[frame.HostID]
-	merged := frame
-	if eventType == "host_offline" && len(frame.Sparkline) == 0 && hasPrev {
-		merged.Sparkline = prev.Sparkline
-	} else {
-		merged.Sparkline = mergeSparklineRing(prev.Sparkline, frame.Sparkline)
+	for _, frame := range frames {
+		if strings.TrimSpace(frame.HostID) == "" || isBogusCFSMCacheKey(frame.HostID) {
+			continue
+		}
+		prev, hasPrev := m.frames[frame.HostID]
+		merged := frame
+		if eventType == "host_offline" && len(frame.Sparkline) == 0 && hasPrev {
+			merged.Sparkline = prev.Sparkline
+		} else {
+			merged.Sparkline = mergeSparklineRing(prev.Sparkline, frame.Sparkline)
+		}
+		if merged.Sparkline == nil {
+			merged.Sparkline = []TelemetrySparkPoint{}
+		}
+		m.frames[frame.HostID] = merged
+		shouldPersistNow := !hasPrev || prev.Online != merged.Online
+		if !shouldPersistNow {
+			m.dirtyCacheHosts[frame.HostID] = struct{}{}
+		} else {
+			delete(m.dirtyCacheHosts, frame.HostID)
+			cp := merged
+			if len(merged.Sparkline) > 0 {
+				cp.Sparkline = append([]TelemetrySparkPoint(nil), merged.Sparkline...)
+			}
+			persistFrames = append(persistFrames, cp)
+		}
+		emitFrame := merged
+		if eventType == "host_offline" {
+			emitFrame.Sparkline = []TelemetrySparkPoint{}
+		} else if n := len(merged.Sparkline); n > 0 {
+			emitFrame.Sparkline = []TelemetrySparkPoint{merged.Sparkline[n-1]}
+		} else {
+			emitFrame.Sparkline = []TelemetrySparkPoint{}
+		}
+		emitFrames = append(emitFrames, emitFrame)
+		sideEffectFrames = append(sideEffectFrames, merged)
 	}
-	if merged.Sparkline == nil {
-		merged.Sparkline = []TelemetrySparkPoint{}
-	}
-	m.frames[frame.HostID] = merged
-	shouldPersistNow := !hasPrev || prev.Online != merged.Online
-	if !shouldPersistNow {
-		m.dirtyCacheHosts[frame.HostID] = struct{}{}
-	} else {
-		delete(m.dirtyCacheHosts, frame.HostID)
+	if len(emitFrames) == 0 {
+		m.mu.Unlock()
+		return
 	}
 	m.lastPushAt = now
-	var immediatePersistFrame HostTelemetryFrame
-	if shouldPersistNow {
-		immediatePersistFrame = merged
-		if len(merged.Sparkline) > 0 {
-			immediatePersistFrame.Sparkline = append([]TelemetrySparkPoint(nil), merged.Sparkline...)
-		}
-	}
-	emitFrame := merged
-	if eventType == "host_offline" {
-		emitFrame.Sparkline = []TelemetrySparkPoint{}
-	} else if n := len(merged.Sparkline); n > 0 {
-		emitFrame.Sparkline = []TelemetrySparkPoint{merged.Sparkline[n-1]}
-	} else {
-		emitFrame.Sparkline = []TelemetrySparkPoint{}
-	}
+	seq := m.telemetrySeq.Add(1)
 	m.mu.Unlock()
 
-	if shouldPersistNow {
-		m.persistFramesBatch(ctx, []HostTelemetryFrame{immediatePersistFrame})
+	if len(persistFrames) > 0 {
+		m.persistFramesBatch(ctx, persistFrames)
 	}
-	m.syncHostProbeAutoTag(ctx, merged.HostID, merged.Online)
-	m.evaluateSubscriptionLink(ctx, merged)
+	for _, mf := range sideEffectFrames {
+		m.syncHostProbeAutoTag(ctx, mf.HostID, mf.Online)
+		m.evaluateSubscriptionLink(ctx, mf)
+	}
 
+	deltaHostID := ""
+	if len(emitFrames) == 1 {
+		deltaHostID = emitFrames[0].HostID
+	}
 	m.emit("probe:telemetry", ProbeTelemetryEvent{
 		Status:      m.getHubStatus(true),
-		Frames:      []HostTelemetryFrame{emitFrame},
-		DeltaHostID: merged.HostID,
+		Frames:      emitFrames,
+		DeltaHostID: deltaHostID,
 		EventType:   eventType,
+		Seq:         seq,
 	})
 }
 
@@ -1746,6 +2213,7 @@ func (m *HubManager) markLocalHostOffline(ctx context.Context, hostID string) {
 			m.dirtyCacheHosts[clean] = struct{}{}
 		}
 		m.lastPushAt = time.Now().UTC().Format(time.RFC3339)
+		seq := m.telemetrySeq.Add(1)
 		emitFrame = f
 		emitFrame.Sparkline = []TelemetrySparkPoint{}
 		m.mu.Unlock()
@@ -1759,6 +2227,7 @@ func (m *HubManager) markLocalHostOffline(ctx context.Context, hostID string) {
 			Frames:      []HostTelemetryFrame{emitFrame},
 			DeltaHostID: clean,
 			EventType:   "host_offline",
+			Seq:         seq,
 		})
 		return
 	}

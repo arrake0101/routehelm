@@ -4,6 +4,8 @@ import type {
   AgentSession,
   AgentSessionCategory,
   AgentSessionDetail,
+  AirlockHit,
+  AirlockPreviewResult,
   CapabilityMeta,
   CatalogModel,
   MagpieStatus,
@@ -78,6 +80,7 @@ import {
   normalizeCFSMThemeState,
   normalizeCloudflareTokenTemplate,
   normalizeHostTelemetryFrame,
+  normalizeMonitorSnapshot,
   normalizeProbeHubStatus,
   normalizeVerifyCloudflareTokenResult,
   type AdoptPanelServerRequest,
@@ -99,6 +102,7 @@ import {
   type DeployProbeToHostsRequest,
   type DeployProbeToHostsResult,
   type HostTelemetryFrame,
+  type MonitorSnapshotDTO,
   type PreviewCFSMThemeResult,
   type ProbeHubSettings,
   type ProbeHubStatus,
@@ -108,6 +112,7 @@ import {
 } from './probe-types';
 import {
   normalizeCompilePreview,
+  normalizeProfileConnectivityResult,
   normalizeProxyNode,
   normalizeRoutingProfile,
   normalizeSimulateRouteResult,
@@ -116,6 +121,7 @@ import {
   type ImportNodesInput,
   type ImportNodesResult,
   type NodeTier,
+  type ProfileConnectivityResult,
   type ProxyNode,
   type PublishHostProbeResult,
   type PublishLog,
@@ -146,6 +152,7 @@ import {
   type FlowListItemDTO,
   type FlowRunDetailDTO,
   type FlowRunRecord,
+  type FlowRunStepRecord,
   type FlowSchedule,
   type FlowTemplateMeta,
   type FlowTrust,
@@ -155,6 +162,7 @@ import {
   type LocalPreflightResult,
   type ManagedSingBoxInfo,
   type MigrateDataDirResult,
+  type ResolveFlowChoiceRequest,
   type RunFlowRequest,
   type RunFlowResponse,
   type TrustDiffReport,
@@ -162,6 +170,7 @@ import {
   type WriteFlowFileRequest,
 } from './flow-types';
 import { parseHostAutoTags } from './host-tags';
+import { setHostsSnapshot } from './runtime-stores';
 
 export {
   AUTO_TAG_DIM_ORDER,
@@ -187,6 +196,8 @@ export type {
   AgentRiskTier,
   AgentStreamEvent,
   AgentStreamStopReason,
+  AirlockHit,
+  AirlockPreviewResult,
 } from './agent-types';
 export { normalizeAgentAutonomy, type AgentAutonomyMode, type AgentAutonomyValue } from './settings-schema';
 
@@ -1773,8 +1784,9 @@ export const ShellApi = {
     const baseItems: PaletteItem[] = isZh
       ? [
           { id: 'nav-hosts', group: 'navigation', title: '主机管理工作台', subtitle: '切换至主机列表、SSH 终端与 SFTP 文件区', action: 'route:hosts' },
+          { id: 'nav-agent', group: 'navigation', title: 'AI 运维台', subtitle: '全屏对话运维、凭据自动加密封存与标准化上线执行', action: 'route:agent' },
           { id: 'act-add-host', group: 'action', title: '添加主机', subtitle: '打开表单手动添加或连接新主机', action: 'action:add-host' },
-          { id: 'nav-workflows', group: 'navigation', title: '可视化流程中心', subtitle: '打开官方流程模板与可视化编排画布', action: 'route:workflows' },
+          { id: 'nav-workflows', group: 'navigation', title: '自动化流程', subtitle: '打开内置标准化运行手册与步骤编排执行', action: 'route:workflows' },
           { id: 'nav-subscriptions', group: 'navigation', title: '节点与订阅', subtitle: '管理代理节点池、外部订阅源、分级分流规则与静态发布交付', action: 'route:subscriptions' },
           { id: 'act-workflow-generate', group: 'workflow', title: 'AI 生成流程草案', subtitle: '打开 AI 助手并注入流程编排上下文', action: 'workflow:generate' },
           { id: 'nav-settings-appearance', group: 'settings', title: '设置：外观与主题', subtitle: '预设主题、界面密度、圆角与对比度检查', action: 'settings:appearance' },
@@ -1791,8 +1803,9 @@ export const ShellApi = {
         ]
       : [
           { id: 'nav-hosts', group: 'navigation', title: 'Hosts Workbench', subtitle: 'Switch to hosts list, SSH terminal & SFTP workspace', action: 'route:hosts' },
+          { id: 'nav-agent', group: 'navigation', title: 'AI Ops', subtitle: 'Full-stage conversational ops, sealed credentials & runbook execution', action: 'route:agent' },
           { id: 'act-add-host', group: 'action', title: 'Add Host', subtitle: 'Open form to add and connect a new host', action: 'action:add-host' },
-          { id: 'nav-workflows', group: 'navigation', title: 'Visual Workflow Hub', subtitle: 'Open workflow templates & visual canvas', action: 'route:workflows' },
+          { id: 'nav-workflows', group: 'navigation', title: 'Flow Runbooks', subtitle: 'Open built-in runbook templates and step-by-step execution', action: 'route:workflows' },
           { id: 'nav-subscriptions', group: 'navigation', title: 'Nodes & Subscriptions', subtitle: 'Manage proxy node pool, external sources, tiered routing & static publishing', action: 'route:subscriptions' },
           { id: 'act-workflow-generate', group: 'workflow', title: 'Generate Workflow with AI', subtitle: 'Open AI Assistant with workflow authoring context', action: 'workflow:generate' },
           { id: 'nav-settings-appearance', group: 'settings', title: 'Settings: Appearance & Theme', subtitle: 'Presets, density, radius & contrast check', action: 'settings:appearance' },
@@ -2824,10 +2837,12 @@ export const LogsApi = {
 
 export const HostsApi = {
   async list(): Promise<HostRecord[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (await callBackend<HostRecord[] | null>('HostService.ListHosts', {}, [])) ?? [];
-    }
-    return standalone.hosts.map((h) => ({ ...h }));
+    const list =
+      detectRuntimeMode() !== 'standalone'
+        ? ((await callBackend<HostRecord[] | null>('HostService.ListHosts', {}, [])) ?? [])
+        : standalone.hosts.map((h) => ({ ...h }));
+    setHostsSnapshot(list);
+    return list;
   },
 
   async get(id: string): Promise<HostRecord> {
@@ -3727,6 +3742,231 @@ function syncStandaloneSecretPromptPart(sessionId: string, state: SecretPromptSt
   }
 }
 
+function maskHintAscii(secret: string): string {
+  const s = secret.trim();
+  if (s.length <= 4) return '****';
+  const head = s.slice(0, 2).replace(/[^\x20-\x7e]/g, '*');
+  const tail = s.slice(-2).replace(/[^\x20-\x7e]/g, '*');
+  return `${head}****${tail}`;
+}
+
+function normalizeAirlockPreview(raw: AirlockPreviewResult): AirlockPreviewResult {
+  const hits = Array.isArray(raw.hits)
+    ? raw.hits.map((h) => ({
+        ...h,
+        hint: (h.hint || '****').replace(/[^\x20-\x7e]/g, '*'),
+      }))
+    : [];
+  return {
+    ...raw,
+    hits,
+    hasSecrets: Boolean(raw.hasSecrets),
+    hasSuspicious: Boolean(raw.hasSuspicious),
+  };
+}
+
+function hasPublicIPv4Standalone(text: string): string {
+  const m = text.match(/\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b/g);
+  if (!m) return '';
+  for (const ip of m) {
+    const octets = ip.split('.').map(Number);
+    if (octets.length !== 4) continue;
+    const [a, b] = octets;
+    if (a === 10 || a === 127 || a === 0) continue;
+    if (a === 192 && b === 168) continue;
+    if (a === 172 && b >= 16 && b <= 31) continue;
+    return ip;
+  }
+  return '';
+}
+
+export interface PreviewPromptAirlockOptions {
+  promoteSuspicious?: boolean;
+}
+
+export function previewPromptAirlockStandalone(
+  raw: string,
+  options?: PreviewPromptAirlockOptions,
+): AirlockPreviewResult {
+  if (!raw || !raw.trim()) {
+    return { displayText: raw, llmText: raw, hits: [], hasSecrets: false, hasSuspicious: false };
+  }
+  const promoteSuspicious = Boolean(options?.promoteSuspicious);
+  const spans: Array<{ start: number; end: number; kind: string; confidence: 'high' | 'suspicious' }> = [];
+  const hostHint = hasPublicIPv4Standalone(raw);
+  const isAlreadyToken = (val: string): boolean =>
+    !val ||
+    val.startsWith('vault://') ||
+    val === '[REDACTED_SECRET]' ||
+    /^\{\{[A-Z0-9_]+\}\}$/.test(val);
+
+  const addSpan = (start: number, end: number, kind: string, confidence: 'high' | 'suspicious') => {
+    if (start < 0 || end <= start) return;
+    for (const s of spans) {
+      if (start < s.end && end > s.start) return;
+    }
+    spans.push({ start, end, kind, confidence });
+  };
+
+  // 1. PEM private keys
+  const pemRe = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
+  for (const m of raw.matchAll(pemRe)) {
+    if (m.index !== undefined) {
+      addSpan(m.index, m.index + m[0].length, 'ssh_private_key', 'high');
+    }
+  }
+
+  // 2. Named CJK / English passwords & keys
+  const namedRe =
+    /(?:(?:root\s*|ssh\s*|登录|初始|默认|服务器|主机)?(?:密码|密碼|口令|私钥密码|密钥|私钥)|(?:password|passwd|passphrase|pwd|pass|secret|api[_-]?key|token))["']?[ \t]*(?:[:：=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|[ \t]+)(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|([^\s"'`，。；：、]{4,96}))/gi;
+  for (const m of raw.matchAll(namedRe)) {
+    const val = m[1] || m[2] || m[3] || '';
+    if (isAlreadyToken(val)) continue;
+    const fullIdx = m.index ?? 0;
+    const relIdx = m[0].lastIndexOf(val);
+    if (relIdx >= 0) {
+      addSpan(fullIdx + relIdx, fullIdx + relIdx + val.length, 'ssh_password', 'high');
+    }
+  }
+
+  // 2b. sshpass -p <password>
+  const sshpassRe = /\bsshpass\s+-p\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'`，。；：、]+))/gi;
+  for (const m of raw.matchAll(sshpassRe)) {
+    const val = m[1] || m[2] || m[3] || '';
+    if (isAlreadyToken(val)) continue;
+    const fullIdx = m.index ?? 0;
+    const relIdx = m[0].lastIndexOf(val);
+    if (relIdx >= 0) {
+      addSpan(fullIdx + relIdx, fullIdx + relIdx + val.length, 'ssh_password', 'high');
+    }
+  }
+
+  // 2c. Two-line VPS panel copy-paste labels (e.g. "密码\nHk9#mP2$vL8q")
+  const twoLineRe =
+    /(?:^|\r?\n)[ \t]*(?:(?:root\s*|ssh\s*|登录|初始|默认|服务器|主机|系统|面板)?(?:密码|密碼|口令)|(?:initial\s+|root\s+|ssh\s+)?(?:password|passwd|passphrase))[ \t]*[:：]?[ \t]*\r?\n[ \t]*([^\s"'`，。；：、]{4,96})/gi;
+  for (const m of raw.matchAll(twoLineRe)) {
+    const val = m[1] || '';
+    if (isAlreadyToken(val) || val.includes(':') || val.includes('：')) continue;
+    const fullIdx = m.index ?? 0;
+    const relIdx = m[0].lastIndexOf(val);
+    if (relIdx >= 0) {
+      addSpan(fullIdx + relIdx, fullIdx + relIdx + val.length, 'ssh_password', 'high');
+    }
+  }
+
+  // 3. Bare VPS tuple: IP [port] user pass
+  const bareRe =
+    /\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:(?:\s+|[:/])\d{2,5})?(?:\s+|[:/])(root|ubuntu|debian|centos|alpine|admin|ec2-user)(?:\s+|[:/])([^\s"'`，。；：、]{6,96})/gi;
+  for (const m of raw.matchAll(bareRe)) {
+    const val = m[3] || '';
+    if (isAlreadyToken(val)) continue;
+    const fullIdx = m.index ?? 0;
+    const relIdx = m[0].lastIndexOf(val);
+    if (relIdx >= 0) {
+      addSpan(fullIdx + relIdx, fullIdx + relIdx + val.length, 'ssh_password', 'high');
+    }
+  }
+
+  // 4. Suspicious unlabeled high-entropy token adjacent to a public IPv4
+  if (hostHint) {
+    const tokRe = /[^\s，。；：、“”‘’（）【】]+/g;
+    for (const m of raw.matchAll(tokRe)) {
+      const tok = m[0];
+      const start = m.index ?? 0;
+      const end = start + tok.length;
+      if (tok.length < 8 || tok.length > 64 || !/^[\x21-\x7e]+$/.test(tok)) continue;
+      if (tok.includes('=') || tok.includes('://') || tok.startsWith('/') || tok.startsWith('@')) continue;
+      if (/^\d+\.\d+\.\d+\.\d+(?::\d+)?$/.test(tok)) continue;
+      if (/^\d+-\d+$/.test(tok) || isAlreadyToken(tok)) continue;
+      let hasUpper = false;
+      let hasLower = false;
+      let hasDigit = false;
+      let hasSym = false;
+      for (const ch of tok) {
+        if (ch >= 'A' && ch <= 'Z') hasUpper = true;
+        else if (ch >= 'a' && ch <= 'z') hasLower = true;
+        else if (ch >= '0' && ch <= '9') hasDigit = true;
+        else if (ch !== '-' && ch !== '_' && ch !== '.') hasSym = true;
+      }
+      if (!hasSym && /^[A-Za-z0-9]+(?:[-_.][A-Za-z0-9]+)+$/.test(tok)) continue;
+      const classes = Number(hasUpper) + Number(hasLower) + Number(hasDigit) + Number(hasSym);
+      if (classes >= 3 && (hasSym || tok.length >= 12)) {
+        addSpan(start, end, 'secret', 'suspicious');
+      }
+    }
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+  let displayText = '';
+  let llmText = '';
+  let cursor = 0;
+  const hits: AirlockHit[] = [];
+  let hasSecrets = false;
+  let hasSuspicious = false;
+  let passSeq = 0;
+  let keySeq = 0;
+  let tokenSeq = 0;
+  const placeholderBySecret = new Map<string, string>();
+  const nextPlaceholder = (kind: string, val: string): string => {
+    const existing = placeholderBySecret.get(val);
+    if (existing) return existing;
+    let ph: string;
+    if (kind === 'ssh_private_key') {
+      keySeq += 1;
+      ph = `{{SSH_PRIVATE_KEY_${keySeq}}}`;
+    } else if (kind === 'ssh_password') {
+      passSeq += 1;
+      ph = `{{SSH_PASSWORD_${passSeq}}}`;
+    } else {
+      tokenSeq += 1;
+      ph = `{{SECRET_TOKEN_${tokenSeq}}}`;
+    }
+    placeholderBySecret.set(val, ph);
+    return ph;
+  };
+
+  for (const sp of spans) {
+    const val = raw.slice(sp.start, sp.end);
+    const promoted = sp.confidence === 'suspicious' && promoteSuspicious;
+    const effectiveConfidence: 'high' | 'suspicious' = promoted ? 'high' : sp.confidence;
+    const effectiveKind = promoted ? 'ssh_password' : sp.kind;
+    if (effectiveConfidence === 'high') {
+      const placeholder = nextPlaceholder(effectiveKind, val);
+      hits.push({
+        kind: effectiveKind,
+        confidence: 'high',
+        hint: maskHintAscii(val),
+        length: Array.from(val).length,
+        ...(hostHint ? { hostHint } : {}),
+        placeholder,
+      });
+      hasSecrets = true;
+      displayText += raw.slice(cursor, sp.start) + '••••••••';
+      llmText += raw.slice(cursor, sp.start) + placeholder;
+      cursor = sp.end;
+    } else {
+      hits.push({
+        kind: effectiveKind,
+        confidence: 'suspicious',
+        hint: maskHintAscii(val),
+        length: Array.from(val).length,
+        ...(hostHint ? { hostHint } : {}),
+      });
+      hasSuspicious = true;
+    }
+  }
+  displayText += raw.slice(cursor);
+  llmText += raw.slice(cursor);
+
+  return {
+    displayText,
+    llmText,
+    hits,
+    hasSecrets,
+    hasSuspicious,
+  };
+}
+
 export const AgentApi = {
   async probeMagpie(): Promise<MagpieStatus> {
     if (detectRuntimeMode() !== 'standalone') {
@@ -3734,6 +3974,18 @@ export const AgentApi = {
     }
     emitStandalone('agent:providers', { magpie: standalone.magpieStatus });
     return { ...standalone.magpieStatus };
+  },
+
+  async previewPromptSecrets(raw: string): Promise<AirlockPreviewResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      const res = await callBackend<AirlockPreviewResult>(
+        'AgentService.PreviewPromptSecrets',
+        { raw },
+        [raw],
+      );
+      return normalizeAirlockPreview(res);
+    }
+    return previewPromptAirlockStandalone(raw);
   },
 
   async syncModelsDev(): Promise<ModelsDevCatalog> {
@@ -4087,7 +4339,11 @@ export const AgentApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SendMessageAck>('AgentService.SendMessage', input, [input]);
     }
-    const prompt = scrubStandalone(input.prompt.trim());
+    const airlock = previewPromptAirlockStandalone(input.prompt.trim(), {
+      promoteSuspicious: Boolean(input.sealSuspicious),
+    });
+    const highHits = airlock.hits.filter((h) => h.confidence === 'high');
+    const prompt = scrubStandalone(airlock.hasSecrets ? airlock.displayText : input.prompt.trim());
     const hostIds = Array.from(
       new Set([
         ...(input.hostIds ?? []),
@@ -4130,7 +4386,13 @@ export const AgentApi = {
       sessionId: sessId,
       seq: existing.length + 1,
       role: 'user',
-      parts: [{ type: 'text', text: prompt }],
+      parts: [
+        {
+          type: 'text',
+          text: prompt,
+          ...(highHits.length > 0 ? { airlockHits: highHits } : {}),
+        },
+      ],
       plainText: prompt,
       contextRefs: input.contextRefs,
       createdAt: new Date().toISOString(),
@@ -4829,6 +5091,27 @@ export const FlowApi = {
     return tr;
   },
 
+  async setFlowTrustMode(
+    slug: string,
+    mode: 'digest' | 'agent_managed',
+  ): Promise<FlowTrust> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<FlowTrust>(
+        'FlowService.SetFlowTrustMode',
+        { slug, mode },
+        [slug, mode],
+      );
+    }
+    const rt = await loadStandaloneRuntime();
+    const tr = rt.standaloneFlowSetTrustMode(slug, mode);
+    emitStandalone('flow:updated', {
+      slug,
+      action: 'trust_mode_updated',
+      trustMode: tr.trustMode || mode,
+    });
+    return tr;
+  },
+
   async runFlow(req: RunFlowRequest): Promise<RunFlowResponse> {
     if (detectRuntimeMode() !== 'standalone') {
       return normalizeRunFlowResponse(
@@ -4844,6 +5127,174 @@ export const FlowApi = {
         slug: res.result.run.slug,
         status: res.result.run.status,
         summary: res.result.run.summary,
+      });
+    }
+    return res;
+  },
+
+  async resolveFlowChoice(req: ResolveFlowChoiceRequest): Promise<RunFlowResponse> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeRunFlowResponse(
+        await callBackend<RunFlowResponse>('FlowService.ResolveFlowChoice', req, [req]),
+      );
+    }
+    const hostId = req.hostId || standalone.hosts[0]?.id || 'jp-tokyo-01';
+    const hostName = standalone.hosts.find((h) => h.id === hostId)?.name || hostId;
+    const hostIp = standalone.hosts.find((h) => h.id === hostId)?.host || '203.0.113.42';
+    const now = new Date().toISOString();
+    const resolvedRunId = `${req.runId || 'flr-choice'}-resumed`;
+    const slug = req.slug || 'vps-onboarding';
+    const choiceStepId = req.stepId || '03-reconcile-singbox';
+    const hostFacts = {
+      os: 'Debian GNU/Linux 12',
+      arch: 'x86_64',
+      serviceManager: 'systemd',
+      bbrStatus: 'bbr',
+      publicIp: hostIp,
+    };
+    const priorSteps: FlowRunStepRecord[] = [
+      {
+        runId: req.runId || 'flr-choice',
+        slug,
+        hostId,
+        stepId: '01-inspect',
+        stepIndex: 0,
+        kind: 'script',
+        status: 'succeeded',
+        summary: 'Debian 12 | x86_64 | systemd | BBR',
+        output: hostFacts,
+        durationMs: 240,
+        startedAt: now,
+        finishedAt: now,
+      },
+      {
+        runId: req.runId || 'flr-choice',
+        slug,
+        hostId,
+        stepId: '02-ip-quality',
+        stepIndex: 1,
+        kind: 'script',
+        status: 'succeeded',
+        summary: 'Native ISP | Risk 12/100',
+        output: { asn: 'AS20473 Native ISP', fraudScore: 12, riskLevel: 'low' },
+        durationMs: 780,
+        startedAt: now,
+        finishedAt: now,
+      },
+    ];
+    const resolvedSteps: FlowRunStepRecord[] = [
+      {
+        runId: resolvedRunId,
+        slug,
+        hostId,
+        stepId: choiceStepId,
+        stepIndex: 2,
+        kind: 'app',
+        status: 'succeeded',
+        summary:
+          req.choice === 'reinstall'
+            ? 'Backed up existing config and provisioned VLESS-Reality + AnyTLS'
+            : 'Reused existing active sing-box protocol',
+        output: {
+          reconcileState: req.choice === 'reinstall' ? 'reinstalled_with_backup' : 'reused',
+          reusedExisting: req.choice !== 'reinstall',
+          version: '1.14.2',
+          configPath: '/etc/sing-box/config.json',
+          protocolSummary:
+            req.choice === 'reinstall'
+              ? 'VLESS+Reality (:24443), AnyTLS (:24444)'
+              : 'VLESS+Reality (:20443)',
+        },
+        durationMs: 420,
+        startedAt: now,
+        finishedAt: now,
+      },
+    ];
+    if (!req.onlyStepId) {
+      resolvedSteps.push({
+        runId: resolvedRunId,
+        slug,
+        hostId,
+        stepId: '04-speedtest',
+        stepIndex: 3,
+        kind: 'app',
+        status: 'succeeded',
+        summary: 'VLESS-Reality 612 Mbps | TTFB 39ms',
+        output: {
+          recommendedProto: 'vless-reality',
+          protocols: [
+            {
+              protocol: 'vless-reality',
+              port: req.choice === 'reinstall' ? 24443 : 20443,
+              reachable: true,
+              ttfbMs: 39,
+              singleMbps: 245,
+              multiMbps: 612,
+              recommended: true,
+            },
+          ],
+        },
+        durationMs: 1280,
+        startedAt: now,
+        finishedAt: now,
+      });
+    }
+    const res: RunFlowResponse = normalizeRunFlowResponse({
+      result: {
+        run: {
+          id: resolvedRunId,
+          slug,
+          flowName: '4-Step Host Onboarding',
+          triggerSource: 'manual',
+          status: 'succeeded',
+          codeDigest: 'sha256-runbook',
+          hostIds: [hostId],
+          summary: `Completed (${req.choice})`,
+          startedAt: now,
+          finishedAt: now,
+          createdAt: now,
+        },
+        reusedPrior: true,
+        hosts: {
+          [hostId]: {
+            hostId,
+            hostName,
+            status: 'succeeded',
+            priorSteps,
+            hostFacts,
+            steps: resolvedSteps,
+          },
+        },
+      },
+    });
+    if (req.sessionId && req.messageId && req.toolCallId) {
+      const msgs = standalone.agentMessages.get(req.sessionId);
+      if (msgs) {
+        const nextMsgs = msgs.map((m) => {
+          if (m.id !== req.messageId) return m;
+          return {
+            ...m,
+            parts: m.parts.map((p) =>
+              p.type === 'tool-result' && p.toolCallId === req.toolCallId
+                ? { ...p, result: res.result, status: 'ok' as const }
+                : p,
+            ),
+          };
+        });
+        standalone.agentMessages.set(req.sessionId, nextMsgs);
+      }
+      emitStandalone('agent:stream', {
+        sessionId: req.sessionId,
+        runId: '',
+        messageId: req.messageId,
+        eventType: 'part',
+        part: {
+          type: 'tool-result',
+          toolCallId: req.toolCallId,
+          toolName: 'flow_run',
+          result: res,
+          status: 'ok',
+        },
       });
     }
     return res;
@@ -5487,18 +5938,64 @@ export const SubscriptionsApi = {
     return rt.standaloneListPublishLogs(profileId, limit);
   },
 
-  async simulateRoute(input: SimulateRouteInput): Promise<SimulateRouteResult> {
+  async simulateRoute(
+    input: SimulateRouteInput,
+    draftOverride?: RoutingProfile,
+  ): Promise<SimulateRouteResult> {
     if (detectRuntimeMode() !== 'standalone') {
+      const payload: SimulateRouteInput = {
+        routingProfileId: input.routingProfileId,
+        target: input.target,
+        ...(input.queryType ? { queryType: input.queryType } : {}),
+      };
       return normalizeSimulateRouteResult(
-        await callBackend<SimulateRouteResult>('SubscriptionService.SimulateRoute', input, [input]),
+        await callBackend<SimulateRouteResult>(
+          'SubscriptionService.SimulateRoute',
+          payload,
+          [payload],
+        ),
       );
     }
-    const rt = await loadStandaloneRuntime();
-    return rt.standaloneSimulateRoute(input);
+    const rt = await import('./subscription-standalone');
+    return rt.standaloneSimulateRoute(input, draftOverride);
+  },
+
+  async testProfileConnectivity(profileId: string): Promise<ProfileConnectivityResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeProfileConnectivityResult(
+        await callBackend<ProfileConnectivityResult>(
+          'SubscriptionService.TestProfileConnectivity',
+          { profileId },
+          [profileId],
+        ),
+      );
+    }
+    const rt = await import('./subscription-standalone');
+    return rt.standaloneTestProfileConnectivity(profileId);
   },
 };
 
 export const ProbeApi = {
+  async getMonitorSnapshot(): Promise<MonitorSnapshotDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeMonitorSnapshot(
+        await callBackend<MonitorSnapshotDTO>('ProbeService.GetMonitorSnapshot', {}, []),
+      );
+    }
+    const rt = await import('./probe-standalone');
+    return rt.standaloneGetMonitorSnapshot();
+  },
+
+  async refreshMonitor(): Promise<MonitorSnapshotDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeMonitorSnapshot(
+        await callBackend<MonitorSnapshotDTO>('ProbeService.RefreshMonitor', {}, []),
+      );
+    }
+    const rt = await import('./probe-standalone');
+    return rt.standaloneRefreshMonitor();
+  },
+
   async getHubStatus(): Promise<ProbeHubStatus> {
     if (detectRuntimeMode() !== 'standalone') {
       return normalizeProbeHubStatus(
