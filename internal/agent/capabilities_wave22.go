@@ -361,7 +361,7 @@ func (r *CapabilityRegistry) execTerminalSnippetManage(
 		}
 		summary := fmt.Sprintf("%s SSH terminal snippet %q (%s, autoRun=%t)", verb, sn.Label, sn.ID, sn.AutoRun)
 		cmdPreview := fmt.Sprintf("[%s] %s", sn.ID, sn.Command)
-		return r.createWave21HITLProposal(ctx, sessionID, runID, "terminal_snippet_manage", summary, cmdPreview, map[string]any{
+		return r.createManagedHITLProposal(ctx, sessionID, runID, "terminal_snippet_manage", summary, cmdPreview, map[string]any{
 			"action":  "save",
 			"command": cmdPreview,
 			"snippet": map[string]any{
@@ -393,7 +393,7 @@ func (r *CapabilityRegistry) execTerminalSnippetManage(
 		}
 		summary := fmt.Sprintf("Delete SSH terminal snippet %q (%s)", existing.Label, existing.ID)
 		cmdPreview := fmt.Sprintf("delete snippet %s (%s)", existing.ID, existing.Label)
-		return r.createWave21HITLProposal(ctx, sessionID, runID, "terminal_snippet_manage", summary, cmdPreview, map[string]any{
+		return r.createManagedHITLProposal(ctx, sessionID, runID, "terminal_snippet_manage", summary, cmdPreview, map[string]any{
 			"action":  "delete",
 			"id":      existing.ID,
 			"label":   existing.Label,

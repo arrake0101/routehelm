@@ -132,10 +132,10 @@ func TestBlock45_SubAgentContextRef_AssemblyHITLPreview_AndSanitizedDelivery(t *
 		t.Fatalf("expected hitlRecordToState to restore SubscriptionPreview, got %+v", restored.SubscriptionPreview)
 	}
 
-	// Execute approved publish via executeApprovedWave21HITL and check sanitized delivery metadata
-	execRes, err := mgr.executeApprovedWave21HITL(ctx, rec)
+	// Execute approved publish via executeApprovedManagedHITL and check sanitized delivery metadata
+	execRes, err := mgr.executeApprovedManagedHITL(ctx, rec)
 	if err != nil {
-		t.Fatalf("executeApprovedWave21HITL publish: %v", err)
+		t.Fatalf("executeApprovedManagedHITL publish: %v", err)
 	}
 	execJSON, _ := json.Marshal(execRes)
 	if strings.Contains(string(execJSON), rawSubToken) {

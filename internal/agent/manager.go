@@ -353,9 +353,9 @@ func NewManager(
 	m.caps.renameSessionFn = m.renameSessionWithSource
 	m.caps.hasSessionGrant = m.HasSessionHostL1Grant
 	m.caps.grantSessionHost = m.GrantSessionHostL1
-	m.caps.autoExecWave21Fn = func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error) {
+	m.caps.autoExecManagedFn = func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(m.scrubAny(payload))
-		return m.executeApprovedWave21HITL(ctx, store.AgentHITLRecord{Kind: kind, PayloadJSON: string(b)})
+		return m.executeApprovedManagedHITL(ctx, store.AgentHITLRecord{Kind: kind, PayloadJSON: string(b)})
 	}
 	m.caps.autoExecWave22Fn = func(ctx context.Context, kind string, payload map[string]any) (map[string]any, error) {
 		b, _ := json.Marshal(m.scrubAny(payload))
@@ -4481,7 +4481,7 @@ func (m *Manager) approveHITLCore(ctx context.Context, approvalID, editedCommand
 
 	case "sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish",
 		"probe_hub_manage", "workflow_save", "custom_node_manage":
-		resPayload, werr := m.executeApprovedWave21HITL(ctx, rec)
+		resPayload, werr := m.executeApprovedManagedHITL(ctx, rec)
 		if werr != nil {
 			return HITLState{}, werr
 		}
@@ -4613,8 +4613,8 @@ func (m *Manager) rejectHITLCore(ctx context.Context, approvalID, reason string,
 			_ = m.cfg.RejectPatch(tok)
 		}
 	}
-	if isWave21HITLKind(rec.Kind) {
-		m.cleanupRejectedWave21HITL(rec)
+	if isManagedHITLKind(rec.Kind) {
+		m.cleanupRejectedManagedHITL(rec)
 	}
 	resJSON, _ := json.Marshal(map[string]any{"rejected": true, "reason": m.scrubText(reason)})
 	rec, err = m.store.ResolveHITLRequest(ctx, m.vault, rec.ID, "rejected", string(resJSON))
@@ -4643,7 +4643,7 @@ func (m *Manager) rejectHITLCore(ctx context.Context, approvalID, reason string,
 	}
 	if !suppressContinuation && (rec.Kind == "ssh_exec" || rec.Kind == "sftp_transfer" || rec.Kind == "settings_patch" || rec.Kind == "workflow_multihost" ||
 		rec.Kind == "connector_register" || rec.Kind == "connector_http_call" || rec.Kind == "connector_save_skill" || rec.Kind == "custom_node_save" ||
-		isWave21HITLKind(rec.Kind) || isWave22HITLKind(rec.Kind) || isWave23HITLKind(rec.Kind)) {
+		isManagedHITLKind(rec.Kind) || isWave22HITLKind(rec.Kind) || isWave23HITLKind(rec.Kind)) {
 		m.startPostHITLContinuation(rec, st, false, reason)
 	}
 	return st, nil
