@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"path"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,16 +12,49 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var (
-	reValidSlug   = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,63}$`)
-	reValidStepID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-)
+const validSlugPattern = `^[a-z0-9_][a-z0-9_-]{0,63}$`
+
+func isValidSlug(s string) bool {
+	n := len(s)
+	if n == 0 || n > 64 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= '0' && c0 <= '9') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidStepID(s string) bool {
+	n := len(s)
+	if n == 0 || n > 64 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || (c0 >= '0' && c0 <= '9')) {
+		return false
+	}
+	for i := 1; i < n; i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
 
 // ValidateSlug checks that a flow slug is safe for use as a directory name under <DataDir>/flows/.
 func ValidateSlug(slug string) error {
 	s := strings.TrimSpace(slug)
-	if !reValidSlug.MatchString(s) {
-		return fmt.Errorf("%w: %q must match %s", ErrInvalidSlug, slug, reValidSlug.String())
+	if !isValidSlug(s) {
+		return fmt.Errorf("%w: %q must match %s", ErrInvalidSlug, slug, validSlugPattern)
 	}
 	if s == "." || s == ".." || strings.HasPrefix(s, ".") {
 		return fmt.Errorf("%w: %q", ErrInvalidSlug, slug)
@@ -59,7 +91,7 @@ func SanitizeSlug(raw string) string {
 	if out == "" {
 		return "flow"
 	}
-	if !reValidSlug.MatchString(out) {
+	if !isValidSlug(out) {
 		out = "flow-" + out
 	}
 	if len(out) > 64 {
@@ -71,9 +103,29 @@ func SanitizeSlug(raw string) string {
 	return out
 }
 
+func isSimpleCleanRelPath(raw string) bool {
+	n := len(raw)
+	if n == 0 || raw[0] == '/' || raw[0] == '.' || raw[n-1] == '/' {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := raw[i]
+		if c == 0 || c == '\\' || c == ':' {
+			return false
+		}
+		if c == '/' && (raw[i+1] == '/' || raw[i+1] == '.') {
+			return false
+		}
+	}
+	return true
+}
+
 // ValidateSafeRelPath validates a forward-slash relative path inside a flow directory.
 func ValidateSafeRelPath(rel string) (string, error) {
 	raw := strings.TrimSpace(rel)
+	if isSimpleCleanRelPath(raw) {
+		return raw, nil
+	}
 	if raw == "" || strings.ContainsRune(raw, 0) {
 		return "", fmt.Errorf("%w: empty or NUL path", ErrPathEscape)
 	}
@@ -84,7 +136,7 @@ func ValidateSafeRelPath(rel string) (string, error) {
 		return "", fmt.Errorf("%w: absolute or drive/ADS path %q rejected", ErrPathEscape, rel)
 	}
 	cleaned := path.Clean(raw)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains("/"+cleaned+"/", "/../") {
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.Contains(cleaned, "/../") || strings.HasSuffix(cleaned, "/..") {
 		return "", fmt.Errorf("%w: traversal in %q", ErrPathEscape, rel)
 	}
 	if cleaned == ".rh-undo" || strings.HasPrefix(cleaned, ".rh-undo/") {
@@ -93,17 +145,629 @@ func ValidateSafeRelPath(rel string) (string, error) {
 	return cleaned, nil
 }
 
-// ParseFlowYAML unmarshals and validates a Schema v2 flow.yaml.
-func ParseFlowYAML(raw []byte) (FlowSpec, error) {
+func parseFlowYAMLFallback(raw []byte) (FlowSpec, error) {
 	var spec FlowSpec
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	if err := dec.Decode(&spec); err != nil {
 		return FlowSpec{}, fmt.Errorf("%w: parse yaml: %v", ErrFlowInvalid, err)
 	}
+	return spec, nil
+}
+
+// ParseFlowYAML unmarshals and validates a Schema v2 flow.yaml.
+func ParseFlowYAML(raw []byte) (FlowSpec, error) {
+	spec, ok := tryParseFlowYAMLFast(raw)
+	if !ok {
+		var err error
+		spec, err = parseFlowYAMLFallback(raw)
+		if err != nil {
+			return FlowSpec{}, err
+		}
+	}
 	if err := ValidateFlowSpec(spec); err != nil {
 		return FlowSpec{}, err
 	}
 	return spec, nil
+}
+
+type fastYAMLUnknownTracker struct {
+	keys  [4]string
+	count int
+}
+
+func (u *fastYAMLUnknownTracker) record(key string) bool {
+	for i := 0; i < u.count; i++ {
+		if u.keys[i] == key {
+			return false
+		}
+	}
+	if u.count >= len(u.keys) {
+		return false
+	}
+	u.keys[u.count] = key
+	u.count++
+	return true
+}
+
+func (u *fastYAMLUnknownTracker) reset() {
+	u.count = 0
+}
+
+func tryParseFlowYAMLFast(raw []byte) (FlowSpec, bool) {
+	if len(raw) == 0 || len(raw) > 64*1024 {
+		return FlowSpec{}, false
+	}
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		return FlowSpec{}, false
+	}
+	if bytes.IndexByte(raw, '\t') >= 0 || bytes.IndexByte(raw, 0) >= 0 {
+		return FlowSpec{}, false
+	}
+
+	src := string(raw)
+	const (
+		secRoot = iota
+		secParams
+		secSteps
+	)
+
+	var (
+		spec           FlowSpec
+		sec            = secRoot
+		rootSeen       uint32
+		itemSeen       uint32
+		rootUnknown    fastYAMLUnknownTracker
+		itemUnknown    fastYAMLUnknownTracker
+		seqItemIndent  = -1
+		seqFieldIndent = -1
+	)
+
+	n := len(src)
+	pos := 0
+	for pos < n {
+		lineStart := pos
+		nl := strings.IndexByte(src[pos:], '\n')
+		var lineEnd int
+		if nl < 0 {
+			lineEnd = n
+			pos = n
+		} else {
+			lineEnd = pos + nl
+			pos = lineEnd + 1
+		}
+		if lineEnd > lineStart && src[lineEnd-1] == '\r' {
+			lineEnd--
+		}
+
+		indent := 0
+		for lineStart+indent < lineEnd && src[lineStart+indent] == ' ' {
+			indent++
+		}
+		rest := src[lineStart+indent : lineEnd]
+		if len(rest) == 0 || rest[0] == '#' {
+			continue
+		}
+		if indent == 0 {
+			if rest[0] == '%' || (len(rest) >= 3 && (rest[:3] == "---" || rest[:3] == "...")) {
+				return FlowSpec{}, false
+			}
+		}
+
+		if sec != secRoot {
+			isDashItem := len(rest) >= 2 && rest[0] == '-' && rest[1] == ' '
+			if indent == 0 && !(isDashItem && (seqItemIndent == -1 || seqItemIndent == 0)) {
+				sec = secRoot
+				seqItemIndent = -1
+				seqFieldIndent = -1
+			} else if isDashItem {
+				if seqItemIndent == -1 {
+					seqItemIndent = indent
+				} else if indent != seqItemIndent {
+					return FlowSpec{}, false
+				}
+				gap := 1
+				for 1+gap < len(rest) && rest[1+gap] == ' ' {
+					gap++
+				}
+				inlineRest := rest[1+gap:]
+				if len(inlineRest) == 0 || inlineRest[0] == '#' {
+					return FlowSpec{}, false
+				}
+				seqFieldIndent = indent + 1 + gap
+				itemSeen = 0
+				itemUnknown.reset()
+				key, val, quoted, empty, ok := parseFastYAMLLineKV(inlineRest)
+				if !ok {
+					return FlowSpec{}, false
+				}
+				if sec == secParams {
+					if spec.Params == nil {
+						spec.Params = make([]FlowParam, 0, 4)
+					}
+					spec.Params = append(spec.Params, FlowParam{})
+					if !applyFastYAMLParamField(&spec.Params[len(spec.Params)-1], key, val, quoted, empty, &itemSeen, &itemUnknown) {
+						return FlowSpec{}, false
+					}
+				} else {
+					if spec.Steps == nil {
+						spec.Steps = make([]FlowStep, 0, 8)
+					}
+					spec.Steps = append(spec.Steps, FlowStep{})
+					if !applyFastYAMLStepField(&spec.Steps[len(spec.Steps)-1], key, val, quoted, empty, &itemSeen, &itemUnknown) {
+						return FlowSpec{}, false
+					}
+				}
+				continue
+			} else if seqItemIndent >= 0 && indent == seqFieldIndent {
+				key, val, quoted, empty, ok := parseFastYAMLLineKV(rest)
+				if !ok {
+					return FlowSpec{}, false
+				}
+				if sec == secParams {
+					if !applyFastYAMLParamField(&spec.Params[len(spec.Params)-1], key, val, quoted, empty, &itemSeen, &itemUnknown) {
+						return FlowSpec{}, false
+					}
+				} else {
+					if !applyFastYAMLStepField(&spec.Steps[len(spec.Steps)-1], key, val, quoted, empty, &itemSeen, &itemUnknown) {
+						return FlowSpec{}, false
+					}
+				}
+				continue
+			} else {
+				return FlowSpec{}, false
+			}
+		}
+
+		if indent != 0 {
+			return FlowSpec{}, false
+		}
+		key, val, quoted, empty, ok := parseFastYAMLLineKV(rest)
+		if !ok {
+			return FlowSpec{}, false
+		}
+		switch key {
+		case "version":
+			if rootSeen&(1<<0) != 0 || empty || quoted {
+				return FlowSpec{}, false
+			}
+			v, ok := parseStrictBase10Int(val)
+			if !ok {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 0
+			spec.Version = v
+		case "name":
+			if rootSeen&(1<<1) != 0 || empty || (!quoted && isYAMLNullLiteral(val)) {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 1
+			spec.Name = val
+		case "description":
+			if rootSeen&(1<<2) != 0 || empty || (!quoted && isYAMLNullLiteral(val)) {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 2
+			spec.Description = val
+		case "origin":
+			if rootSeen&(1<<3) != 0 || empty || (!quoted && isYAMLNullLiteral(val)) {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 3
+			spec.Origin = val
+		case "read_only":
+			if rootSeen&(1<<4) != 0 || empty || quoted {
+				return FlowSpec{}, false
+			}
+			v, ok := parseYAMLBoolLiteral(val)
+			if !ok {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 4
+			spec.ReadOnly = v
+		case "params":
+			if rootSeen&(1<<5) != 0 || !empty {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 5
+			sec = secParams
+			seqItemIndent = -1
+			seqFieldIndent = -1
+		case "steps":
+			if rootSeen&(1<<6) != 0 || !empty {
+				return FlowSpec{}, false
+			}
+			rootSeen |= 1 << 6
+			sec = secSteps
+			seqItemIndent = -1
+			seqFieldIndent = -1
+		default:
+			if empty || !rootUnknown.record(key) {
+				return FlowSpec{}, false
+			}
+		}
+	}
+
+	if rootSeen == 0 && rootUnknown.count == 0 {
+		return FlowSpec{}, false
+	}
+	return spec, true
+}
+
+func isYAMLNullLiteral(val string) bool {
+	return val == "~" || val == "null" || val == "Null" || val == "NULL"
+}
+
+func parseYAMLBoolLiteral(val string) (bool, bool) {
+	switch val {
+	case "true", "True", "TRUE":
+		return true, true
+	case "false", "False", "FALSE":
+		return false, true
+	default:
+		return false, false
+	}
+}
+
+func applyFastYAMLParamField(p *FlowParam, key, val string, quoted, empty bool, seen *uint32, unknown *fastYAMLUnknownTracker) bool {
+	if empty {
+		return false
+	}
+	switch key {
+	case "name":
+		if *seen&(1<<0) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 0
+		p.Name = val
+	case "label":
+		if *seen&(1<<1) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 1
+		p.Label = val
+	case "type":
+		if *seen&(1<<2) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 2
+		p.Type = val
+	case "default":
+		if *seen&(1<<3) != 0 {
+			return false
+		}
+		v, ok := parseFastYAMLAnyVal(val, quoted)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 3
+		p.Default = v
+	case "required":
+		if *seen&(1<<4) != 0 || quoted {
+			return false
+		}
+		v, ok := parseYAMLBoolLiteral(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 4
+		p.Required = v
+	case "secret":
+		if *seen&(1<<5) != 0 || quoted {
+			return false
+		}
+		v, ok := parseYAMLBoolLiteral(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 5
+		p.Secret = v
+	case "description":
+		if *seen&(1<<6) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 6
+		p.Description = val
+	case "options":
+		return false
+	default:
+		return unknown.record(key)
+	}
+	return true
+}
+
+func applyFastYAMLStepField(st *FlowStep, key, val string, quoted, empty bool, seen *uint32, unknown *fastYAMLUnknownTracker) bool {
+	if empty {
+		return false
+	}
+	switch key {
+	case "id":
+		if *seen&(1<<0) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 0
+		st.ID = val
+	case "title":
+		if *seen&(1<<1) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 1
+		st.Title = val
+	case "description":
+		if *seen&(1<<2) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 2
+		st.Description = val
+	case "kind":
+		if *seen&(1<<3) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 3
+		st.Kind = val
+	case "enabled":
+		if *seen&(1<<4) != 0 || quoted {
+			return false
+		}
+		v, ok := parseYAMLBoolLiteral(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 4
+		b := v
+		st.Enabled = &b
+	case "read_only":
+		if *seen&(1<<5) != 0 || quoted {
+			return false
+		}
+		v, ok := parseYAMLBoolLiteral(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 5
+		st.ReadOnly = v
+	case "when":
+		if *seen&(1<<6) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 6
+		st.When = val
+	case "on_error":
+		if *seen&(1<<7) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 7
+		st.OnError = val
+	case "retry_count":
+		if *seen&(1<<8) != 0 || quoted {
+			return false
+		}
+		v, ok := parseStrictBase10Int(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 8
+		st.RetryCount = v
+	case "retry_delay_sec":
+		if *seen&(1<<9) != 0 || quoted {
+			return false
+		}
+		v, ok := parseStrictBase10Int(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 9
+		st.RetryDelaySec = v
+	case "timeout_sec":
+		if *seen&(1<<10) != 0 || quoted {
+			return false
+		}
+		v, ok := parseStrictBase10Int(val)
+		if !ok {
+			return false
+		}
+		*seen |= 1 << 10
+		st.TimeoutSec = v
+	case "script_dir":
+		if *seen&(1<<11) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 11
+		st.ScriptDir = val
+	case "entry":
+		if *seen&(1<<12) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 12
+		st.Entry = val
+	case "uses":
+		if *seen&(1<<13) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 13
+		st.Uses = val
+	case "agent_scope":
+		if *seen&(1<<14) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 14
+		st.AgentScope = val
+	case "agent_rule":
+		if *seen&(1<<15) != 0 || (!quoted && isYAMLNullLiteral(val)) {
+			return false
+		}
+		*seen |= 1 << 15
+		st.AgentRule = val
+	case "effects", "params":
+		return false
+	default:
+		return unknown.record(key)
+	}
+	return true
+}
+
+func parseFastYAMLLineKV(line string) (key, val string, quoted, empty, ok bool) {
+	n := len(line)
+	colon := -1
+	for i := 0; i < n; i++ {
+		c := line[i]
+		if c == ':' {
+			colon = i
+			break
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return "", "", false, false, false
+		}
+	}
+	if colon <= 0 {
+		return "", "", false, false, false
+	}
+	if colon+1 < n && line[colon+1] != ' ' {
+		return "", "", false, false, false
+	}
+	key = line[:colon]
+	i := colon + 1
+	for i < n && line[i] == ' ' {
+		i++
+	}
+	if i == n || line[i] == '#' {
+		return key, "", false, true, true
+	}
+
+	valRaw := line[i:]
+	vn := len(valRaw)
+	switch valRaw[0] {
+	case '"':
+		for j := 1; j < vn; j++ {
+			c := valRaw[j]
+			if c == '\\' || c < 0x20 {
+				return "", "", false, false, false
+			}
+			if c == '"' {
+				if !isTrailingYAMLCommentOrSpace(valRaw[j+1:]) {
+					return "", "", false, false, false
+				}
+				return key, valRaw[1:j], true, false, true
+			}
+		}
+		return "", "", false, false, false
+	case '\'':
+		for j := 1; j < vn; j++ {
+			c := valRaw[j]
+			if c < 0x20 {
+				return "", "", false, false, false
+			}
+			if c == '\'' {
+				if j+1 < vn && valRaw[j+1] == '\'' {
+					return "", "", false, false, false
+				}
+				if !isTrailingYAMLCommentOrSpace(valRaw[j+1:]) {
+					return "", "", false, false, false
+				}
+				return key, valRaw[1:j], true, false, true
+			}
+		}
+		return "", "", false, false, false
+	case '&', '*', '!', '|', '>', '@', '`', '?', '%', '{', '}', '[', ']', ',', ':':
+		return "", "", false, false, false
+	case '-':
+		if vn < 2 || valRaw[1] < '0' || valRaw[1] > '9' {
+			return "", "", false, false, false
+		}
+	}
+
+	end := vn
+	for j := 0; j < vn; j++ {
+		c := valRaw[j]
+		if c < 0x20 || c == 0x7F || c == '{' || c == '}' || c == '[' || c == ']' {
+			return "", "", false, false, false
+		}
+		if c == '#' && j > 0 && valRaw[j-1] == ' ' {
+			end = j - 1
+			break
+		}
+		if c == ':' && (j+1 == vn || valRaw[j+1] == ' ') {
+			return "", "", false, false, false
+		}
+	}
+	for end > 0 && valRaw[end-1] == ' ' {
+		end--
+	}
+	if end == 0 {
+		return "", "", false, false, false
+	}
+	return key, valRaw[:end], false, false, true
+}
+
+func isTrailingYAMLCommentOrSpace(tail string) bool {
+	if len(tail) == 0 {
+		return true
+	}
+	if tail[0] != ' ' {
+		return false
+	}
+	i := 1
+	for i < len(tail) && tail[i] == ' ' {
+		i++
+	}
+	return i == len(tail) || tail[i] == '#'
+}
+
+func parseStrictBase10Int(val string) (int, bool) {
+	if len(val) == 0 || len(val) > 10 {
+		return 0, false
+	}
+	neg := false
+	i := 0
+	if val[0] == '-' {
+		neg = true
+		i = 1
+		if len(val) == 1 {
+			return 0, false
+		}
+	}
+	if val[i] == '0' && len(val)-i > 1 {
+		return 0, false
+	}
+	var acc int64
+	for ; i < len(val); i++ {
+		c := val[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		acc = acc*10 + int64(c-'0')
+		if acc > 1<<31-1 {
+			return 0, false
+		}
+	}
+	if neg {
+		return int(-acc), true
+	}
+	return int(acc), true
+}
+
+func parseFastYAMLAnyVal(val string, quoted bool) (any, bool) {
+	if quoted {
+		return val, true
+	}
+	switch val {
+	case "true", "True", "TRUE":
+		return true, true
+	case "false", "False", "FALSE":
+		return false, true
+	case "~", "null", "Null", "NULL",
+		"y", "Y", "yes", "Yes", "YES",
+		"n", "N", "no", "No", "NO",
+		"on", "On", "ON", "off", "Off", "OFF":
+		return nil, false
+	}
+	if iv, ok := parseStrictBase10Int(val); ok {
+		return iv, true
+	}
+	c0 := val[0]
+	if (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') || c0 == '_' {
+		return val, true
+	}
+	return nil, false
 }
 
 // ValidateFlowSpec enforces Schema v2 invariants.
@@ -122,28 +786,54 @@ func ValidateFlowSpec(spec FlowSpec) error {
 	if len(spec.Steps) == 0 {
 		return fmt.Errorf("%w: flow must declare at least one step", ErrFlowInvalid)
 	}
-	seenParam := make(map[string]bool, len(spec.Params))
-	for _, p := range spec.Params {
+	var seenParamArr [8]string
+	var seenParamMap map[string]bool
+	if len(spec.Params) > len(seenParamArr) {
+		seenParamMap = make(map[string]bool, len(spec.Params))
+	}
+	for i, p := range spec.Params {
 		name := strings.TrimSpace(p.Name)
-		if name == "" || !reValidStepID.MatchString(name) {
+		if name == "" || !isValidStepID(name) {
 			return fmt.Errorf("%w: invalid param name %q", ErrFlowInvalid, p.Name)
 		}
-		if seenParam[name] {
-			return fmt.Errorf("%w: duplicate param %q", ErrFlowInvalid, name)
+		if seenParamMap != nil {
+			if seenParamMap[name] {
+				return fmt.Errorf("%w: duplicate param %q", ErrFlowInvalid, name)
+			}
+			seenParamMap[name] = true
+		} else {
+			for j := 0; j < i; j++ {
+				if seenParamArr[j] == name {
+					return fmt.Errorf("%w: duplicate param %q", ErrFlowInvalid, name)
+				}
+			}
+			seenParamArr[i] = name
 		}
-		seenParam[name] = true
 	}
 
-	seenSteps := make(map[string]bool, len(spec.Steps))
+	var seenStepArr [8]string
+	var seenStepsMap map[string]bool
+	if len(spec.Steps) > len(seenStepArr) {
+		seenStepsMap = make(map[string]bool, len(spec.Steps))
+	}
 	for idx, st := range spec.Steps {
 		id := strings.TrimSpace(st.ID)
-		if !reValidStepID.MatchString(id) {
+		if !isValidStepID(id) {
 			return fmt.Errorf("%w: step[%d] invalid id %q", ErrFlowInvalid, idx, st.ID)
 		}
-		if seenSteps[id] {
-			return fmt.Errorf("%w: duplicate step id %q", ErrFlowInvalid, id)
+		if seenStepsMap != nil {
+			if seenStepsMap[id] {
+				return fmt.Errorf("%w: duplicate step id %q", ErrFlowInvalid, id)
+			}
+			seenStepsMap[id] = true
+		} else {
+			for j := 0; j < idx; j++ {
+				if seenStepArr[j] == id {
+					return fmt.Errorf("%w: duplicate step id %q", ErrFlowInvalid, id)
+				}
+			}
+			seenStepArr[idx] = id
 		}
-		seenSteps[id] = true
 
 		switch st.Kind {
 		case KindScript, KindLocalScript:
@@ -191,7 +881,7 @@ func ValidateFlowSpec(spec FlowSpec) error {
 			return fmt.Errorf("%w: step %q retry_delay_sec %d out of range [0..300]", ErrFlowInvalid, id, st.RetryDelaySec)
 		}
 		if strings.TrimSpace(st.When) != "" {
-			if _, err := ParseWhen(st.When); err != nil {
+			if err := ValidateWhen(st.When); err != nil {
 				return fmt.Errorf("%w: step %q: %v", ErrFlowInvalid, id, err)
 			}
 		}

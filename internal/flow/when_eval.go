@@ -5,7 +5,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 // WhenExpr is a compiled, side-effect-free boolean expression AST for step `when` guards.
@@ -28,11 +27,12 @@ func ParseWhen(expr string) (*WhenExpr, error) {
 	if len(trimmed) > 2048 {
 		return nil, fmt.Errorf("%w: expression exceeds 2048 bytes", ErrInvalidWhen)
 	}
-	tokens, err := tokenizeWhen(trimmed)
+	var tokBuf [16]whenToken
+	tokens, err := tokenizeWhenInto(trimmed, tokBuf[:0])
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidWhen, err)
 	}
-	p := &whenParser{tokens: tokens}
+	p := whenParser{tokens: tokens}
 	root, err := p.parseOr()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidWhen, err)
@@ -41,6 +41,30 @@ func ParseWhen(expr string) (*WhenExpr, error) {
 		return nil, fmt.Errorf("%w: unexpected token %q at position %d", ErrInvalidWhen, p.peek().lit, p.peek().pos)
 	}
 	return &WhenExpr{raw: trimmed, root: root}, nil
+}
+
+// ValidateWhen verifies step `when` expression syntax without allocating an AST.
+func ValidateWhen(expr string) error {
+	trimmed := strings.TrimSpace(expr)
+	if trimmed == "" {
+		return nil
+	}
+	if len(trimmed) > 2048 {
+		return fmt.Errorf("%w: expression exceeds 2048 bytes", ErrInvalidWhen)
+	}
+	var tokBuf [16]whenToken
+	tokens, err := tokenizeWhenInto(trimmed, tokBuf[:0])
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidWhen, err)
+	}
+	p := whenParser{tokens: tokens}
+	if err := p.validateOr(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidWhen, err)
+	}
+	if p.peek().kind != tokEOF {
+		return fmt.Errorf("%w: unexpected token %q at position %d", ErrInvalidWhen, p.peek().lit, p.peek().pos)
+	}
+	return nil
 }
 
 // Eval evaluates the compiled expression against scope (typically {"steps": ..., "params": ..., "host": ...}).
@@ -99,13 +123,20 @@ type whenToken struct {
 	pos  int
 }
 
+func isWhenSpaceByte(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' || c == 0x85 || c == 0xA0
+}
+
 func tokenizeWhen(src string) ([]whenToken, error) {
-	var out []whenToken
+	return tokenizeWhenInto(src, nil)
+}
+
+func tokenizeWhenInto(src string, out []whenToken) ([]whenToken, error) {
 	i := 0
 	n := len(src)
 	for i < n {
 		c := src[i]
-		if unicode.IsSpace(rune(c)) {
+		if isWhenSpaceByte(c) {
 			i++
 			continue
 		}
@@ -156,37 +187,52 @@ func tokenizeWhen(src string) ([]whenToken, error) {
 		case c == '\'' || c == '"':
 			quote := c
 			i++
-			var sb strings.Builder
+			litStart := i
+			hasEscape := false
 			closed := false
 			for i < n {
 				ch := src[i]
 				if ch == '\\' && i+1 < n {
-					next := src[i+1]
-					switch next {
-					case 'n':
-						sb.WriteByte('\n')
-					case 't':
-						sb.WriteByte('\t')
-					case '\\', '\'', '"':
-						sb.WriteByte(next)
-					default:
-						sb.WriteByte(next)
-					}
+					hasEscape = true
 					i += 2
 					continue
 				}
 				if ch == quote {
 					closed = true
-					i++
 					break
 				}
-				sb.WriteByte(ch)
 				i++
 			}
 			if !closed {
 				return nil, fmt.Errorf("unterminated string literal at position %d", start)
 			}
-			out = append(out, whenToken{kind: tokString, lit: sb.String(), pos: start})
+			var lit string
+			if !hasEscape {
+				lit = src[litStart:i]
+			} else {
+				var sb strings.Builder
+				sb.Grow(i - litStart)
+				for j := litStart; j < i; j++ {
+					ch := src[j]
+					if ch == '\\' && j+1 < i {
+						next := src[j+1]
+						switch next {
+						case 'n':
+							sb.WriteByte('\n')
+						case 't':
+							sb.WriteByte('\t')
+						default:
+							sb.WriteByte(next)
+						}
+						j++
+						continue
+					}
+					sb.WriteByte(ch)
+				}
+				lit = sb.String()
+			}
+			i++
+			out = append(out, whenToken{kind: tokString, lit: lit, pos: start})
 		case (c >= '0' && c <= '9') || (c == '-' && i+1 < n && src[i+1] >= '0' && src[i+1] <= '9'):
 			i++
 			seenDot := false
@@ -208,28 +254,59 @@ func tokenizeWhen(src string) ([]whenToken, error) {
 				i++
 			}
 			word := src[start:i]
-			switch strings.ToLower(word) {
-			case "true", "false":
-				out = append(out, whenToken{kind: tokBool, lit: strings.ToLower(word), pos: start})
-			case "null", "nil":
-				out = append(out, whenToken{kind: tokNull, lit: "null", pos: start})
-			case "and":
-				out = append(out, whenToken{kind: tokAnd, lit: "&&", pos: start})
-			case "or":
-				out = append(out, whenToken{kind: tokOr, lit: "||", pos: start})
-			case "not":
-				out = append(out, whenToken{kind: tokNot, lit: "!", pos: start})
-			case "contains":
-				out = append(out, whenToken{kind: tokContains, lit: "contains", pos: start})
-			case "startswith":
-				out = append(out, whenToken{kind: tokStartsWith, lit: "startswith", pos: start})
-			case "endswith":
-				out = append(out, whenToken{kind: tokEndsWith, lit: "endswith", pos: start})
-			case "in":
-				out = append(out, whenToken{kind: tokIn, lit: "in", pos: start})
-			default:
-				out = append(out, whenToken{kind: tokIdent, lit: word, pos: start})
+			switch len(word) {
+			case 2:
+				if equalFoldASCII(word, "or") {
+					out = append(out, whenToken{kind: tokOr, lit: "||", pos: start})
+					continue
+				}
+				if equalFoldASCII(word, "in") {
+					out = append(out, whenToken{kind: tokIn, lit: "in", pos: start})
+					continue
+				}
+			case 3:
+				if equalFoldASCII(word, "and") {
+					out = append(out, whenToken{kind: tokAnd, lit: "&&", pos: start})
+					continue
+				}
+				if equalFoldASCII(word, "not") {
+					out = append(out, whenToken{kind: tokNot, lit: "!", pos: start})
+					continue
+				}
+				if equalFoldASCII(word, "nil") {
+					out = append(out, whenToken{kind: tokNull, lit: "null", pos: start})
+					continue
+				}
+			case 4:
+				if equalFoldASCII(word, "true") {
+					out = append(out, whenToken{kind: tokBool, lit: "true", pos: start})
+					continue
+				}
+				if equalFoldASCII(word, "null") {
+					out = append(out, whenToken{kind: tokNull, lit: "null", pos: start})
+					continue
+				}
+			case 5:
+				if equalFoldASCII(word, "false") {
+					out = append(out, whenToken{kind: tokBool, lit: "false", pos: start})
+					continue
+				}
+			case 8:
+				if equalFoldASCII(word, "contains") {
+					out = append(out, whenToken{kind: tokContains, lit: "contains", pos: start})
+					continue
+				}
+				if equalFoldASCII(word, "endswith") {
+					out = append(out, whenToken{kind: tokEndsWith, lit: "endswith", pos: start})
+					continue
+				}
+			case 10:
+				if equalFoldASCII(word, "startswith") {
+					out = append(out, whenToken{kind: tokStartsWith, lit: "startswith", pos: start})
+					continue
+				}
 			}
+			out = append(out, whenToken{kind: tokIdent, lit: word, pos: start})
 		default:
 			return nil, fmt.Errorf("unexpected character %q at position %d", c, start)
 		}
@@ -533,6 +610,121 @@ func (p *whenParser) parsePrimary() (whenNode, error) {
 		return pathNode{segments: segs}, nil
 	default:
 		return nil, fmt.Errorf("unexpected token %q at position %d", tok.lit, tok.pos)
+	}
+}
+
+func (p *whenParser) validateOr() error {
+	if err := p.validateAnd(); err != nil {
+		return err
+	}
+	for p.peek().kind == tokOr {
+		p.next()
+		if err := p.validateAnd(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *whenParser) validateAnd() error {
+	if err := p.validateUnary(); err != nil {
+		return err
+	}
+	for p.peek().kind == tokAnd {
+		p.next()
+		if err := p.validateUnary(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *whenParser) validateUnary() error {
+	if p.peek().kind == tokNot {
+		if err := p.enterDepth(); err != nil {
+			return err
+		}
+		p.next()
+		err := p.validateUnary()
+		p.leaveDepth()
+		return err
+	}
+	return p.validateComparison()
+}
+
+func (p *whenParser) validateComparison() error {
+	if err := p.validatePrimary(); err != nil {
+		return err
+	}
+	switch p.peek().kind {
+	case tokEq, tokNeq, tokLt, tokLte, tokGt, tokGte, tokContains, tokStartsWith, tokEndsWith, tokIn:
+		p.next()
+		return p.validatePrimary()
+	}
+	return nil
+}
+
+func (p *whenParser) validatePrimary() error {
+	tok := p.peek()
+	switch tok.kind {
+	case tokLParen:
+		if err := p.enterDepth(); err != nil {
+			return err
+		}
+		p.next()
+		if err := p.validateOr(); err != nil {
+			p.leaveDepth()
+			return err
+		}
+		if p.peek().kind != tokRParen {
+			p.leaveDepth()
+			return fmt.Errorf("expected ')' at position %d", p.peek().pos)
+		}
+		p.next()
+		p.leaveDepth()
+		return nil
+	case tokLBracket:
+		if err := p.enterDepth(); err != nil {
+			return err
+		}
+		p.next()
+		if p.peek().kind != tokRBracket {
+			for {
+				if err := p.validatePrimary(); err != nil {
+					p.leaveDepth()
+					return err
+				}
+				if p.peek().kind != tokComma {
+					break
+				}
+				p.next()
+			}
+		}
+		if p.peek().kind != tokRBracket {
+			p.leaveDepth()
+			return fmt.Errorf("expected ']' at position %d", p.peek().pos)
+		}
+		p.next()
+		p.leaveDepth()
+		return nil
+	case tokString, tokBool, tokNull:
+		p.next()
+		return nil
+	case tokNumber:
+		p.next()
+		if _, err := strconv.ParseFloat(tok.lit, 64); err != nil {
+			return fmt.Errorf("invalid number %q", tok.lit)
+		}
+		return nil
+	case tokIdent:
+		p.next()
+		lit := tok.lit
+		if len(lit) == 0 || lit[0] == '.' || lit[len(lit)-1] == '.' || strings.Contains(lit, "..") {
+			return fmt.Errorf("invalid path %q", lit)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unexpected token %q at position %d", tok.lit, tok.pos)
 	}
 }
 

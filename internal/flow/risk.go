@@ -281,16 +281,18 @@ func isOfficialReadOnlyTemplateDigest(digest string) bool {
 	return officialRODigestSet[digest]
 }
 
+func unmarshalTrustSnapshot(raw string) TrustSnapshot {
+	var snap TrustSnapshot
+	_ = json.Unmarshal([]byte(raw), &snap)
+	return snap
+}
+
 // EvaluateFlowRisk deterministically classifies a flow execution or edit into L0, L1, or L2,
 // enforcing all 6 hard L2 security red lines while eliminating friction for safe routine edits.
 func EvaluateFlowRisk(in RiskEvalInput) FlowRiskReport {
 	var rep FlowRiskReport
-	reasonSet := make(map[string]bool)
 	addReason := func(code string) {
-		if code != "" && !reasonSet[code] {
-			reasonSet[code] = true
-			rep.EscalationReasons = append(rep.EscalationReasons, code)
-		}
+		rep.EscalationReasons = appendUniqueReason(rep.EscalationReasons, code)
 	}
 
 	// Red line #1: Sticky unreviewed external .rhflow.zip import.
@@ -305,7 +307,7 @@ func EvaluateFlowRisk(in RiskEvalInput) FlowRiskReport {
 	var prevSnap TrustSnapshot
 	hasSignedDigest := in.HasTrustRow && strings.TrimSpace(in.Trust.CodeDigest) != ""
 	if hasSignedDigest && strings.TrimSpace(in.Trust.TrustedSnapshotJSON) != "" {
-		_ = json.Unmarshal([]byte(in.Trust.TrustedSnapshotJSON), &prevSnap)
+		prevSnap = unmarshalTrustSnapshot(in.Trust.TrustedSnapshotJSON)
 	}
 
 	// Code-trusted check (exact digest match against stored signature).
@@ -674,15 +676,46 @@ func hasNewStringItem(prev, cur []string) bool {
 	return false
 }
 
-func scanChangedFilesForL2(curSnap TrustSnapshot, diff TrustDiffReport) []string {
-	var reasons []string
-	seen := make(map[string]bool)
-	add := func(r string) {
-		if !seen[r] {
-			seen[r] = true
-			reasons = append(reasons, r)
+func appendUniqueReason(reasons []string, code string) []string {
+	if code == "" {
+		return reasons
+	}
+	for _, existing := range reasons {
+		if existing == code {
+			return reasons
 		}
 	}
+	return append(reasons, code)
+}
+
+func scanAddedLineIntoFileState(line, trimmed string, needAddedLines bool, addedLines *[]string, reasons *[]string, fileHasAddedUpload, fileHasAddedSecret *bool) {
+	if needAddedLines {
+		*addedLines = append(*addedLines, line)
+	}
+	if trimmed == "" {
+		return
+	}
+	hints := scanShellHints(trimmed)
+	reason := scanAddedShellLineWithHints(trimmed, hints)
+	if reason != "" {
+		*reasons = appendUniqueReason(*reasons, "high_risk_script_change")
+		*reasons = appendUniqueReason(*reasons, reason)
+	}
+	if !*fileHasAddedUpload && (hints&hintNetUpload != 0) && reFlowL2NetUpload.MatchString(trimmed) {
+		*fileHasAddedUpload = true
+	}
+	if !*fileHasAddedSecret {
+		if (hints&hintSecretInShell != 0) && reFlowL2SecretInShell.MatchString(trimmed) {
+			*fileHasAddedSecret = true
+		} else if reason != "" && (hints&hintSensitive != 0) && lineHasSensitiveToken(trimmed) {
+			*fileHasAddedSecret = true
+		}
+	}
+}
+
+func scanChangedFilesForL2(curSnap TrustSnapshot, diff TrustDiffReport) []string {
+	var reasons []string
+	var contBuf strings.Builder
 
 	for _, fd := range diff.ChangedFiles {
 		if fd.Path == flowManifestFilename || fd.Status == "removed" {
@@ -690,19 +723,22 @@ func scanChangedFilesForL2(curSnap TrustSnapshot, diff TrustDiffReport) []string
 		}
 		curText := curSnap.Files[fd.Path]
 		if strings.HasPrefix(curText, "<binary ") {
-			add("binary_file_changed")
+			reasons = appendUniqueReason(reasons, "binary_file_changed")
 			continue
 		}
 
-		// Collect added lines & reconstruct backslash line continuations so split commands cannot evade scanning.
+		needAddedLines := fd.Status == "modified" && strings.Contains(curText, "rm")
 		var addedLines []string
-		var joinedAdded strings.Builder
-		var contBuf strings.Builder
+		contBuf.Reset()
+		fileHasAddedUpload := false
+		fileHasAddedSecret := false
+
 		for _, dl := range fd.Lines {
 			if dl.Kind != "add" {
 				if contBuf.Len() > 0 {
-					addedLines = append(addedLines, contBuf.String())
+					merged := contBuf.String()
 					contBuf.Reset()
+					scanAddedLineIntoFileState(merged, strings.TrimSpace(merged), needAddedLines, &addedLines, &reasons, &fileHasAddedUpload, &fileHasAddedSecret)
 				}
 				continue
 			}
@@ -711,60 +747,47 @@ func scanChangedFilesForL2(curSnap TrustSnapshot, diff TrustDiffReport) []string
 			if strings.HasPrefix(trimmed, "#") && !strings.HasPrefix(trimmed, "#!") {
 				continue
 			}
-			joinedAdded.WriteString(line)
-			joinedAdded.WriteByte('\n')
-			if strings.HasSuffix(strings.TrimRight(line, " \t"), "\\") {
-				contBuf.WriteString(strings.TrimSuffix(strings.TrimRight(line, " \t"), "\\"))
+			end := len(line)
+			for end > 0 && (line[end-1] == ' ' || line[end-1] == '\t') {
+				end--
+			}
+			if end > 0 && line[end-1] == '\\' {
+				contBuf.WriteString(line[:end-1])
 				contBuf.WriteByte(' ')
 				continue
 			}
 			if contBuf.Len() > 0 {
 				contBuf.WriteString(line)
-				addedLines = append(addedLines, contBuf.String())
+				merged := contBuf.String()
 				contBuf.Reset()
+				scanAddedLineIntoFileState(merged, strings.TrimSpace(merged), needAddedLines, &addedLines, &reasons, &fileHasAddedUpload, &fileHasAddedSecret)
 			} else {
-				addedLines = append(addedLines, line)
+				scanAddedLineIntoFileState(line, trimmed, needAddedLines, &addedLines, &reasons, &fileHasAddedUpload, &fileHasAddedSecret)
 			}
 		}
 		if contBuf.Len() > 0 {
-			addedLines = append(addedLines, contBuf.String())
+			merged := contBuf.String()
+			contBuf.Reset()
+			scanAddedLineIntoFileState(merged, strings.TrimSpace(merged), needAddedLines, &addedLines, &reasons, &fileHasAddedUpload, &fileHasAddedSecret)
 		}
 
-		fileHasAddedUpload := false
-		fileHasAddedSecret := false
-		for _, line := range addedLines {
-			if reason := scanAddedShellLineForL2(line); reason != "" {
-				add("high_risk_script_change")
-				add(reason)
-			}
-			if reFlowL2NetUpload.MatchString(line) {
-				fileHasAddedUpload = true
-			}
-			if reFlowL2SecretInShell.MatchString(line) || lineHasSensitiveToken(line) {
-				fileHasAddedSecret = true
-			}
-		}
 		if fileHasAddedUpload && fileHasAddedSecret {
-			add("high_risk_script_change")
-			add("potential_secret_exfil")
+			reasons = appendUniqueReason(reasons, "high_risk_script_change")
+			reasons = appendUniqueReason(reasons, "potential_secret_exfil")
 		}
 
-		// $VAR poisoning guard on modified scripts:
-		// If the file contains an existing `rm -rf "$VAR"` (e.g. built-in template trap),
-		// any added line assigning VAR=... (unless mktemp -d /tmp/...) MUST escalate to L2!
-		if fd.Status == "modified" && len(addedLines) > 0 {
+		if needAddedLines && len(addedLines) > 0 {
 			rmVars := extractRmTargetVars(curText)
 			if len(rmVars) > 0 && hasUnsafeRmVarAssignment(addedLines, rmVars) {
-				add("high_risk_script_change")
-				add("rm_var_poisoning")
+				reasons = appendUniqueReason(reasons, "high_risk_script_change")
+				reasons = appendUniqueReason(reasons, "rm_var_poisoning")
 			}
 		}
 	}
 	return reasons
 }
 
-func deobfuscateFlowShellLine(cmd string) []string {
-	candidates := []string{cmd}
+func deobfuscateStripQuotesEscapes(cmd string) string {
 	var b strings.Builder
 	b.Grow(len(cmd))
 	for i := 0; i < len(cmd); i++ {
@@ -779,17 +802,86 @@ func deobfuscateFlowShellLine(cmd string) []string {
 		}
 		b.WriteByte(c)
 	}
-	if deob := b.String(); deob != cmd {
-		candidates = append(candidates, deob)
+	return b.String()
+}
+
+func deobfuscateFlowShellLine(cmd string) []string {
+	candidates := []string{cmd}
+	hints := scanShellHints(cmd)
+	if hints&hintQuoteOrSlash != 0 {
+		if deob := deobfuscateStripQuotesEscapes(cmd); deob != cmd {
+			candidates = append(candidates, deob)
+		}
 	}
-	for _, m := range reFlowShellInlineCmd.FindAllStringSubmatch(cmd, 8) {
-		for _, sub := range m[1:] {
-			if strings.TrimSpace(sub) != "" {
-				candidates = append(candidates, sub)
+	if hints&hintInlineShellCmd != 0 {
+		for _, m := range reFlowShellInlineCmd.FindAllStringSubmatch(cmd, 8) {
+			for _, sub := range m[1:] {
+				if strings.TrimSpace(sub) != "" {
+					candidates = append(candidates, sub)
+				}
 			}
 		}
 	}
 	return candidates
+}
+
+func scanShellCandidateWithHints(cand string, hints uint32) string {
+	if hints == 0 {
+		return ""
+	}
+	if hints&hintCurlPipe != 0 && reFlowL2CurlPipeShell.MatchString(cand) {
+		return "remote_pipe_to_shell"
+	}
+	if hints&hintDiskDestroy != 0 && reFlowL2DiskDestroy.MatchString(cand) {
+		return "destructive_disk_op"
+	}
+	if hints&hintPowerReboot != 0 && reFlowL2PowerReboot.MatchString(cand) {
+		return "system_power_control"
+	}
+	if hints&hintFirewallWipe != 0 && reFlowL2FirewallWipe.MatchString(cand) {
+		return "firewall_lockout_or_flush"
+	}
+	if hints&hintAuthTamper != 0 && reFlowL2AuthTamper.MatchString(cand) {
+		return "auth_or_privilege_config"
+	}
+	if hints&hintRm != 0 && hasFlowDestructiveRm(cand) {
+		return "destructive_rm"
+	}
+	if (hints&hintInlineInterp != 0 && reFlowL2InlineInterp.MatchString(cand)) ||
+		(hints&hintEval != 0 && reFlowL2Eval.MatchString(cand)) ||
+		(hints&hintBase64Pipe != 0 && reFlowL2Base64Pipe.MatchString(cand)) ||
+		(hints&hintNetShell != 0 && reFlowL2NetShell.MatchString(cand)) {
+		return "obfuscated_or_inline_exec"
+	}
+	if hints&hintSensitive != 0 && lineHasSensitiveToken(cand) {
+		return "sensitive_credential_path"
+	}
+	return ""
+}
+
+func scanAddedShellLineWithHints(cmd string, hints uint32) string {
+	if reason := scanShellCandidateWithHints(cmd, hints); reason != "" {
+		return reason
+	}
+	if hints&hintQuoteOrSlash != 0 {
+		if deob := deobfuscateStripQuotesEscapes(cmd); deob != cmd {
+			if reason := scanShellCandidateWithHints(deob, scanShellHints(deob)); reason != "" {
+				return reason
+			}
+		}
+	}
+	if hints&hintInlineShellCmd != 0 {
+		for _, m := range reFlowShellInlineCmd.FindAllStringSubmatch(cmd, 8) {
+			for _, sub := range m[1:] {
+				if strings.TrimSpace(sub) != "" {
+					if reason := scanShellCandidateWithHints(sub, scanShellHints(sub)); reason != "" {
+						return reason
+					}
+				}
+			}
+		}
+	}
+	return ""
 }
 
 func scanAddedShellLineForL2(raw string) string {
@@ -797,34 +889,7 @@ func scanAddedShellLineForL2(raw string) string {
 	if cmd == "" {
 		return ""
 	}
-	for _, cand := range deobfuscateFlowShellLine(cmd) {
-		if reFlowL2CurlPipeShell.MatchString(cand) {
-			return "remote_pipe_to_shell"
-		}
-		if reFlowL2DiskDestroy.MatchString(cand) {
-			return "destructive_disk_op"
-		}
-		if reFlowL2PowerReboot.MatchString(cand) {
-			return "system_power_control"
-		}
-		if reFlowL2FirewallWipe.MatchString(cand) {
-			return "firewall_lockout_or_flush"
-		}
-		if reFlowL2AuthTamper.MatchString(cand) {
-			return "auth_or_privilege_config"
-		}
-		if hasFlowDestructiveRm(cand) {
-			return "destructive_rm"
-		}
-		if reFlowL2InlineInterp.MatchString(cand) || reFlowL2Eval.MatchString(cand) ||
-			reFlowL2Base64Pipe.MatchString(cand) || reFlowL2NetShell.MatchString(cand) {
-			return "obfuscated_or_inline_exec"
-		}
-		if lineHasSensitiveToken(cand) {
-			return "sensitive_credential_path"
-		}
-	}
-	return ""
+	return scanAddedShellLineWithHints(cmd, scanShellHints(cmd))
 }
 
 func hasFlowDestructiveRm(cmd string) bool {
@@ -932,25 +997,38 @@ func skipFlowWrapperTokens(toks []string) int {
 	return idx
 }
 
+func isSensitiveTokenDelim(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == ';' || b == '|' || b == '&' || b == '=' || b == '<' || b == '>'
+}
+
 func lineHasSensitiveToken(cmd string) bool {
-	toks := strings.FieldsFunc(cmd, func(r rune) bool {
-		return r == ' ' || r == '\t' || r == '\n' || r == ';' || r == '|' || r == '&' || r == '=' || r == '<' || r == '>'
-	})
-	for _, tok := range toks {
-		if isFlowSensitivePathToken(tok) {
+	n := len(cmd)
+	i := 0
+	for i < n {
+		for i < n && isSensitiveTokenDelim(cmd[i]) {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		hasSlashOrDot := false
+		for i < n && !isSensitiveTokenDelim(cmd[i]) {
+			c := cmd[i]
+			if c == '/' || c == '.' {
+				hasSlashOrDot = true
+			}
+			i++
+		}
+		if hasSlashOrDot && isFlowSensitivePathToken(cmd[start:i]) {
 			return true
 		}
 	}
 	return false
 }
 
-func isFlowSensitivePathToken(raw string) bool {
-	tok := strings.Trim(strings.TrimSpace(raw), `"'(),;`)
-	if tok == "" {
-		return false
-	}
-	lower := strings.ToLower(tok)
-	if reFlowProcSensitive.MatchString(lower) {
+func isFlowSensitivePathTokenLower(lower string) bool {
+	if strings.HasPrefix(lower, "/proc/") && reFlowProcSensitive.MatchString(lower) {
 		return true
 	}
 	if strings.Contains(lower, "/.ssh/id_") || strings.Contains(lower, "/.ssh/authorized_keys") ||
@@ -963,8 +1041,47 @@ func isFlowSensitivePathToken(raw string) bool {
 		return true
 	}
 	if strings.HasSuffix(lower, ".key") || strings.HasSuffix(lower, ".pem") || strings.HasSuffix(lower, ".p12") || strings.HasSuffix(lower, ".pfx") {
-		// Allow safe public-cert mentions only if not a private key; treat .key/.pem/.p12/.pfx conservatively as sensitive.
 		if !strings.Contains(lower, "ca-certificates") && !strings.Contains(lower, "cert.pem") {
+			return true
+		}
+	}
+	return false
+}
+
+func isFlowSensitivePathToken(raw string) bool {
+	tok := strings.Trim(strings.TrimSpace(raw), `"'(),;`)
+	if len(tok) < 4 {
+		return false
+	}
+	for i := 0; i < len(tok); i++ {
+		if tok[i] >= 0x80 {
+			return isFlowSensitivePathTokenLower(strings.ToLower(tok))
+		}
+	}
+	if tok[len(tok)-4] == '.' {
+		ext := tok[len(tok)-3:]
+		if equalFoldASCII(ext, "key") || equalFoldASCII(ext, "pem") || equalFoldASCII(ext, "p12") || equalFoldASCII(ext, "pfx") {
+			if !containsFoldASCII(tok, "ca-certificates") && !containsFoldASCII(tok, "cert.pem") {
+				return true
+			}
+		}
+	}
+	if strings.IndexByte(tok, '/') < 0 {
+		return false
+	}
+	if hasPrefixFoldASCII(tok, "/proc/") && reFlowProcSensitive.MatchString(tok) {
+		return true
+	}
+	if containsFoldASCII(tok, "/etc/") {
+		if equalFoldASCII(tok, "/etc/shadow") || equalFoldASCII(tok, "/etc/gshadow") ||
+			equalFoldASCII(tok, "/etc/sudoers") || hasPrefixFoldASCII(tok, "/etc/sudoers.d/") ||
+			containsFoldASCII(tok, "/etc/letsencrypt/live/") || containsFoldASCII(tok, "/etc/ssl/private/") {
+			return true
+		}
+	}
+	if strings.Index(tok, "/.") >= 0 {
+		if containsFoldASCII(tok, "/.ssh/id_") || containsFoldASCII(tok, "/.ssh/authorized_keys") ||
+			hasSuffixFoldASCII(tok, "/.aws/credentials") || hasSuffixFoldASCII(tok, "/.kube/config") {
 			return true
 		}
 	}
