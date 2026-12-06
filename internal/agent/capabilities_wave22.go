@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -41,9 +42,16 @@ func isWave22HITLKind(kind string) bool {
 	}
 }
 
-func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
-	if caps.SubscriptionRead {
-		defs = append(defs, LLMToolDef{
+var (
+	wave22ToolDefsOnce           sync.Once
+	wave22SubRouteTestToolDef    LLMToolDef
+	wave22TerminalSnippetToolDef LLMToolDef
+	wave22SFTPChmodToolDef       LLMToolDef
+)
+
+func initWave22ToolDefs() {
+	wave22ToolDefsOnce.Do(func() {
+		wave22SubRouteTestToolDef = LLMToolDef{
 			Name:        "sub_route_test",
 			Description: "Simulate L0->L1->L2->FINAL routing hit for a domain, IP, or process name.",
 			Parameters: map[string]any{
@@ -55,11 +63,8 @@ func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config
 				},
 				"required": []string{"target"},
 			},
-		})
-	}
-
-	if caps.VPSManage {
-		defs = append(defs, LLMToolDef{
+		}
+		wave22TerminalSnippetToolDef = LLMToolDef{
 			Name:        "terminal_snippet_manage",
 			Description: "Manage SSH terminal snippets (list read-only; save/delete HITL-gated; zero plaintext secrets).",
 			Parameters: map[string]any{
@@ -74,11 +79,8 @@ func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config
 				},
 				"required": []string{"action"},
 			},
-		})
-	}
-
-	if caps.SFTPTransfer {
-		defs = append(defs, LLMToolDef{
+		}
+		wave22SFTPChmodToolDef = LLMToolDef{
 			Name:        "sftp_chmod",
 			Description: "HITL-gated remote SFTP chmod (modeOctal ^0?[0-7]{3}$; no '/' or '..').",
 			Parameters: map[string]any{
@@ -90,9 +92,21 @@ func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config
 				},
 				"required": []string{"remotePath", "modeOctal"},
 			},
-		})
-	}
+		}
+	})
+}
 
+func (r *CapabilityRegistry) appendWave22ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
+	initWave22ToolDefs()
+	if caps.SubscriptionRead {
+		defs = append(defs, wave22SubRouteTestToolDef)
+	}
+	if caps.VPSManage {
+		defs = append(defs, wave22TerminalSnippetToolDef)
+	}
+	if caps.SFTPTransfer {
+		defs = append(defs, wave22SFTPChmodToolDef)
+	}
 	return defs
 }
 

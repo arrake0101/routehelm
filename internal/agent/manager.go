@@ -291,8 +291,10 @@ func (m *Manager) SetConnectorAuthExpiredCallback(fn func(connectorID string, st
 	if m.connectors != nil {
 		m.connectors.SetOnAuthExpired(fn)
 	}
-	if m.caps != nil && m.caps.connectors != nil && m.caps.connectors != m.connectors {
-		m.caps.connectors.SetOnAuthExpired(fn)
+	if m.caps != nil {
+		if capConn := m.caps.existingConnectorRuntime(); capConn != nil && capConn != m.connectors {
+			capConn.SetOnAuthExpired(fn)
+		}
 	}
 }
 
@@ -835,17 +837,6 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 		st.CanGrantSessionHost = false
 	}
 	return st
-}
-
-func scrubMap(v *vault.Vault, m map[string]any) map[string]any {
-	if v == nil || m == nil {
-		return m
-	}
-	scrubbed, ok := v.ScrubAny(m).(map[string]any)
-	if ok {
-		return scrubbed
-	}
-	return m
 }
 
 func uniqueStrings(in []string) []string {

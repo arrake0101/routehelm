@@ -16,9 +16,7 @@ import (
 )
 
 func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]any, start time.Time) (toolExecOutcome, error) {
-	if r.connectors == nil {
-		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
-	}
+	rt := r.connectorRuntime()
 	rawURL := stringArg(args, "url")
 	if rawURL == "" {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
@@ -37,7 +35,7 @@ func (r *CapabilityRegistry) execDocFetch(ctx context.Context, args map[string]a
 		existingConns = config.MergeBuiltinConnectors(nil)
 	}
 
-	res, err := r.connectors.DocFetchWithOptions(ctx, rawURL, query, section, offset, limit, forceRefresh, existingConns)
+	res, err := rt.DocFetchWithOptions(ctx, rawURL, query, section, offset, limit, forceRefresh, existingConns)
 	if err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New(r.scrubText(err.Error()))
@@ -97,9 +95,7 @@ func connectorEndpointsArg(args map[string]any, key string, scrub func(string) s
 }
 
 func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionID, runID string, args map[string]any, start time.Time) (toolExecOutcome, error) {
-	if r.connectors == nil {
-		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
-	}
+	rt := r.connectorRuntime()
 	name := strings.TrimSpace(stringArg(args, "name"))
 	baseURL := strings.TrimSpace(stringArg(args, "baseUrl"))
 	allowedHosts := config.NormalizeAllowedHosts(stringSliceArg(args, "allowedHosts"))
@@ -107,7 +103,7 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			errors.New("INVALID_ARGS: connector_register requires name, baseUrl, and non-empty allowedHosts")
 	}
-	if err := r.connectors.ValidateConnectorNetworkPolicy(baseURL, allowedHosts); err != nil {
+	if err := rt.ValidateConnectorNetworkPolicy(baseURL, allowedHosts); err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
 
@@ -139,7 +135,7 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 	}
 	docURL := strings.TrimSpace(stringArg(args, "docUrl"))
 	if docURL != "" {
-		if err := r.connectors.ValidateSafeDocURL(docURL); err != nil {
+		if err := rt.ValidateSafeDocURL(docURL); err != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 				fmt.Errorf("INVALID_ARGS: invalid docUrl: %w", err)
 		}
@@ -276,9 +272,7 @@ func (r *CapabilityRegistry) execConnectorRegister(ctx context.Context, sessionI
 }
 
 func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionID, runID string, args map[string]any, start time.Time) (toolExecOutcome, error) {
-	if r.connectors == nil {
-		r.connectors = NewConnectorRuntime()
-	}
+	rt := r.connectorRuntime()
 	connectorID := strings.TrimSpace(stringArg(args, "connectorId"))
 	method := strings.TrimSpace(stringArg(args, "method"))
 	reqPath := strings.TrimSpace(stringArg(args, "path"))
@@ -303,14 +297,14 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 	headers := stringMapArg(args, "headers")
 	body := args["body"]
 
-	prep, err := r.connectors.PrepareHTTPCall(r.vault, sessionID, conn, method, reqPath, query, headers, body)
+	prep, err := rt.PrepareHTTPCall(r.vault, sessionID, conn, method, reqPath, query, headers, body)
 	if err != nil {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, err
 	}
 
 	// Read-only methods (GET / HEAD / OPTIONS) execute immediately without HITL!
 	if prep.ReadOnly {
-		res, execErr := r.connectors.ExecuteHTTPCall(ctx, r.vault, conn, prep)
+		res, execErr := rt.ExecuteHTTPCall(ctx, r.vault, conn, prep)
 		if execErr != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, execErr
 		}
@@ -329,7 +323,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		Action:    prep.Method,
 	}, r.hasSessionGrant)
 	if httpDecision.AutoExecute {
-		res, execErr := r.connectors.ExecuteHTTPCall(ctx, r.vault, conn, prep)
+		res, execErr := rt.ExecuteHTTPCall(ctx, r.vault, conn, prep)
 		if execErr != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, execErr
 		}
@@ -534,9 +528,7 @@ func (r *CapabilityRegistry) execConnectorSaveSkill(ctx context.Context, session
 }
 
 func (r *CapabilityRegistry) execConnectorUpdateEndpoints(_ context.Context, args map[string]any, start time.Time) (toolExecOutcome, error) {
-	if r.connectors == nil {
-		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
-	}
+	rt := r.connectorRuntime()
 	connectorID := strings.ToLower(strings.TrimSpace(stringArg(args, "connectorId")))
 	if connectorID == "" {
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
@@ -549,7 +541,7 @@ func (r *CapabilityRegistry) execConnectorUpdateEndpoints(_ context.Context, arg
 
 	docURL := strings.TrimSpace(stringArg(args, "docUrl"))
 	if docURL != "" {
-		if err := r.connectors.ValidateSafeDocURL(docURL); err != nil {
+		if err := rt.ValidateSafeDocURL(docURL); err != nil {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 				fmt.Errorf("INVALID_ARGS: invalid docUrl: %w", err)
 		}

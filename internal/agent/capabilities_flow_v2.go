@@ -8,6 +8,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"routehelm/internal/config"
@@ -112,10 +113,17 @@ func (m *Manager) SetFlowAgentPort(p FlowAgentPort) {
 	m.mu.Unlock()
 }
 
-func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
-	if caps.WorkflowEdit || caps.WorkflowDispatch {
-		defs = append(defs,
-			LLMToolDef{
+var (
+	flowV2ToolDefsOnce  sync.Once
+	flowV2ReadToolDefs  []LLMToolDef
+	flowV2UpsertToolDef LLMToolDef
+	flowV2RunToolDef    LLMToolDef
+)
+
+func initFlowV2ToolDefs() {
+	flowV2ToolDefsOnce.Do(func() {
+		flowV2ReadToolDefs = []LLMToolDef{
+			{
 				Name:        "flow_list",
 				Description: "List all Flow v2 folders (<DataDir>/flows/<slug>) with step count, readOnly flag, codeDigest, declared effects, and trust status.",
 				Parameters: map[string]any{
@@ -123,7 +131,7 @@ func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config
 					"properties": map[string]any{},
 				},
 			},
-			LLMToolDef{
+			{
 				Name:        "flow_inspect",
 				Description: "Read complete flow.yaml and all sandboxed script/template files in <DataDir>/flows/<slug>/ (scrubbed via Vault; use to inspect imported or custom flows).",
 				Parameters: map[string]any{
@@ -135,7 +143,7 @@ func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config
 					"required": []string{"slug"},
 				},
 			},
-			LLMToolDef{
+			{
 				Name:        "flow_runs_read",
 				Description: "Read Flow v2 run history by slug or detailed step outputs/logs for a runId (L0 read-only).",
 				Parameters: map[string]any{
@@ -147,10 +155,8 @@ func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config
 					},
 				},
 			},
-		)
-	}
-	if caps.WorkflowEdit {
-		defs = append(defs, LLMToolDef{
+		}
+		flowV2UpsertToolDef = LLMToolDef{
 			Name:        "flow_upsert",
 			Description: "Create or update a local Flow v2 draft folder (<DataDir>/flows/<slug>/flow.yaml + scripts/** + files/**). L0 local draft with automatic .rh-undo/ snapshot; strictly blocks path traversal and plaintext secrets (use vault:// refs only).",
 			Parameters: map[string]any{
@@ -166,10 +172,8 @@ func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config
 				},
 				"required": []string{"slug"},
 			},
-		})
-	}
-	if caps.WorkflowDispatch {
-		defs = append(defs, LLMToolDef{
+		}
+		flowV2RunToolDef = LLMToolDef{
 			Name:        "flow_run",
 			Description: "Run a Flow v2 Runbook slug directly on target hosts (supports full run, single-step onlyStepId, startFromStepId resume, and retryRunId) with zero code-review gate.",
 			Parameters: map[string]any{
@@ -185,7 +189,20 @@ func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config
 				},
 				"required": []string{"slug"},
 			},
-		})
+		}
+	})
+}
+
+func (r *CapabilityRegistry) appendFlowV2ToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
+	initFlowV2ToolDefs()
+	if caps.WorkflowEdit || caps.WorkflowDispatch {
+		defs = append(defs, flowV2ReadToolDefs...)
+	}
+	if caps.WorkflowEdit {
+		defs = append(defs, flowV2UpsertToolDef)
+	}
+	if caps.WorkflowDispatch {
+		defs = append(defs, flowV2RunToolDef)
 	}
 	return defs
 }

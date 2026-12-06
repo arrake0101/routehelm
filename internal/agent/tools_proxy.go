@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"routehelm/internal/config"
@@ -37,9 +38,14 @@ func (m *Manager) SetProxyStatusPort(p ProxyStatusPort) {
 	m.mu.Unlock()
 }
 
-func (r *CapabilityRegistry) appendProxyDiagnosticToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
-	if caps.SubscriptionRead {
-		defs = append(defs, LLMToolDef{
+var (
+	proxyDiagToolDefOnce   sync.Once
+	proxyStatusReadToolDef LLMToolDef
+)
+
+func initProxyDiagToolDef() {
+	proxyDiagToolDefOnce.Do(func() {
+		proxyStatusReadToolDef = LLMToolDef{
 			Name:        "proxy_status_read",
 			Description: "Read-only diagnostics for RouteHelm local sing-box proxy runtime: running state, kernel version/source, active connections count, Anti-Loop host/probe counts, and recent scrubbed warn/error logs (never exposes Clash API port or secret).",
 			Parameters: map[string]any{
@@ -51,7 +57,14 @@ func (r *CapabilityRegistry) appendProxyDiagnosticToolDefs(defs []LLMToolDef, ca
 					},
 				},
 			},
-		})
+		}
+	})
+}
+
+func (r *CapabilityRegistry) appendProxyDiagnosticToolDefs(defs []LLMToolDef, caps config.AgentCapabilities) []LLMToolDef {
+	if caps.SubscriptionRead {
+		initProxyDiagToolDef()
+		defs = append(defs, proxyStatusReadToolDef)
 	}
 	return defs
 }

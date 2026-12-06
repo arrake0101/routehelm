@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"routehelm/internal/config"
-	"routehelm/internal/probe"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
@@ -101,6 +100,7 @@ type CapabilityRegistry struct {
 	terminalSnippetPort     TerminalSnippetPort
 	updaterPort             UpdaterPort
 	initStatusPort          InitStatusPort
+	connectorsMu            sync.Mutex
 	connectors              *ConnectorRuntime
 	renameSessionFn         func(ctx context.Context, sessionID, title, source string) (SessionDTO, error)
 	hasSessionGrant         func(sessionID, hostID string) bool
@@ -110,11 +110,6 @@ type CapabilityRegistry struct {
 	autoSaveSkillFn         func(slug, title, desc, content, targetPath, connectorID string) (map[string]any, error)
 	listLog                 func(category, query string, limit int) []LogEntryView
 	emitFn                  func(event string, data any)
-
-	toolDefsMu       sync.RWMutex
-	cachedToolCaps   config.AgentCapabilities
-	cachedToolDefs   []LLMToolDef
-	hasToolDefsCache bool
 }
 
 func NewCapabilityRegistry(
@@ -126,14 +121,28 @@ func NewCapabilityRegistry(
 	emitFn func(event string, data any),
 ) *CapabilityRegistry {
 	return &CapabilityRegistry{
-		store:      st,
-		vault:      v,
-		cfg:        cfg,
-		sshPort:    sshPort,
-		connectors: NewConnectorRuntime(),
-		listLog:    listLog,
-		emitFn:     emitFn,
+		store:   st,
+		vault:   v,
+		cfg:     cfg,
+		sshPort: sshPort,
+		listLog: listLog,
+		emitFn:  emitFn,
 	}
+}
+
+func (r *CapabilityRegistry) connectorRuntime() *ConnectorRuntime {
+	r.connectorsMu.Lock()
+	defer r.connectorsMu.Unlock()
+	if r.connectors == nil {
+		r.connectors = NewConnectorRuntimeWithCacheDir(r.homeDir)
+	}
+	return r.connectors
+}
+
+func (r *CapabilityRegistry) existingConnectorRuntime() *ConnectorRuntime {
+	r.connectorsMu.Lock()
+	defer r.connectorsMu.Unlock()
+	return r.connectors
 }
 
 func canonicalToolName(raw string) string {
@@ -551,62 +560,6 @@ func floatArg(m map[string]any, key string) float64 {
 	default:
 		return 0
 	}
-}
-
-func isSensitiveToolArgKey(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "secret", "password", "passwd", "pwd", "passphrase",
-		"privatekey", "private_key", "apikey", "api_key", "token":
-		return true
-	default:
-		return false
-	}
-}
-
-func redactRawHostText(v *vault.Vault, raw string) string {
-	out := raw
-	parsed := probe.ParseMerchantEmail(raw)
-	for _, s := range []string{parsed.PrivateKey, parsed.Password, parsed.Passphrase} {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
-			if vault.IsAnyVaultRef(trimmed) || vault.IsAirlockPlaceholder(trimmed) {
-				continue
-			}
-			out = strings.ReplaceAll(out, trimmed, "[REDACTED_SECRET]")
-		}
-	}
-	if v != nil {
-		out = v.ScrubText(out)
-	}
-	return out
-}
-
-func sanitizeToolCallArgs(v *vault.Vault, toolName string, args map[string]any) map[string]any {
-	if args == nil {
-		return nil
-	}
-	clean := make(map[string]any, len(args))
-	isCreateHost := canonicalToolName(toolName) == "vps_create_host"
-	for k, val := range args {
-		if isSensitiveToolArgKey(k) {
-			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" &&
-				!vault.IsAnyVaultRef(s) && !vault.IsAirlockPlaceholder(s) && !strings.Contains(s, "{{vault://") {
-				clean[k] = "[REDACTED_SECRET]"
-				continue
-			}
-		}
-		if isCreateHost && strings.EqualFold(k, "rawText") {
-			if s, ok := val.(string); ok && strings.TrimSpace(s) != "" {
-				clean[k] = redactRawHostText(v, s)
-				continue
-			}
-		}
-		if nested, ok := val.(map[string]any); ok {
-			clean[k] = sanitizeToolCallArgs(v, toolName, nested)
-			continue
-		}
-		clean[k] = val
-	}
-	return scrubMap(v, clean)
 }
 
 func stringMapArg(args map[string]any, key string) map[string]string {
