@@ -38,7 +38,7 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
-import { useSetupConfigActions } from '@/features/agent/InlineSetupWizardCard';
+import { useSetupConfigActions } from '@/features/agent/setupConfigContext';
 import { ConnectorsApi, LogsApi, openExternalURL, SettingsApi } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import type { ConnectorConfig, ConnectorEndpoint, Settings } from '@/lib/settings-schema';

@@ -17,10 +17,8 @@ import {
 } from 'lucide-react';
 import type * as React from 'react';
 import {
-  createContext,
   memo,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -43,20 +41,17 @@ import {
 import { hasCjk, translate } from '@/lib/i18n';
 import { isZhLocale, toStrictAsciiMono } from '@/lib/runbook-utils';
 import type { ConfigDrawerOpenRequest } from './SetupInboxBar';
+import {
+  SetupConfigActionsContext,
+  useSetupConfigActions,
+  type SetupConfigActionsContextValue,
+} from './setupConfigContext';
 
-export interface SetupConfigActionsContextValue {
-  openConfigDrawer: (req: ConfigDrawerOpenRequest) => void;
-  openSettingsAi: () => void;
-  openProbeHubSettings?: () => void;
-  inbox?: SetupInboxStatus | null;
-  onInboxUpdated?: (next: SetupInboxStatus) => void;
-}
-
-export const SetupConfigActionsContext = createContext<SetupConfigActionsContextValue | null>(null);
-
-export function useSetupConfigActions(): SetupConfigActionsContextValue | null {
-  return useContext(SetupConfigActionsContext);
-}
+export {
+  SetupConfigActionsContext,
+  useSetupConfigActions,
+  type SetupConfigActionsContextValue,
+};
 
 export interface SetupWizardCardPayload {
   targetKind: 'connector' | 'probe_panel' | string;

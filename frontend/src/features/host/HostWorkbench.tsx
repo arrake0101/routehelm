@@ -29,7 +29,7 @@ import {
   type CredentialMeta,
   type HostRecord,
 } from '@/lib/bridge';
-import { formatHostPort, formatUserHostPort } from '@/lib/host-format';
+import { formatHostPort, formatUserHostPort, normalizeSshRouteMode } from '@/lib/host-format';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import type { HostTelemetryFrame, ProbeHubStatus } from '@/lib/probe-types';
 import {
@@ -39,19 +39,26 @@ import {
   useHostTelemetry,
 } from '@/lib/runtime-stores';
 import type { Settings, TerminalSnippet } from '@/lib/settings-schema';
-import { AddHostModal } from './AddHostModal';
-import { EditHostModal } from './EditHostModal';
-import { HostFlowsLogsTab } from './HostFlowsLogsTab';
 import { HostOverviewTab } from './HostOverviewTab';
-import { SftpFilesTab } from './SftpFilesTab';
-import { normalizeSshRouteMode } from './SshRoutePolicySection';
 import { preloadTerminalEngine, resetHostTerminal } from './sshSessionPool';
 import { VpsTreeSidebar, type TagFilter } from './VpsTreeSidebar';
 
 const loadSshTerminalTab = () =>
   import('./SshTerminalTab').then((m) => ({ default: m.SshTerminalTab }));
+const loadSftpFilesTab = () =>
+  import('./SftpFilesTab').then((m) => ({ default: m.SftpFilesTab }));
+const loadHostFlowsLogsTab = () =>
+  import('./HostFlowsLogsTab').then((m) => ({ default: m.HostFlowsLogsTab }));
+const loadAddHostModal = () =>
+  import('./AddHostModal').then((m) => ({ default: m.AddHostModal }));
+const loadEditHostModal = () =>
+  import('./EditHostModal').then((m) => ({ default: m.EditHostModal }));
 
 const LazySshTerminalTab = lazy(loadSshTerminalTab);
+const LazySftpFilesTab = lazy(loadSftpFilesTab);
+const LazyHostFlowsLogsTab = lazy(loadHostFlowsLogsTab);
+const LazyAddHostModal = lazy(loadAddHostModal);
+const LazyEditHostModal = lazy(loadEditHostModal);
 
 export function prefetchSshTerminalTab(): void {
   void loadSshTerminalTab().catch(() => {});
@@ -139,7 +146,9 @@ function HostWorkbenchImpl({
   const [tagFilter, setTagFilter] = useState<TagFilter>('all');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addModalMounted, setAddModalMounted] = useState(false);
   const [editingHost, setEditingHost] = useState<HostRecord | null>(null);
+  const [editModalMounted, setEditModalMounted] = useState(false);
   const [deleteTargetHost, setDeleteTargetHost] = useState<HostRecord | null>(null);
   const [deletingHost, setDeletingHost] = useState(false);
   const [probingHostIds, setProbingHostIds] = useState<Set<string>>(() => new Set());
@@ -198,6 +207,18 @@ function HostWorkbenchImpl({
       setAddModalOpen(true);
     }
   }, [addModalRequestTick]);
+
+  useEffect(() => {
+    if (addModalOpen) {
+      setAddModalMounted(true);
+    }
+  }, [addModalOpen]);
+
+  useEffect(() => {
+    if (editingHost) {
+      setEditModalMounted(true);
+    }
+  }, [editingHost]);
 
   const selectedHost = hosts.find((h) => h.id === selectedHostId) ?? hosts[0] ?? null;
   const selectedHostIdForHooks = selectedHost?.id ?? '';
@@ -662,20 +683,40 @@ function HostWorkbenchImpl({
                   </Suspense>
                 </TabsPanel>
                 <TabsPanel value="sftp" className="flex flex-1 flex-col">
-                  <SftpFilesTab
-                    host={selectedHost}
-                    locale={locale}
-                    onHostMutated={() => void refreshHostsAndSessions()}
-                    onAttachToAgent={onAskAgent}
-                  />
+                  {activeTab === 'sftp' && (
+                    <Suspense
+                      fallback={
+                        <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-[var(--rh-text-muted)]">
+                          {t('core.shell.lazyLoading')}
+                        </div>
+                      }
+                    >
+                      <LazySftpFilesTab
+                        host={selectedHost}
+                        locale={locale}
+                        onHostMutated={() => void refreshHostsAndSessions()}
+                        onAttachToAgent={onAskAgent}
+                      />
+                    </Suspense>
+                  )}
                 </TabsPanel>
                 <TabsPanel value="logs" className="flex-1">
-                  <HostFlowsLogsTab
-                    host={selectedHost}
-                    locale={locale}
-                    onAskAgent={onAskAgent}
-                    onOpenWorkflowRun={onOpenWorkflowRun}
-                  />
+                  {activeTab === 'logs' && (
+                    <Suspense
+                      fallback={
+                        <div className="flex flex-1 items-center justify-center p-6 text-[12px] text-[var(--rh-text-muted)]">
+                          {t('core.shell.lazyLoading')}
+                        </div>
+                      }
+                    >
+                      <LazyHostFlowsLogsTab
+                        host={selectedHost}
+                        locale={locale}
+                        onAskAgent={onAskAgent}
+                        onOpenWorkflowRun={onOpenWorkflowRun}
+                      />
+                    </Suspense>
+                  )}
                 </TabsPanel>
               </div>
             </Tabs>
@@ -683,40 +724,48 @@ function HostWorkbenchImpl({
         )}
       </div>
 
-      <AddHostModal
-        open={addModalOpen}
-        locale={locale}
-        credentials={credentials}
-        hosts={hosts}
-        onOpenChange={setAddModalOpen}
-        onHostAdded={(res) => {
-          onRefreshVault();
-          onSelectHost(res.host.id);
-          onChangeTab('overview');
-          void refreshHostsAndSessions();
-        }}
-        onSmartImportWithAgent={() => {
-          onAskAgent({
-            hostIds: [],
-            prompt: t('host.add.agentImportPrompt'),
-            startNewChat: true,
-            suppressSeedCard: true,
-          });
-        }}
-      />
+      {(addModalOpen || addModalMounted) && (
+        <Suspense fallback={null}>
+          <LazyAddHostModal
+            open={addModalOpen}
+            locale={locale}
+            credentials={credentials}
+            hosts={hosts}
+            onOpenChange={setAddModalOpen}
+            onHostAdded={(res) => {
+              onRefreshVault();
+              onSelectHost(res.host.id);
+              onChangeTab('overview');
+              void refreshHostsAndSessions();
+            }}
+            onSmartImportWithAgent={() => {
+              onAskAgent({
+                hostIds: [],
+                prompt: t('host.add.agentImportPrompt'),
+                startNewChat: true,
+                suppressSeedCard: true,
+              });
+            }}
+          />
+        </Suspense>
+      )}
 
-      <EditHostModal
-        host={editingHost}
-        locale={locale}
-        credentials={credentials}
-        hosts={hosts}
-        onClose={() => setEditingHost(null)}
-        onHostUpdated={(updated) => {
-          onRefreshVault();
-          setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
-          void refreshHostsAndSessions();
-        }}
-      />
+      {(Boolean(editingHost) || editModalMounted) && (
+        <Suspense fallback={null}>
+          <LazyEditHostModal
+            host={editingHost}
+            locale={locale}
+            credentials={credentials}
+            hosts={hosts}
+            onClose={() => setEditingHost(null)}
+            onHostUpdated={(updated) => {
+              onRefreshVault();
+              setHosts((prev) => prev.map((h) => (h.id === updated.id ? updated : h)));
+              void refreshHostsAndSessions();
+            }}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDialog
         open={Boolean(deleteTargetHost)}

@@ -2,7 +2,6 @@ import { normalizeLocalProxySettings, type LocalProxySettingsSchema } from '../s
 import type { ConnectionsSnapshotDTO, ConnectivityCheckResult, ConnectivityCheckTarget, CreateManagedProfileInput, ExternalProxyProfile, KernelDownloadProgress, LocalProxySettings, ProxyApiBridge, ProxyGroupDTO, ProxyImportExternalInput, ProxyLogEntry, ProxyLogLevel, ProxyMemorySample, ProxyMode, ProxyRuleDTO, ProxyRuntimeStatus, ProxySourceKind, ProxyStartInput, ProxySubscriptionProfileOption, ProxyTrafficSample, STUNCheckResult, UpdateManagedProfileInput } from '../proxy-types';
 import type { SimulateRouteInput, SimulateRouteResult } from '../subscription-types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, subscribeEvent } from './shared';
-import { SubscriptionsApi } from './subscription';
 
 type ProxyStandaloneModule = typeof import('../proxy-standalone');
 
@@ -380,6 +379,7 @@ export const ProxyApi: ProxyApiBridge = {
         return standaloneProxyApi.listSubscriptionProfiles();
       }
     }
+    const { SubscriptionsApi } = await import('./subscription');
     const profiles = await SubscriptionsApi.listSubscriptionProfiles();
     return profiles.map((p) => ({
       id: p.id,
@@ -492,6 +492,7 @@ export const ProxyApi: ProxyApiBridge = {
   },
 
   async simulateRoute(input: SimulateRouteInput): Promise<SimulateRouteResult> {
+    const { SubscriptionsApi } = await import('./subscription');
     return SubscriptionsApi.simulateRoute(input);
   },
 

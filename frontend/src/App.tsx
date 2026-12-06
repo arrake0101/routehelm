@@ -14,9 +14,7 @@ import {
   TooltipProvider,
 } from '@/components/ui';
 import {
-  AgentApi,
   detectRuntimeMode,
-  FlowApi,
   HostsApi,
   I18nApi,
   LogsApi,
@@ -25,7 +23,6 @@ import {
   SettingsApi,
   ShellApi,
   SshApi,
-  SubscriptionsApi,
   UpdaterApi,
   VaultApi,
   type ActiveSessionInfo,
@@ -73,7 +70,7 @@ import {
   useProbeHubStatus,
   type HostProbeStage,
 } from '@/lib/runtime-stores';
-import { SetupConfigActionsContext } from '@/features/agent/InlineSetupWizardCard';
+import { SetupConfigActionsContext } from '@/features/agent/setupConfigContext';
 import {
   SetupInboxBar,
   type ConfigDrawerOpenRequest,
@@ -88,10 +85,7 @@ import {
   preloadTerminalEngine,
   updateAllTerminalsTheme,
 } from '@/features/host/sshSessionPool';
-import { HitlDiffModal } from '@/features/settings/HitlDiffModal';
 import type { SettingsTabId, SettingsWorkspaceProps } from '@/features/settings/SettingsWorkspace';
-import { CommandPalette } from '@/features/shell/CommandPalette';
-import { AntiKillGuardModal } from '@/features/shell/AntiKillGuardModal';
 import { LiveLogBar } from '@/features/shell/LiveLogBar';
 import {
   NavRail,
@@ -116,6 +110,11 @@ type ExtendedFlowWorkspaceProps = FlowWorkspaceProps & {
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
 };
+
+const loadAgentApi = () => import('@/lib/bridge/agent').then((m) => m.AgentApi);
+const loadFlowApi = () => import('@/lib/bridge/flow').then((m) => m.FlowApi);
+const loadSubscriptionsApi = () =>
+  import('@/lib/bridge/subscription').then((m) => m.SubscriptionsApi);
 
 const loadMonitorDashboard = () =>
   import('@/features/monitor/MonitorDashboard').then((m) => ({
@@ -143,6 +142,14 @@ const loadAgentWorkspacePanel = () =>
   }));
 const loadAgentDrawer = () =>
   import('@/features/agent/AgentDrawer').then((m) => ({ default: m.AgentDrawer }));
+const loadCommandPalette = () =>
+  import('@/features/shell/CommandPalette').then((m) => ({ default: m.CommandPalette }));
+const loadHitlDiffModal = () =>
+  import('@/features/settings/HitlDiffModal').then((m) => ({ default: m.HitlDiffModal }));
+const loadAntiKillGuardModal = () =>
+  import('@/features/shell/AntiKillGuardModal').then((m) => ({
+    default: m.AntiKillGuardModal,
+  }));
 
 const LazyMonitorDashboard = lazy(loadMonitorDashboard);
 const LazyFlowWorkspace = lazy(loadFlowWorkspace);
@@ -151,6 +158,9 @@ const LazyProxyWorkbench = lazy(loadProxyWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
 const LazyAgentWorkspacePanel = lazy(loadAgentWorkspacePanel);
 const LazyAgentDrawer = lazy(loadAgentDrawer);
+const LazyCommandPalette = lazy(loadCommandPalette);
+const LazyHitlDiffModal = lazy(loadHitlDiffModal);
+const LazyAntiKillGuardModal = lazy(loadAntiKillGuardModal);
 
 export function prefetchRouteWorkspace(route: ActiveRoute): void {
   if (route === 'agent') {
@@ -351,6 +361,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const logExpandedRef = useRef(false);
   const [systemThemeTick, setSystemThemeTick] = useState(0);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
+  const [hitlModalMounted, setHitlModalMounted] = useState(false);
+  const [guardModalMounted, setGuardModalMounted] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [agentMounted, setAgentMounted] = useState(false);
   const [setupInbox, setSetupInbox] = useState<SetupInboxStatus | null>(null);
@@ -463,6 +476,18 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     }
   }, [effectiveLocale]);
 
+  useEffect(() => {
+    if (paletteOpen) setPaletteMounted(true);
+  }, [paletteOpen]);
+
+  useEffect(() => {
+    if (pendingHitlCard) setHitlModalMounted(true);
+  }, [pendingHitlCard]);
+
+  useEffect(() => {
+    if (guardModalOpen) setGuardModalMounted(true);
+  }, [guardModalOpen]);
+
   const applyCommittedSettings = useCallback((next: Settings) => {
     savedSettingsRef.current = next;
     settingsRef.current = next;
@@ -563,7 +588,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const refreshCronSessions = useCallback(async () => {
     try {
-      const flows = await FlowApi.listFlows();
+      const flowApi = await loadFlowApi();
+      const flows = await flowApi.listFlows();
       setCronSessions(extractCronSessionsFromFlows(flows));
     } catch {
       // ignore initial transient errors
@@ -638,12 +664,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             : 'setup';
       const localeCode = resolveEffectiveLocale(settingsRef.current.ui.locale);
       const seq = ++setupOpenSeqRef.current;
-      void AgentApi.openOrResumeSetupSession({
-        targetKind,
-        targetId: req.targetId,
-        mode: normalizedMode,
-        locale: localeCode,
-      })
+      void loadAgentApi()
+        .then((agentApi) =>
+          agentApi.openOrResumeSetupSession({
+            targetKind,
+            targetId: req.targetId,
+            mode: normalizedMode,
+            locale: localeCode,
+          }),
+        )
         .then((res) => {
           if (setupOpenSeqRef.current !== seq) return;
           setSharedAgentSessionId(res.sessionId);
@@ -763,7 +792,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const handleJumpToFlow = useCallback(
     async (slug: string, stepId?: string) => {
       try {
-        await FlowApi.getFlow(slug);
+        const flowApi = await loadFlowApi();
+        await flowApi.getFlow(slug);
       } catch {
         return false;
       }
@@ -916,7 +946,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
 
   const handleProxySimulateRoute = useCallback(
-    (input: SimulateRouteInput) => SubscriptionsApi.simulateRoute(input),
+    (input: SimulateRouteInput) =>
+      loadSubscriptionsApi().then((subApi) => subApi.simulateRoute(input)),
     [],
   );
 
@@ -1167,8 +1198,12 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             I18nApi.listLocales(),
             VaultApi.list(),
             LogsApi.list('all', '', 100),
-            AgentApi.unreadCronCount().catch(() => 0),
-            FlowApi.listFlows().catch(() => []),
+            loadAgentApi()
+              .then((agentApi) => agentApi.unreadCronCount())
+              .catch(() => 0),
+            loadFlowApi()
+              .then((flowApi) => flowApi.listFlows())
+              .catch(() => []),
             UpdaterApi.getStatus().catch(() => null),
             ShellApi.getBootstrapState().catch(() => null),
           ]);
@@ -1395,7 +1430,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             scheduleHostsRefresh();
           }
         } else if (ev === 'agent:session') {
-          void AgentApi.unreadCronCount().then(setUnreadCronCount).catch(() => {});
+          void loadAgentApi()
+            .then((agentApi) => agentApi.unreadCronCount())
+            .then(setUnreadCronCount)
+            .catch(() => {});
         } else if (ev === 'flow:updated') {
           void refreshCronSessions();
         } else if (ev === 'updater:event' && data && typeof data === 'object') {
@@ -1965,9 +2003,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       title: `${translate(effectiveLocale, 'flow.topbar.dirBadgeTitle')}: ${rawPath}`,
       onClick: () => {
         setShellError('');
-        void FlowApi.openFlowDir(activeFlowMeta.slug).catch((err) => {
-          setShellError(err instanceof Error ? err.message : String(err));
-        });
+        void loadFlowApi()
+          .then((flowApi) => flowApi.openFlowDir(activeFlowMeta.slug))
+          .catch((err) => {
+            setShellError(err instanceof Error ? err.message : String(err));
+          });
       },
     };
   }, [activeRoute, activeFlowMeta, appDataDir, effectiveLocale]);
@@ -2456,83 +2496,95 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           </div>
         </div>
 
-        <CommandPalette
-          open={paletteOpen}
-          locale={effectiveLocale}
-          onOpenChange={setPaletteOpen}
-          onExecuteAction={handlePaletteAction}
-        />
+        {(paletteOpen || paletteMounted) && (
+          <Suspense fallback={null}>
+            <LazyCommandPalette
+              open={paletteOpen}
+              locale={effectiveLocale}
+              onOpenChange={setPaletteOpen}
+              onExecuteAction={handlePaletteAction}
+            />
+          </Suspense>
+        )}
 
-        <HitlDiffModal
-          card={pendingHitlCard}
-          locale={effectiveLocale}
-          error={hitlError}
-          onForceClose={() => {
-            if (pendingHitlCard) {
-              const cleanup = hitlRejectCleanupRef.current.get(pendingHitlCard.token);
-              hitlRejectCleanupRef.current.delete(pendingHitlCard.token);
-              if (cleanup) void cleanup();
-            }
-            setPendingHitlCard(null);
-            setHitlError('');
-          }}
-          onApprove={(token) => {
-            setHitlError('');
-            return enqueueSettingsMutation(async () => {
-              try {
-                const next = await SettingsApi.approvePatch(token);
-                hitlRejectCleanupRef.current.delete(token);
+        {(Boolean(pendingHitlCard) || hitlModalMounted) && (
+          <Suspense fallback={null}>
+            <LazyHitlDiffModal
+              card={pendingHitlCard}
+              locale={effectiveLocale}
+              error={hitlError}
+              onForceClose={() => {
+                if (pendingHitlCard) {
+                  const cleanup = hitlRejectCleanupRef.current.get(pendingHitlCard.token);
+                  hitlRejectCleanupRef.current.delete(pendingHitlCard.token);
+                  if (cleanup) void cleanup();
+                }
                 setPendingHitlCard(null);
-                userCommittedSettingsRef.current = true;
-                userDirtyPreviewRef.current = false;
-                applyCommittedSettings(next);
-                void refreshVault();
-                void refreshSetupInbox(false);
-              } catch (e: unknown) {
-                setHitlError(e instanceof Error ? e.message : String(e));
-              }
-            });
-          }}
-          onReject={(token) => {
-            setHitlError('');
-            return enqueueSettingsMutation(async () => {
-              const cleanup = hitlRejectCleanupRef.current.get(token);
-              hitlRejectCleanupRef.current.delete(token);
-              try {
-                await SettingsApi.rejectPatch(token);
-                if (cleanup) await cleanup();
-                setPendingHitlCard(null);
-                const saved = await SettingsApi.get();
-                userCommittedSettingsRef.current = true;
-                userDirtyPreviewRef.current = false;
-                applyCommittedSettings(saved);
-              } catch (e: unknown) {
-                if (cleanup) await cleanup();
-                setPendingHitlCard(null);
-                setHitlError(e instanceof Error ? e.message : String(e));
-              }
-            });
-          }}
-        />
+                setHitlError('');
+              }}
+              onApprove={(token) => {
+                setHitlError('');
+                return enqueueSettingsMutation(async () => {
+                  try {
+                    const next = await SettingsApi.approvePatch(token);
+                    hitlRejectCleanupRef.current.delete(token);
+                    setPendingHitlCard(null);
+                    userCommittedSettingsRef.current = true;
+                    userDirtyPreviewRef.current = false;
+                    applyCommittedSettings(next);
+                    void refreshVault();
+                    void refreshSetupInbox(false);
+                  } catch (e: unknown) {
+                    setHitlError(e instanceof Error ? e.message : String(e));
+                  }
+                });
+              }}
+              onReject={(token) => {
+                setHitlError('');
+                return enqueueSettingsMutation(async () => {
+                  const cleanup = hitlRejectCleanupRef.current.get(token);
+                  hitlRejectCleanupRef.current.delete(token);
+                  try {
+                    await SettingsApi.rejectPatch(token);
+                    if (cleanup) await cleanup();
+                    setPendingHitlCard(null);
+                    const saved = await SettingsApi.get();
+                    userCommittedSettingsRef.current = true;
+                    userDirtyPreviewRef.current = false;
+                    applyCommittedSettings(saved);
+                  } catch (e: unknown) {
+                    if (cleanup) await cleanup();
+                    setPendingHitlCard(null);
+                    setHitlError(e instanceof Error ? e.message : String(e));
+                  }
+                });
+              }}
+            />
+          </Suspense>
+        )}
 
-        <AntiKillGuardModal
-          open={guardModalOpen}
-          locale={effectiveLocale}
-          guardStatus={guardStatus}
-          waiting={
-            quitWaiting ||
-            (updaterStatus.state === 'waiting_guard' && updaterStatus.pendingChoice === 'wait_completion')
-          }
-          busy={updaterBusy}
-          error={guardError}
-          onClose={() => {
-            setQuitWaiting(false);
-            setGuardModalOpen(false);
-          }}
-          onChoose={(choice) => void handleGuardChoice(choice)}
-          onCancelWait={() => void handleCancelWait()}
-          onMinimizeToTray={() => void handleMinimizeToTray()}
-        />
+        {(guardModalOpen || guardModalMounted) && (
+          <Suspense fallback={null}>
+            <LazyAntiKillGuardModal
+              open={guardModalOpen}
+              locale={effectiveLocale}
+              guardStatus={guardStatus}
+              waiting={
+                quitWaiting ||
+                (updaterStatus.state === 'waiting_guard' && updaterStatus.pendingChoice === 'wait_completion')
+              }
+              busy={updaterBusy}
+              error={guardError}
+              onClose={() => {
+                setQuitWaiting(false);
+                setGuardModalOpen(false);
+              }}
+              onChoose={(choice) => void handleGuardChoice(choice)}
+              onCancelWait={() => void handleCancelWait()}
+              onMinimizeToTray={() => void handleMinimizeToTray()}
+            />
+          </Suspense>
+        )}
 
         <Dialog
           open={dataDirConfirmOpen}

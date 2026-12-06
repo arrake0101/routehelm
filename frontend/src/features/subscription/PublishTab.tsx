@@ -42,7 +42,7 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
-import { useSetupConfigActions } from '@/features/agent/InlineSetupWizardCard';
+import { useSetupConfigActions } from '@/features/agent/setupConfigContext';
 import { SubscriptionsApi, type HostRecord } from '@/lib/bridge';
 import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import {

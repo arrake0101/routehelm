@@ -5,8 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json --noEmit && vite build",
-    "build:dev": "tsc -p tsconfig.json --noEmit && vite build --minify false --mode development",
+    "build": "tsc -p tsconfig.build.json --noEmit && vite build",
+    "build:dev": "tsc -p tsconfig.build.json --noEmit && vite build --minify false --mode development",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src",

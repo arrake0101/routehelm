@@ -9,7 +9,10 @@ import {
   SelectValue,
 } from '@/components/ui';
 import type { HostRecord, PhysicalNICInfo, SshRouteMode } from '@/lib/bridge';
+import { normalizeSshRouteMode } from '@/lib/host-format';
 import { translate } from '@/lib/i18n';
+
+export { normalizeSshRouteMode };
 
 const AUTO_NIC_SENTINEL = '__routehelm_auto_nic__';
 const NONE_JUMP_SENTINEL = '__routehelm_none_jump__';
@@ -32,11 +35,6 @@ export interface SshRoutePolicySectionProps {
   onChangeBindNic: (val: string) => void;
   onChangeConsoleUrl: (val: string) => void;
   onChangeConsoleNote: (val: string) => void;
-}
-
-export function normalizeSshRouteMode(raw?: string): SshRouteMode {
-  if (raw === 'proxy' || raw === 'jump' || raw === 'direct_nic') return raw;
-  return 'system';
 }
 
 export function validateSshRouteFields(

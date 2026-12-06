@@ -166,3 +166,40 @@ export function assertAsciiOnly(zone: string, text: string): void {
 export function stripCjkInMono(text: string): string {
   return text.replace(/[^\x00-\x7f]+/g, '[non-ascii-redacted]');
 }
+
+export function isZhLocale(locale: string): boolean {
+  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
+}
+
+export function isAsciiOnly(raw: string): boolean {
+  return !/[^\x00-\x7f]/.test(raw);
+}
+
+export function toStrictAsciiMono(raw: string): string {
+  if (!raw) return '';
+  const normalized = raw
+    .replace(/·/g, '|')
+    .replace(/→/g, '->')
+    .replace(/←/g, '<-')
+    .replace(/…/g, '...')
+    .replace(/[•●]/g, '*')
+    .replace(/[—–]/g, '-')
+    .replace(/[“”「」『』]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/[：]/g, ':')
+    .replace(/[（]/g, '(')
+    .replace(/[）]/g, ')')
+    .replace(/[【]/g, '[')
+    .replace(/[】]/g, ']');
+  const stripped = stripCjkInMono(normalized);
+  let out = '';
+  for (let i = 0; i < stripped.length; i += 1) {
+    const code = stripped.charCodeAt(i);
+    if (code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)) {
+      out += stripped[i];
+    } else {
+      out += '*';
+    }
+  }
+  return out;
+}

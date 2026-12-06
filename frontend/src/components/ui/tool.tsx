@@ -12,7 +12,7 @@ interface ToolContextValue {
   status: ToolContainerStatus;
 }
 
-const ToolContext = createContext<ToolContextValue>({
+const ToolContext = /*#__PURE__*/ createContext<ToolContextValue>({
   open: false,
   setOpen: () => {},
   status: 'idle',

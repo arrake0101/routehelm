@@ -37,7 +37,7 @@ export interface ChatContainerContextValue {
   scrollElementRef: React.RefObject<HTMLDivElement | null>;
 }
 
-const ChatContainerContext = createContext<ChatContainerContextValue | null>(null);
+const ChatContainerContext = /*#__PURE__*/ createContext<ChatContainerContextValue | null>(null);
 
 export function useChatContainerContext(): ChatContainerContextValue {
   const ctx = useContext(ChatContainerContext);

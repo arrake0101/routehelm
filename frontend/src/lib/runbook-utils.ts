@@ -1,51 +1,13 @@
 import type { FlowRunStepRecord, HostRunResult } from './flow-types';
 import {
   hasCjk,
-  resolveEffectiveLocale,
-  stripCjkInMono,
+  isAsciiOnly,
+  isZhLocale,
+  toStrictAsciiMono,
   translateWithFallback,
 } from './i18n';
 
-export function isZhLocale(locale: string): boolean {
-  return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
-}
-
-export function isAsciiOnly(raw: string): boolean {
-  return !/[^\x00-\x7f]/.test(raw);
-}
-
-/**
- * Guarantees strict 7-bit ASCII (\x09, \x0a, \x0d, \x20-\x7e) inside `.mono`, `code`, `pre`, and `kbd`.
- * Normalizes common punctuation (`·`, `→`, `←`, `—`, `–`, `…`, curly quotes) before redacting remaining non-ASCII.
- */
-export function toStrictAsciiMono(raw: string): string {
-  if (!raw) return '';
-  const normalized = raw
-    .replace(/·/g, '|')
-    .replace(/→/g, '->')
-    .replace(/←/g, '<-')
-    .replace(/…/g, '...')
-    .replace(/[•●]/g, '*')
-    .replace(/[—–]/g, '-')
-    .replace(/[“”「」『』]/g, '"')
-    .replace(/[‘’]/g, "'")
-    .replace(/[：]/g, ':')
-    .replace(/[（]/g, '(')
-    .replace(/[）]/g, ')')
-    .replace(/[【]/g, '[')
-    .replace(/[】]/g, ']');
-  const stripped = stripCjkInMono(normalized);
-  let out = '';
-  for (let i = 0; i < stripped.length; i += 1) {
-    const code = stripped.charCodeAt(i);
-    if (code === 9 || code === 10 || code === 13 || (code >= 32 && code <= 126)) {
-      out += stripped[i];
-    } else {
-      out += '*';
-    }
-  }
-  return out;
-}
+export { isAsciiOnly, isZhLocale, toStrictAsciiMono };
 
 export function formatDurationCompact(durationMs?: number | null): string {
   if (!durationMs || !Number.isFinite(durationMs) || durationMs <= 0) return '';

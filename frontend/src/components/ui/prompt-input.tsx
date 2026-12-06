@@ -13,7 +13,7 @@ interface PromptInputContextValue {
   onCtrlEnter?: () => void;
 }
 
-const PromptInputContext = createContext<PromptInputContextValue>({
+const PromptInputContext = /*#__PURE__*/ createContext<PromptInputContextValue>({
   isLoading: false,
   disabled: false,
   allowSubmitWhileLoading: false,
@@ -93,7 +93,7 @@ export interface PromptInputTextareaProps
  * adjustment and IME composition guard so typing & CJK IME never cause forced
  * synchronous layout thrashing.
  */
-export const PromptInputTextarea = React.forwardRef<HTMLTextAreaElement, PromptInputTextareaProps>(
+export const PromptInputTextarea = /*#__PURE__*/ React.forwardRef<HTMLTextAreaElement, PromptInputTextareaProps>(
   function PromptInputTextarea(
     {
       disableAutosize = false,

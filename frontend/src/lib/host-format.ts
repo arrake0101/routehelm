@@ -1,3 +1,10 @@
+import type { SshRouteMode } from './bridge/types';
+
+export function normalizeSshRouteMode(raw?: string): SshRouteMode {
+  if (raw === 'proxy' || raw === 'jump' || raw === 'direct_nic') return raw;
+  return 'system';
+}
+
 /**
  * Normalizes a host address by stripping optional surrounding IPv6 brackets
  * (e.g. "[2001:db8::1]" -> "2001:db8::1") while leaving IPv4 and hostnames intact.

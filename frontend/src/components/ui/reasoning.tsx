@@ -10,7 +10,7 @@ interface ReasoningContextValue {
   isStreaming: boolean;
 }
 
-const ReasoningContext = createContext<ReasoningContextValue>({
+const ReasoningContext = /*#__PURE__*/ createContext<ReasoningContextValue>({
   open: false,
   setOpen: () => {},
   isStreaming: false,

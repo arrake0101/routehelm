@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRouteHelmChatTransport } from '@/lib/agent-transport';
 import type {
   AgentContextRef,
@@ -23,7 +23,6 @@ import { translate } from '@/lib/i18n';
 import { isFlowStatusFailed, isZhLocale } from '@/lib/runbook-utils';
 import type { AgentCapabilities, HITLApprovalCard } from '@/lib/settings-schema';
 import { AgentBatchHitlCard } from './AgentBatchHitlCard';
-import { AgentCapabilitiesModal } from './AgentCapabilitiesModal';
 import {
   AgentComposer,
   type AgentComposerSendOptions,
@@ -31,8 +30,14 @@ import {
 } from './AgentComposer';
 import { AgentDrawerHeader } from './AgentDrawerHeader';
 import { AgentForkConfirmDialog } from './AgentForkConfirmDialog';
-import { AgentHistoryView } from './AgentHistoryView';
 import { AgentMessageList } from './AgentMessageList';
+
+const LazyAgentCapabilitiesModal = lazy(() =>
+  import('./AgentCapabilitiesModal').then((m) => ({ default: m.AgentCapabilitiesModal })),
+);
+const LazyAgentHistoryView = lazy(() =>
+  import('./AgentHistoryView').then((m) => ({ default: m.AgentHistoryView })),
+);
 import {
   buildEffectiveSendContextRefs,
   buildMessageSnippet,
@@ -118,6 +123,11 @@ function AgentDrawerImpl({
 
   const [view, setView] = useState<'chat' | 'history'>('chat');
   const [capsModalOpen, setCapsModalOpen] = useState(false);
+  const [capsModalMounted, setCapsModalMounted] = useState(false);
+
+  useEffect(() => {
+    if (capsModalOpen) setCapsModalMounted(true);
+  }, [capsModalOpen]);
   const [composerFocusTick, setComposerFocusTick] = useState(0);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>('');
@@ -1259,119 +1269,121 @@ function AgentDrawerImpl({
                 : 'flex min-h-0 flex-1 flex-col overflow-hidden'
             }
           >
-            <AgentHistoryView
-              sessions={sessions}
-              hosts={hosts}
-              activeSessionId={activeSessionId}
-              unreadCronCount={unreadCron}
-              categoryFilter={historyCategory}
-              searchQuery={historyQuery}
-              showArchived={historyShowArchived}
-              compacting={compacting}
-              busySessionId={busyHistorySessionId}
-              locale={locale}
-              onSelectSession={(sid) => {
-                void loadSession(sid, { preserveRunningOnSameSession: sid === activeSessionIdRef.current });
-                setView('chat');
-              }}
-              onCategoryChange={setHistoryCategory}
-              onSearchChange={setHistoryQuery}
-              onShowArchivedChange={setHistoryShowArchived}
-              onCompactActive={handleCompactActive}
-              onPinToggle={(s) => {
-                if (busyHistorySessionId) return;
-                setBusyHistorySessionId(s.id);
-                void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned })
-                  .then(() => refreshSessions())
-                  .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
-                  .finally(() => setBusyHistorySessionId(''));
-              }}
-              onRename={(sid, title) => {
-                if (busyHistorySessionId) return;
-                setBusyHistorySessionId(sid);
-                void AgentApi.renameSession(sid, title)
-                  .then(() => refreshSessions())
-                  .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
-                  .finally(() => setBusyHistorySessionId(''));
-              }}
-              onArchiveToggle={(s) => {
-                if (busyHistorySessionId) return;
-                setBusyHistorySessionId(s.id);
-                void AgentApi.updateSession({ sessionId: s.id, archived: !s.archived })
-                  .then(() => refreshSessions())
-                  .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
-                  .finally(() => setBusyHistorySessionId(''));
-              }}
-              onDelete={(sid) => {
-                if (busyHistorySessionId) return;
-                setBusyHistorySessionId(sid);
-                if (sid === activeSessionIdRef.current) {
-                  discardPendingStreamDeltas();
-                  sendEpochRef.current += 1;
-                  pendingNewChatSendRef.current = false;
-                  interruptingSendRef.current = false;
-                  streamingRunIdRef.current = '';
-                  setStreamingRunId('');
-                  sendingRef.current = false;
-                  setSending(false);
-                }
-                void AgentApi.deleteSession(sid)
-                  .then(() => {
-                    updateQueues((prev) => {
-                      if (!(sid in prev)) return prev;
-                      const copy = { ...prev };
-                      delete copy[sid];
-                      return copy;
-                    });
-                    setPausedQueueSessions((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev));
-                    if (sid === activeSessionIdRef.current) {
-                      lastHydratedSharedSessionIdRef.current = '';
-                      setActiveSessionIdSynced('');
-                      setMessages([]);
-                      setTruncatedNotice(null);
-                    }
-                    void refreshSessions();
-                  })
-                  .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
-                  .finally(() => setBusyHistorySessionId(''));
-              }}
-              onExport={async (sid, fmt) => {
-                if (busyHistorySessionId) return;
-                setBusyHistorySessionId(sid);
-                try {
-                  const res = await AgentApi.exportSession(sid, fmt);
-                  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                    void navigator.clipboard.writeText(res.content).catch(() => {});
+            <Suspense fallback={null}>
+              <LazyAgentHistoryView
+                sessions={sessions}
+                hosts={hosts}
+                activeSessionId={activeSessionId}
+                unreadCronCount={unreadCron}
+                categoryFilter={historyCategory}
+                searchQuery={historyQuery}
+                showArchived={historyShowArchived}
+                compacting={compacting}
+                busySessionId={busyHistorySessionId}
+                locale={locale}
+                onSelectSession={(sid) => {
+                  void loadSession(sid, { preserveRunningOnSameSession: sid === activeSessionIdRef.current });
+                  setView('chat');
+                }}
+                onCategoryChange={setHistoryCategory}
+                onSearchChange={setHistoryQuery}
+                onShowArchivedChange={setHistoryShowArchived}
+                onCompactActive={handleCompactActive}
+                onPinToggle={(s) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(s.id);
+                  void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned })
+                    .then(() => refreshSessions())
+                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                    .finally(() => setBusyHistorySessionId(''));
+                }}
+                onRename={(sid, title) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(sid);
+                  void AgentApi.renameSession(sid, title)
+                    .then(() => refreshSessions())
+                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                    .finally(() => setBusyHistorySessionId(''));
+                }}
+                onArchiveToggle={(s) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(s.id);
+                  void AgentApi.updateSession({ sessionId: s.id, archived: !s.archived })
+                    .then(() => refreshSessions())
+                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                    .finally(() => setBusyHistorySessionId(''));
+                }}
+                onDelete={(sid) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(sid);
+                  if (sid === activeSessionIdRef.current) {
+                    discardPendingStreamDeltas();
+                    sendEpochRef.current += 1;
+                    pendingNewChatSendRef.current = false;
+                    interruptingSendRef.current = false;
+                    streamingRunIdRef.current = '';
+                    setStreamingRunId('');
+                    sendingRef.current = false;
+                    setSending(false);
                   }
-                  setExportBanner(
-                    translate(locale, 'core.agent.drawer.exportedNotice', {
-                      filename: res.filename,
-                      count: res.content.length,
-                    }),
-                  );
-                  setTimeout(() => setExportBanner(''), 3000);
-                } catch (e) {
-                  setStreamError(e instanceof Error ? e.message : String(e));
-                } finally {
-                  setBusyHistorySessionId('');
-                }
-              }}
-              onJumpBack={async (s) => {
-                if (s.workflowId && jumpToFlowFn) {
-                  const ok = await jumpToFlowFn(s.workflowId, s.workflowNodeId);
-                  if (ok === false) return t('core.agent.history.orphanWarn');
-                  return;
-                }
-                if (s.hostIds[0] && onJumpToHost) {
-                  const exists = hosts.some((h) => h.id === s.hostIds[0]);
-                  if (!exists) return t('core.agent.history.orphanWarn');
-                  const ok = onJumpToHost(s.hostIds[0]);
-                  if (ok === false) return t('core.agent.history.orphanWarn');
-                  return;
-                }
-                return t('core.agent.history.orphanWarn');
-              }}
-            />
+                  void AgentApi.deleteSession(sid)
+                    .then(() => {
+                      updateQueues((prev) => {
+                        if (!(sid in prev)) return prev;
+                        const copy = { ...prev };
+                        delete copy[sid];
+                        return copy;
+                      });
+                      setPausedQueueSessions((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev));
+                      if (sid === activeSessionIdRef.current) {
+                        lastHydratedSharedSessionIdRef.current = '';
+                        setActiveSessionIdSynced('');
+                        setMessages([]);
+                        setTruncatedNotice(null);
+                      }
+                      void refreshSessions();
+                    })
+                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                    .finally(() => setBusyHistorySessionId(''));
+                }}
+                onExport={async (sid, fmt) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(sid);
+                  try {
+                    const res = await AgentApi.exportSession(sid, fmt);
+                    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                      void navigator.clipboard.writeText(res.content).catch(() => {});
+                    }
+                    setExportBanner(
+                      translate(locale, 'core.agent.drawer.exportedNotice', {
+                        filename: res.filename,
+                        count: res.content.length,
+                      }),
+                    );
+                    setTimeout(() => setExportBanner(''), 3000);
+                  } catch (e) {
+                    setStreamError(e instanceof Error ? e.message : String(e));
+                  } finally {
+                    setBusyHistorySessionId('');
+                  }
+                }}
+                onJumpBack={async (s) => {
+                  if (s.workflowId && jumpToFlowFn) {
+                    const ok = await jumpToFlowFn(s.workflowId, s.workflowNodeId);
+                    if (ok === false) return t('core.agent.history.orphanWarn');
+                    return;
+                  }
+                  if (s.hostIds[0] && onJumpToHost) {
+                    const exists = hosts.some((h) => h.id === s.hostIds[0]);
+                    if (!exists) return t('core.agent.history.orphanWarn');
+                    const ok = onJumpToHost(s.hostIds[0]);
+                    if (ok === false) return t('core.agent.history.orphanWarn');
+                    return;
+                  }
+                  return t('core.agent.history.orphanWarn');
+                }}
+              />
+            </Suspense>
           </div>
         ) : (
           <>
@@ -1461,14 +1473,18 @@ function AgentDrawerImpl({
           </>
         )}
 
-        <AgentCapabilitiesModal
-          open={capsModalOpen}
-          settings={settings}
-          locale={locale}
-          onOpenChange={setCapsModalOpen}
-          onToggleCapability={handleToggleCapability}
-          onOpenFullSettings={onOpenAgentSettings}
-        />
+        {(capsModalOpen || capsModalMounted) && (
+          <Suspense fallback={null}>
+            <LazyAgentCapabilitiesModal
+              open={capsModalOpen}
+              settings={settings}
+              locale={locale}
+              onOpenChange={setCapsModalOpen}
+              onToggleCapability={handleToggleCapability}
+              onOpenFullSettings={onOpenAgentSettings}
+            />
+          </Suspense>
+        )}
       </aside>
 
       <AgentForkConfirmDialog

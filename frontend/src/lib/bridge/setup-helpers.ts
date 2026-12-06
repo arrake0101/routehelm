@@ -1,7 +1,8 @@
 import type { UIMessage } from '../agent-types';
-import type { ConnectorConfig, ConnectorHealthStatus, PanelHostEligibility, SetupInboxItem, SetupInboxStatus, SetupProbePanelStatus, SetupQuickAction, VerifyConnectorKeyResult } from '../settings-schema';
+import type { ConnectorConfig, ConnectorHealthStatus, PanelHostEligibility, SetupInboxItem, SetupInboxStatus, SetupProbePanelStatus, SetupQuickAction, VerifyConnectorKeyInput, VerifyConnectorKeyResult } from '../settings-schema';
 import type { HostRecord, AgentSessionUpdatedPayload } from './types';
 import { standalone, emitStandalone } from './shared';
+import { loadProxyStandalone } from './proxy';
 
 interface BuiltinConnectorBlueprint {
   id: string;
@@ -559,4 +560,283 @@ export function recordStandaloneSetupAudit(
     updatedAt: now,
     source: 'agent',
   } satisfies AgentSessionUpdatedPayload);
+}
+
+export function standaloneRefreshConnectorHealth(): SetupInboxStatus {
+  const now = new Date().toISOString();
+  for (const [id, ov] of standalone.setupConnectorOverrides.entries()) {
+    if (ov.status === 'ready' || ov.status === 'partial') {
+      standalone.setupConnectorOverrides.set(id, { ...ov, lastVerifiedAt: now });
+    }
+  }
+  const inbox = buildStandaloneSetupInbox();
+  emitStandalone('setup:updated', inbox);
+  return inbox;
+}
+
+export async function standaloneVerifyAndSaveConnectorKey(
+  input: VerifyConnectorKeyInput,
+): Promise<VerifyConnectorKeyResult> {
+  const id = (input.id || '').trim().toLowerCase();
+  let cleaned = (input.secret || '').replace(/[\r\n]+/g, '').trim();
+  let strippedPrefix = false;
+  if (/^(bearer|token)\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^(bearer|token)\s+/i, '').trim();
+    strippedPrefix = true;
+  }
+
+  const fmtErr = validateStandaloneConnectorSecretFormat(id, cleaned);
+  if (fmtErr) {
+    return {
+      ok: false,
+      outcome: 'format_error',
+      message: fmtErr.zh,
+      messageEn: fmtErr.en,
+      strippedPrefix,
+      connectorId: id,
+    };
+  }
+
+  const existing = standalone.setupConnectorOverrides.get(id);
+  if (existing && existing.status === 'ready' && existing.keyFingerprint === cleaned) {
+    const now = new Date().toISOString();
+    standalone.setupConnectorOverrides.set(id, { ...existing, lastVerifiedAt: now });
+    const inbox = buildStandaloneSetupInbox();
+    return {
+      ok: true,
+      outcome: 'unchanged',
+      message: '与当前正在使用的密钥一致，已跳过重复写盘并完成只读健康复检。',
+      messageEn: 'Matches current active key. Skipped duplicate write and passed read-only health recheck.',
+      strippedPrefix,
+      connectorId: id,
+      accountLabel: existing.accountLabel,
+      keyVersion: existing.keyVersion,
+      inbox,
+    };
+  }
+
+  if (cleaned.includes('timeout') && !input.useLocalProxy) {
+    const { standaloneProxyApi } = await loadProxyStandalone();
+    const proxySt = await standaloneProxyApi.getStatus();
+    const listen = proxySt.mixedListen || `127.0.0.1:${proxySt.mixedPort || 7897}`;
+    return {
+      ok: false,
+      outcome: 'network_timeout',
+      message: '直连目标 API 超时（并非密钥错误），原配置保持不变。',
+      messageEn: 'Direct connection timed out (not a bad key). Existing configuration preserved.',
+      strippedPrefix,
+      connectorId: id,
+      canRetryViaLocalProxy: Boolean(proxySt.running),
+      localProxyListen: listen,
+    };
+  }
+
+  if (cleaned.includes('invalid') || cleaned.includes('401')) {
+    return {
+      ok: false,
+      outcome: 'auth_failed',
+      message: '服务端返回 HTTP 401 鉴权失败，原有有效密钥已完好保留。',
+      messageEn: 'Server rejected the key (HTTP 401). Previous valid key was preserved untouched.',
+      strippedPrefix,
+      connectorId: id,
+      keyVersion: existing?.keyVersion ?? 0,
+    };
+  }
+
+  if (id === 'cloudflare' && cleaned.includes('partial') && !input.acceptPartialScopes) {
+    return {
+      ok: false,
+      outcome: 'partial_scopes',
+      message: 'Cloudflare Token 有效，但缺少 Workers/D1 权限。可先按域名权限保存或补全后重试。',
+      messageEn: 'Cloudflare Token is valid, but missing Workers/D1 scopes. Save partial scopes or add permissions.',
+      strippedPrefix,
+      connectorId: id,
+      accountLabel: 'ops@example-ops.com',
+      scopeChecks: [
+        {
+          scope: 'tokens:verify',
+          label: '/user/tokens/verify',
+          ok: true,
+          required: true,
+          detail: '令牌有效未过期',
+          detailEn: 'Token active and valid',
+        },
+        {
+          scope: 'zone:dns',
+          label: 'Zone / DNS',
+          ok: true,
+          required: false,
+          detail: '已授权域名解析管理',
+          detailEn: 'Authorized for DNS zone management',
+        },
+        {
+          scope: 'account:workers',
+          label: 'Account / Workers & D1',
+          ok: false,
+          required: false,
+          detail: '未授权（暂无法一键部署 Workers 探针面板）',
+          detailEn: 'Missing (cannot deploy Workers Probe Panel yet)',
+        },
+      ],
+    };
+  }
+
+  const newAcct = cleaned.includes('other_acct')
+    ? id === 'cloudflare'
+      ? 'work@other-domain.net'
+      : id === 'webshare'
+        ? 'team_b@webshare'
+        : 'alt_account@narwhal'
+    : existing?.accountLabel ||
+      (id === 'cloudflare'
+        ? 'ops@example-ops.com'
+        : id === 'webshare'
+          ? 'demo@webshare'
+          : 'user_demo@narwhal');
+
+  if (
+    existing &&
+    existing.accountLabel &&
+    existing.accountLabel !== newAcct &&
+    !input.confirmAccountSwitch &&
+    !input.saveAsNew
+  ) {
+    return {
+      ok: false,
+      outcome: 'account_conflict',
+      message: `检测到跨账号变更（${existing.accountLabel} -> ${newAcct}），请确认覆盖或另存为独立连接器。`,
+      messageEn: `Account mismatch detected (${existing.accountLabel} -> ${newAcct}). Confirm overwrite or save as independent connector.`,
+      strippedPrefix,
+      connectorId: id,
+      prevAccountLabel: existing.accountLabel,
+      accountLabel: newAcct,
+    };
+  }
+
+  const now = new Date().toISOString();
+  if (input.saveAsNew) {
+    const bp = STANDALONE_BUILTIN_CONNECTORS.find((b) => b.id === id);
+    let suffix = 2;
+    while (standalone.setupExtraConnectors.some((e) => e.id === `${id}-${suffix}`)) {
+      suffix += 1;
+    }
+    const newId = `${id}-${suffix}`;
+    standalone.setupExtraConnectors.push({
+      id: newId,
+      kind: 'connector',
+      builtin: false,
+      name: `${bp?.name || id} #${suffix}`,
+      category: bp?.category,
+      baseUrl: bp?.baseUrl || '',
+      status: 'ready',
+      accountLabel: newAcct,
+      scopes: bp?.id === 'cloudflare' ? ['zone:dns', 'account:workers'] : ['api:read'],
+      missingScopes: [],
+      lastVerifiedAt: now,
+      keyVersion: 1,
+      desc: bp?.desc || '',
+      descEn: bp?.descEn || '',
+      quickActions: bp?.quickActions || [],
+    });
+    const inbox = buildStandaloneSetupInbox();
+    emitStandalone('setup:updated', inbox);
+    const summary = `已保留原账号，并将新账号独立封存为 ${newId}。`;
+    const summaryEn = `Original account preserved. Saved new account as independent connector ${newId}.`;
+    recordStandaloneSetupAudit(
+      input.sessionId,
+      id,
+      'completed',
+      'saved_as_new',
+      summary,
+      summaryEn,
+      inbox,
+    );
+    return {
+      ok: true,
+      outcome: 'saved_as_new',
+      message: summary,
+      messageEn: summaryEn,
+      strippedPrefix,
+      connectorId: newId,
+      accountLabel: newAcct,
+      keyVersion: 1,
+      inbox,
+    };
+  }
+
+  const isPartial = id === 'cloudflare' && cleaned.includes('partial');
+  const nextVersion = (existing?.keyVersion ?? 0) + 1;
+  standalone.setupConnectorOverrides.set(id, {
+    status: isPartial ? 'partial' : 'ready',
+    accountLabel: newAcct,
+    keyFingerprint: cleaned,
+    keyVersion: nextVersion,
+    scopes: isPartial
+      ? ['tokens:verify', 'zone:dns']
+      : id === 'cloudflare'
+        ? ['tokens:verify', 'zone:dns', 'account:workers']
+        : id === 'webshare'
+          ? ['proxy:list', 'proxy:config']
+          : ['vps:list', 'nat:ports', 'billing:read'],
+    missingScopes: isPartial ? ['account:workers'] : [],
+    lastVerifiedAt: now,
+  });
+  const inbox = buildStandaloneSetupInbox();
+  emitStandalone('setup:updated', inbox);
+  const savedMsg = isPartial
+    ? '已按现有域名权限原子保存至凭据保险箱，稍后可随时补全 Workers 权限。'
+    : '只读验通成功，密钥已原子写入凭据保险箱。';
+  const savedMsgEn = isPartial
+    ? 'Saved with current DNS scopes to Vault. You can add Workers scopes anytime.'
+    : 'Verified via read-only check and saved atomically to Vault.';
+  recordStandaloneSetupAudit(
+    input.sessionId,
+    id,
+    'completed',
+    isPartial ? 'saved_partial' : 'saved',
+    savedMsg,
+    savedMsgEn,
+    inbox,
+  );
+  return {
+    ok: true,
+    outcome: isPartial ? 'saved_partial' : 'saved',
+    message: savedMsg,
+    messageEn: savedMsgEn,
+    strippedPrefix,
+    connectorId: id,
+    accountLabel: newAcct,
+    keyVersion: nextVersion,
+    inbox,
+  };
+}
+
+export function standaloneClearConnectorKey(id: string, sessionId = ''): SetupInboxStatus {
+  const cleanId = (id || '').trim().toLowerCase();
+  if (STANDALONE_BUILTIN_CONNECTORS.some((b) => b.id === cleanId)) {
+    standalone.setupConnectorOverrides.set(cleanId, {
+      status: 'unconfigured',
+      accountLabel: '',
+      keyFingerprint: '',
+      keyVersion: 0,
+      scopes: [],
+      missingScopes: [],
+    });
+  } else {
+    standalone.setupExtraConnectors = standalone.setupExtraConnectors.filter((e) => e.id !== cleanId);
+  }
+  const inbox = buildStandaloneSetupInbox();
+  emitStandalone('setup:updated', inbox);
+  if (sessionId && sessionId.trim()) {
+    recordStandaloneSetupAudit(
+      sessionId,
+      cleanId,
+      'cleared',
+      'cleared',
+      `已清除 ${cleanId} 的本地密钥，原有主机与生效代理不受影响。`,
+      `Cleared local key for ${cleanId}. Existing hosts and active proxy are unaffected.`,
+      inbox,
+    );
+  }
+  return inbox;
 }

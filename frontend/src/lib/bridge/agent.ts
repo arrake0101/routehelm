@@ -2,7 +2,8 @@ import type { AgentExportResult, AgentHITLState, AgentSession, AgentSessionCateg
 import type { AgentSessionUpdatedPayload, PreviewPromptAirlockOptions } from './types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, scrubStandalone, LogsApi } from './shared';
 import { buildStandaloneSetupInbox } from './setup-helpers';
-import { ConnectorsApi, VaultApi } from './settings';
+import { ConnectorsApi } from './connectors';
+import { VaultApi } from './settings';
 import { HostsApi } from './host';
 
 function syncStandaloneApprovalPart(sessionId: string, state: AgentHITLState) {
