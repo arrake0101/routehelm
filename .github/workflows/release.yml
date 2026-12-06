@@ -309,7 +309,13 @@ jobs:
             Copy-Item "LICENSE" -Destination "$stageDir/LICENSE"
           }
           $zipName = "RouteHelm_${env:VERSION}_x64-portable.zip"
-          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
+          Remove-Item -Force -ErrorAction SilentlyContinue $zipName
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            7z a -tzip -mx=9 -mfb=258 -mpass=15 $zipName "$stageDir/*"
+            if ($LASTEXITCODE -ne 0) { throw "7z portable zip creation failed!" }
+          } else {
+            Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
+          }
 
           gh release upload "$env:TAG" $nsisName $zipName --clobber --repo "${env:GITHUB_REPOSITORY}"
 
@@ -361,9 +367,9 @@ jobs:
 
           # 2. Pack updater .app.tar.gz AFTER deep ad-hoc seal so signature matches sealed bundle
           TAR_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.app.tar.gz"
-          COPYFILE_DISABLE=1 tar -czf "$TAR_NAME" -C "$(dirname "$APP_PATH")" "RouteHelm.app"
+          COPYFILE_DISABLE=1 GZIP=-9 tar -czf "$TAR_NAME" -C "$(dirname "$APP_PATH")" "RouteHelm.app"
 
-          # 3. Build clean compressed UDZO DMG with /Applications drag target
+          # 3. Build clean LZMA-compressed ULMO DMG (macOS 10.15+, target >= 12.0) with /Applications drag target
           DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.dmg"
           STAGE_DIR="$(mktemp -d)"
           ditto "$APP_PATH" "$STAGE_DIR/RouteHelm.app"
@@ -371,7 +377,7 @@ jobs:
 
           hdiutil create -volname "RouteHelm" \
             -srcfolder "$STAGE_DIR" \
-            -ov -format UDZO \
+            -ov -format ULMO \
             "$DMG_NAME"
           rm -rf "$STAGE_DIR"
 
