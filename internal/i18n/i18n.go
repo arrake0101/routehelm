@@ -33,16 +33,68 @@ type Engine struct {
 	infos      map[string]LocaleInfo
 }
 
+var (
+	builtinCacheOnce sync.Once
+	builtinCatalogs  map[string]map[string]string
+	builtinBaseKeys  []string
+	builtinInfos     map[string]LocaleInfo
+	builtinCacheErr  error
+)
+
+func loadBuiltinCache() (map[string]map[string]string, []string, map[string]LocaleInfo, error) {
+	builtinCacheOnce.Do(func() {
+		cats := make(map[string]map[string]string, 2)
+		for _, code := range []string{"en-US", "zh-CN"} {
+			raw, err := builtinFS.ReadFile("locales/" + code + ".json")
+			if err != nil {
+				builtinCacheErr = fmt.Errorf("read builtin locale %s: %w", code, err)
+				return
+			}
+			var m map[string]string
+			if err := json.Unmarshal(raw, &m); err != nil {
+				builtinCacheErr = fmt.Errorf("parse builtin locale %s: %w", code, err)
+				return
+			}
+			cats[code] = m
+		}
+		baseKeys := make([]string, 0, len(cats["en-US"]))
+		for k := range cats["en-US"] {
+			if !strings.HasPrefix(k, "_meta.") {
+				baseKeys = append(baseKeys, k)
+			}
+		}
+		infos := make(map[string]LocaleInfo, len(cats))
+		for code, cat := range cats {
+			name := cat["_meta.name"]
+			if name == "" {
+				name = code
+			}
+			infos[code] = LocaleInfo{
+				Code:     code,
+				Name:     name,
+				BuiltIn:  true,
+				Coverage: computeCoverage(baseKeys, cat),
+				Valid:    true,
+			}
+		}
+		builtinCatalogs = cats
+		builtinBaseKeys = baseKeys
+		builtinInfos = infos
+	})
+	return builtinCatalogs, builtinBaseKeys, builtinInfos, builtinCacheErr
+}
+
 func NewEngine(localesDir string, onWarn func(string)) (*Engine, error) {
+	cats, _, _, err := loadBuiltinCache()
+	if err != nil {
+		return nil, err
+	}
 	e := &Engine{
 		localesDir: strings.TrimSpace(localesDir),
 		onWarn:     onWarn,
-		builtin:    make(map[string]map[string]string),
+		builtin:    cats,
 		external:   make(map[string]map[string]string),
-		infos:      make(map[string]LocaleInfo),
-	}
-	if err := e.loadBuiltins(); err != nil {
-		return nil, err
+		infos:      make(map[string]LocaleInfo, len(cats)),
 	}
 	if err := e.ReloadExternal(); err != nil {
 		e.warn(err.Error())
@@ -50,44 +102,17 @@ func NewEngine(localesDir string, onWarn func(string)) (*Engine, error) {
 	return e, nil
 }
 
-func (e *Engine) loadBuiltins() error {
-	for _, code := range []string{"en-US", "zh-CN"} {
-		raw, err := builtinFS.ReadFile("locales/" + code + ".json")
-		if err != nil {
-			return fmt.Errorf("read builtin locale %s: %w", code, err)
-		}
-		var m map[string]string
-		if err := json.Unmarshal(raw, &m); err != nil {
-			return fmt.Errorf("parse builtin locale %s: %w", code, err)
-		}
-		e.builtin[code] = m
-	}
-	return nil
-}
-
 func (e *Engine) ReloadExternal() error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
-	e.external = make(map[string]map[string]string)
-	e.infos = make(map[string]LocaleInfo)
-
-	baseKeys := e.nonMetaKeys(e.builtin["en-US"])
+	_, baseKeys, cachedInfos, _ := loadBuiltinCache()
 	baseCount := len(baseKeys)
 
-	for code, cat := range e.builtin {
-		cov := computeCoverage(baseKeys, cat)
-		name := cat["_meta.name"]
-		if name == "" {
-			name = code
-		}
-		e.infos[code] = LocaleInfo{
-			Code:     code,
-			Name:     name,
-			BuiltIn:  true,
-			Coverage: cov,
-			Valid:    true,
-		}
+	e.external = make(map[string]map[string]string)
+	e.infos = make(map[string]LocaleInfo, len(cachedInfos))
+	for code, info := range cachedInfos {
+		e.infos[code] = info
 	}
 
 	if e.localesDir == "" {
