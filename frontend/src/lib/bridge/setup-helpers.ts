@@ -114,7 +114,7 @@ export const STANDALONE_BUILTIN_CONNECTORS: BuiltinConnectorBlueprint[] = [
     baseUrl: 'https://proxy.webshare.io/api/v2',
     desc: '拉取静态住宅代理（自动挂中转），解锁 AI 严选落地槽位',
     descEn: 'Fetch static residential proxies (auto-chained via relay) for clean AI landing slots',
-    consoleUrl: 'https://proxy.webshare.io/userapi/keys',
+    consoleUrl: 'https://dashboard.webshare.io/userapi/keys',
     consoleLabel: '打开 Webshare API Keys 页面',
     consoleLabelEn: 'Open Webshare API Keys',
     formatHint: '纯字母数字 API Token（不要粘贴 http://user:pass@ip:port 单条代理链接）',
