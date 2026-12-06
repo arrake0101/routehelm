@@ -38,7 +38,7 @@ type typeScrubInfo struct {
 	fields           []structFieldScrub
 }
 
-var scrubTypeCache sync.Map // map[reflect.Type]*typeScrubInfo
+var scrubTypeCache sync.Map
 
 func getTypeScrubInfo(t reflect.Type) *typeScrubInfo {
 	if cached, ok := scrubTypeCache.Load(t); ok {
@@ -219,52 +219,54 @@ func (v *Vault) scrubAnyMode(val any, sourceMode bool, extra ...string) any {
 	return out.Interface()
 }
 
-func redactSensitiveValue(rv reflect.Value) (reflect.Value, bool, bool) {
+type redactOutcome uint8
+
+const (
+	redactUnhandled redactOutcome = iota
+	redactUnchanged
+	redactReplaced
+)
+
+func redactSensitiveValue(rv reflect.Value) (reflect.Value, redactOutcome) {
 	if !rv.IsValid() {
-		return rv, false, false
+		return rv, redactUnhandled
 	}
 	switch rv.Kind() {
 	case reflect.String:
 		if rv.Type() == jsonNumberType {
-			return rv, false, true
+			return rv, redactUnchanged
 		}
 		if shouldRedactFieldString(rv.String()) {
 			rep := reflect.New(rv.Type()).Elem()
 			rep.SetString(RedactedPlaceholder)
-			return rep, true, true
+			return rep, redactReplaced
 		}
-		return rv, false, true
+		return rv, redactUnchanged
 	case reflect.Pointer:
 		if rv.IsNil() || rv.Type().Elem().Kind() != reflect.String {
-			return rv, false, false
+			return rv, redactUnhandled
 		}
-		elem, changed, handled := redactSensitiveValue(rv.Elem())
-		if !handled {
-			return rv, false, false
-		}
-		if !changed {
-			return rv, false, true
+		elem, outcome := redactSensitiveValue(rv.Elem())
+		if outcome != redactReplaced {
+			return rv, outcome
 		}
 		ptr := reflect.New(rv.Type().Elem())
 		ptr.Elem().Set(elem)
-		return ptr, true, true
+		return ptr, redactReplaced
 	case reflect.Interface:
 		if rv.IsNil() {
-			return rv, false, false
+			return rv, redactUnhandled
 		}
-		elem, changed, handled := redactSensitiveValue(rv.Elem())
-		if !handled {
-			return rv, false, false
-		}
-		if !changed {
-			return rv, false, true
+		elem, outcome := redactSensitiveValue(rv.Elem())
+		if outcome != redactReplaced {
+			return rv, outcome
 		}
 		out := reflect.New(rv.Type()).Elem()
 		out.Set(elem)
-		return out, true, true
+		return out, redactReplaced
 	case reflect.Slice:
 		if rv.Type().Elem().Kind() != reflect.Uint8 || rv.Len() == 0 {
-			return rv, false, false
+			return rv, redactUnhandled
 		}
 		raw := rv.Bytes()
 		if rv.Type() == jsonRawMessageType {
@@ -274,22 +276,21 @@ func redactSensitiveValue(rv reflect.Value) (reflect.Value, bool, bool) {
 					enc, _ := json.Marshal(RedactedPlaceholder)
 					out := reflect.MakeSlice(rv.Type(), len(enc), len(enc))
 					reflect.Copy(out, reflect.ValueOf(enc))
-					return out, true, true
+					return out, redactReplaced
 				}
-				return rv, false, true
+				return rv, redactUnchanged
 			}
-			// Non-string JSON (object/array/number/bool): fall through to recursive JSON text scrubbing.
-			return rv, false, false
+			return rv, redactUnhandled
 		}
 		if shouldRedactFieldString(string(raw)) {
 			repBytes := []byte(RedactedPlaceholder)
 			out := reflect.MakeSlice(rv.Type(), len(repBytes), len(repBytes))
 			reflect.Copy(out, reflect.ValueOf(repBytes))
-			return out, true, true
+			return out, redactReplaced
 		}
-		return rv, false, true
+		return rv, redactUnchanged
 	default:
-		return rv, false, false
+		return rv, redactUnhandled
 	}
 }
 
@@ -323,8 +324,8 @@ func (v *Vault) scrubSensitiveCollection(rv reflect.Value, info *typeScrubInfo, 
 		changed := false
 		for i := 0; i < rv.Len(); i++ {
 			item := rv.Index(i)
-			if redItem, redChanged, handled := redactSensitiveValue(item); handled {
-				if redChanged {
+			if redItem, outcome := redactSensitiveValue(item); outcome != redactUnhandled {
+				if outcome == redactReplaced {
 					ensureCopy(i)
 					out.Index(i).Set(redItem)
 					changed = true
@@ -613,8 +614,8 @@ func (v *Vault) scrubAnyReflect(rv reflect.Value, info *typeScrubInfo, sourceMod
 			}
 			isFilePathKey := mapSourceMode && (strings.Contains(keyStr, "/") || strings.Contains(keyStr, "\\"))
 			if keyStr != "" && !isFilePathKey && isSensitiveFieldName(keyStr) {
-				if redVal, redChanged, handled := redactSensitiveValue(mv); handled {
-					if redChanged {
+				if redVal, outcome := redactSensitiveValue(mv); outcome != redactUnhandled {
+					if outcome == redactReplaced {
 						ensureCopy()
 						out.SetMapIndex(mk, redVal)
 						changed = true
@@ -742,8 +743,8 @@ func (v *Vault) scrubStructReflect(rv reflect.Value, info *typeScrubInfo, source
 			continue
 		}
 		if f.sensitive {
-			if redVal, redChanged, handled := redactSensitiveValue(fv); handled {
-				if redChanged {
+			if redVal, outcome := redactSensitiveValue(fv); outcome != redactUnhandled {
+				if outcome == redactReplaced {
 					ensureCopy()
 					out.Field(f.index).Set(redVal)
 				}

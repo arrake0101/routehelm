@@ -8,8 +8,6 @@ import (
 	"unsafe"
 )
 
-// --- 1. URI Parser ---
-
 func parseURIList(text string) ([]ParsedNode, []string) {
 	est := strings.Count(text, "\n") + 1
 	if len(text) > 0 && text[len(text)-1] == '\n' && est > 1 {

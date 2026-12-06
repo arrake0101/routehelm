@@ -16,7 +16,7 @@ const useWailsPlugin =
 /**
  * Rewrites `import { IconA, IconB as B } from 'lucide-react'` directly to
  * `'lucide-react/dist/esm/icons/<file>.mjs'` during production builds so
- * Rollup/Vite skips opening & parsing all 2,138 unused icon modules from
+ * Rollup/Vite skips opening & parsing unused icon modules from
  * lucide-react's barrel file.
  */
 function lucideDirectImportsPlugin(): Plugin {

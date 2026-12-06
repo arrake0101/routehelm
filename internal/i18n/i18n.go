@@ -322,16 +322,6 @@ func (e *Engine) matchLocaleLocked(code string) string {
 	return "en-US"
 }
 
-func (e *Engine) nonMetaKeys(cat map[string]string) []string {
-	keys := make([]string, 0, len(cat))
-	for k := range cat {
-		if !strings.HasPrefix(k, "_meta.") {
-			keys = append(keys, k)
-		}
-	}
-	return keys
-}
-
 func computeCoverage(baseKeys []string, target map[string]string) float64 {
 	if len(baseKeys) == 0 {
 		return 100

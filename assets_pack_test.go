@@ -5,8 +5,12 @@ import (
 	"compress/gzip"
 	"encoding/binary"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"testing/fstest"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 func buildTestPack(t *testing.T, entries map[string][]byte) []byte {
@@ -74,5 +78,28 @@ func TestLazyPackedFS_MissingPackReturnsEmptyFS(t *testing.T) {
 	pfs := newLazyPackedFS(fstest.MapFS{}, "frontend/dist-embed/assets.rhpack.gz")
 	if _, err := pfs.Open("frontend/dist/index.html"); err == nil {
 		t.Fatalf("expected not-exist error when pack is absent")
+	}
+}
+
+func TestLazyPackedFS_AssetFileServerFS(t *testing.T) {
+	pack := buildTestPack(t, map[string][]byte{
+		"frontend/dist/index.html":          []byte("<!doctype html><html><body>ok</body></html>"),
+		"frontend/dist/assets/index-abc.js": []byte("export const ok = 1;"),
+	})
+	src := fstest.MapFS{
+		"frontend/dist-embed/assets.rhpack.gz": &fstest.MapFile{Data: pack},
+	}
+	handler := application.AssetFileServerFS(newLazyPackedFS(src, "frontend/dist-embed/assets.rhpack.gz"))
+
+	rootRec := httptest.NewRecorder()
+	handler.ServeHTTP(rootRec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rootRec.Code != http.StatusOK || rootRec.Body.String() != "<!doctype html><html><body>ok</body></html>" {
+		t.Fatalf("GET / status=%d body=%q", rootRec.Code, rootRec.Body.String())
+	}
+
+	jsRec := httptest.NewRecorder()
+	handler.ServeHTTP(jsRec, httptest.NewRequest(http.MethodGet, "/assets/index-abc.js", nil))
+	if jsRec.Code != http.StatusOK || jsRec.Body.String() != "export const ok = 1;" {
+		t.Fatalf("GET /assets/index-abc.js status=%d body=%q", jsRec.Code, jsRec.Body.String())
 	}
 }

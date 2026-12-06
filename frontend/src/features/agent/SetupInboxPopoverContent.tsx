@@ -165,7 +165,6 @@ export function SetupInboxPopoverContent({
         </div>
       </div>
 
-      {/* STRICT PREREQUISITE SEPARATION: when !llmReady, show ONLY the prerequisite gate card */}
       {!llmReady ? (
         <div
           className="flex flex-col gap-2.5 p-3.5"
@@ -201,7 +200,6 @@ export function SetupInboxPopoverContent({
         </div>
       ) : (
         <div className="flex flex-col divide-y divide-[var(--rh-border-subtle)]">
-          {/* Section 1: Pending / Expired items */}
           <div className="px-3.5 py-2.5" data-testid="setup-inbox-todo-section">
             <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--rh-text-muted)]">
               <span>{t('setup.inbox.sectionTodo', { count: totalTodoCount })}</span>
@@ -319,7 +317,6 @@ export function SetupInboxPopoverContent({
             )}
           </div>
 
-          {/* Section 2: Configured Platforms & Running Probe Panel */}
           {(readyConnectors.length > 0 || status.probePanel.configured) && (
             <div className="px-3.5 py-2.5" data-testid="setup-inbox-ready-section">
               <div className="mb-2 text-[11px] font-semibold text-[var(--rh-text-muted)]">
