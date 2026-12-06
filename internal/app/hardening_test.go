@@ -54,7 +54,7 @@ func TestHTTPBridgeAuthStrictCORSAndContractParity(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/rpc/ShellService.GetBootstrapState"},
 		{http.MethodGet, "/api/events"},
-		{http.MethodPost, "/api/agent/sessions/rename"},
+		{http.MethodPost, "/api/rpc/AgentService.RenameSession"},
 		{http.MethodPost, "/api/sftp/upload?hostId=x&path=/tmp/a"},
 		{http.MethodGet, "/api/sftp/download?hostId=x&path=/tmp/a"},
 	} {

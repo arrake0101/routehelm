@@ -1,8 +1,8 @@
 import { formatHostAddress } from '../host-format';
-import { normalizeCFPanelServerDTO, normalizeCFSMThemeState, normalizeCloudflareTokenTemplate, normalizeHostTelemetryFrame, normalizeMonitorSnapshot, normalizeProbeHubStatus, normalizeVerifyCloudflareTokenResult, type AdoptPanelServerRequest, type AdoptPanelServerResult, type ApplyCFSMThemeRequest, type ApplyCFSMThemeResult, type CFPanelServerDTO, type CFSMThemeState, type ClearDeployCFTokenResult, type CloudflareTokenTemplate, type ConnectCFServerMonitorRequest, type ConnectCFServerMonitorResult, type DeployCFServerMonitorRequest, type DeployCFServerMonitorResult, type DeployCloudflareHubRequest, type DeployCloudflareHubResult, type DeployHostHubRequest, type DeployHostHubResult, type DeployProbeToHostsRequest, type DeployProbeToHostsResult, type HostTelemetryFrame, type MonitorSnapshotDTO, type PreviewCFSMThemeResult, type ProbeHubSettings, type ProbeHubStatus, type RotateHubTokensResult, type TestHubConnectionResult, type VerifyCloudflareTokenResult } from '../probe-types';
+import { normalizeCFPanelServerDTO, normalizeCFSMThemeState, normalizeCloudflareTokenTemplate, normalizeHostTelemetryFrame, normalizeMonitorSnapshot, normalizeProbeHubStatus, normalizeVerifyCloudflareTokenResult, type AdoptPanelServerRequest, type AdoptPanelServerResult, type ApplyCFSMThemeRequest, type ApplyCFSMThemeResult, type CFPanelServerDTO, type CFSMThemeState, type ClearDeployCFTokenResult, type CloudflareTokenTemplate, type ConnectCFServerMonitorRequest, type ConnectCFServerMonitorResult, type DeployCFServerMonitorRequest, type DeployCFServerMonitorResult, type DeployHostHubRequest, type DeployHostHubResult, type DeployProbeToHostsRequest, type DeployProbeToHostsResult, type HostTelemetryFrame, type MonitorSnapshotDTO, type PreviewCFSMThemeResult, type ProbeHubSettings, type ProbeHubStatus, type RotateHubTokensResult, type TestHubConnectionResult, type VerifyCloudflareTokenResult } from '../probe-types';
 import { parseHostAutoTags } from '../host-tags';
 import { setHostsSnapshot } from '../runtime-stores';
-import type { PhysicalNICInfo, PhysicalDirectResult, SingBoxClientBundleRequest, SingBoxClientBundle, SpeedtestV1Request, SpeedtestProtocolMetric, SpeedtestV1Summary, HostRecord, ProbeSnapshot, AddHostInput, AddHostResult, UpdateHostInput, HostLogRecord, HostWorkflowRunRecord, SshSessionSnapshot, ActiveSessionInfo, RemoteFileEntry, SftpProgressEvent, TextPreview, SaveFileResult } from './types';
+import type { PhysicalNICInfo, PhysicalDirectResult, HostRecord, ProbeSnapshot, AddHostInput, AddHostResult, UpdateHostInput, HostLogRecord, SshSessionSnapshot, ActiveSessionInfo, RemoteFileEntry, SftpProgressEvent, TextPreview, SaveFileResult } from './types';
 import { detectRuntimeMode, getHttpApiBase, getHttpBridgeToken, getHttpAuthHeaders, callBackend, makeSeededProbe, defaultSftpFs, standalone, loadStandaloneRuntime, emitStandalone, scrubStandalone, LogsApi } from './shared';
 import { VaultApi } from './settings';
 
@@ -399,87 +399,6 @@ export const HostsApi = {
     return updatedSnap;
   },
 
-  async buildSingBoxClientBundle(req: SingBoxClientBundleRequest): Promise<SingBoxClientBundle> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<SingBoxClientBundle>(
-        'HostService.BuildSingBoxClientBundle',
-        req,
-        [req],
-      );
-    }
-    const serverName = req.realityServer || 'www.apple.com';
-    const tag = encodeURIComponent(req.nodeName || req.publicHost);
-    const vlessUri = `vless://${req.vlessUuid}@${req.publicHost}:${req.vlessPort}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${serverName}&pbk=${req.realityPublicKey}&sid=${req.realityShortId}#${tag}-vless`;
-    const anytlsUri = `anytls://${req.anytlsPassword}@${req.publicHost}:${req.anytlsPort}?sni=${serverName}#${tag}-anytls`;
-    const mobileCfg = {
-      log: { level: 'warn' },
-      dns: { servers: [{ tag: 'remote', type: 'https', server: '1.1.1.1' }] },
-      inbounds: [{ type: 'tun', tag: 'tun-in', mtu: 1400, auto_route: true }],
-      outbounds: [{ type: 'vless', tag: 'proxy', server: req.publicHost, server_port: req.vlessPort }],
-    };
-    return {
-      recommendedPrimary: req.primaryProtocol || 'vless',
-      vlessUri,
-      anytlsUri,
-      mobileConfigJson: JSON.stringify(mobileCfg, null, 2),
-      desktopConfigJson: JSON.stringify(mobileCfg, null, 2),
-      protocols: ['vless', 'anytls'],
-      mobileMtu: 1400,
-      generatedAt: new Date().toISOString(),
-    };
-  },
-
-  async runProtocolQuickSpeedtest(req: SpeedtestV1Request): Promise<SpeedtestV1Summary> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<SpeedtestV1Summary>(
-        'HostService.RunProtocolQuickSpeedtest',
-        req,
-        [req],
-      );
-    }
-    const now = new Date().toISOString();
-    const protocols: SpeedtestProtocolMetric[] = (
-      req.protocols?.length
-        ? req.protocols
-        : [
-            { protocol: 'vless', host: '203.0.113.10', port: 11443 },
-            { protocol: 'anytls', host: '203.0.113.10', port: 10443 },
-          ]
-    ).map((p, idx) => ({
-      protocol: p.protocol,
-      host: p.host,
-      port: p.port,
-      reachable: true,
-      ttfbMs: 42 + idx * 9,
-      singleMbps: 165 - idx * 18,
-      multiMbps: 240 - idx * 22,
-      recommended: idx === 0,
-    }));
-    const report: SpeedtestV1Summary = {
-      hostId: req.hostId,
-      physicalNicName: req.preferredNic || 'WLAN',
-      physicalLocalIp: '192.168.1.24',
-      tunBypassVerified: true,
-      runnerMode: 'mock',
-      results: protocols,
-      protocols,
-      recommendedProto: protocols[0]?.protocol || 'vless',
-      degraded: false,
-      summary: 'VLESS Vision recommended',
-      testedAt: now,
-      probedAt: now,
-    };
-    const host = standalone.hosts.find((h) => h.id === req.hostId);
-    if (host) {
-      const prev = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
-      const merged = { ...prev, hostId: req.hostId, speedtest: report, probedAt: now };
-      host.probeJson = JSON.stringify(merged);
-      emitStandalone('probe:updated', merged);
-      emitStandalone('vps:updated', host);
-    }
-    return report;
-  },
-
   async listLogs(hostId: string, limit = 100): Promise<HostLogRecord[]> {
     if (detectRuntimeMode() !== 'standalone') {
       return (
@@ -491,19 +410,6 @@ export const HostsApi = {
       );
     }
     return standalone.hostLogs.filter((l) => l.hostId === hostId).slice(0, limit);
-  },
-
-  async listWorkflowRuns(hostId: string, limit = 50): Promise<HostWorkflowRunRecord[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<HostWorkflowRunRecord[] | null>(
-          'HostService.ListHostWorkflowRuns',
-          { hostId, limit },
-          [hostId, limit],
-        )) ?? []
-      );
-    }
-    return standalone.hostRuns.filter((r) => r.hostId === hostId).slice(0, limit);
   },
 };
 
@@ -942,30 +848,6 @@ export const ProbeApi = {
       eventType: 'status_change',
     });
     return saved;
-  },
-
-  async deployCloudflareHub(
-    req: DeployCloudflareHubRequest,
-  ): Promise<DeployCloudflareHubResult> {
-    if (detectRuntimeMode() !== 'standalone') {
-      const res = await callBackend<DeployCloudflareHubResult>(
-        'ProbeService.DeployCloudflareHub',
-        req,
-        [req],
-      );
-      return {
-        ...res,
-        ...(res.status ? { status: normalizeProbeHubStatus(res.status) } : {}),
-      };
-    }
-    const rt = await loadStandaloneRuntime();
-    const res = rt.standaloneDeployCloudflareHub(req);
-    emitStandalone('probe:telemetry', {
-      status: rt.standaloneGetHubStatus(),
-      frames: rt.standaloneGetAllTelemetry(),
-      eventType: 'status_change',
-    });
-    return res;
   },
 
   async deployHostHub(req: DeployHostHubRequest): Promise<DeployHostHubResult> {

@@ -155,14 +155,6 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		})
 	})
 
-	mux.HandleFunc("/wails/custom.js", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write([]byte("// RouteHelm headless bridge runtime\n"))
-		}
-	})
-
 	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
 		if !requireAuth(w, r, true) {
 			return
@@ -326,66 +318,6 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		}
 	})
 
-	mux.HandleFunc("/api/agent/sessions/rename", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in struct {
-			SessionID string `json:"sessionId"`
-			Title     string `json:"title"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		res, err := deps.AgentSvc.RenameSession(in.SessionID, in.Title)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
-	mux.HandleFunc("/api/agent/sessions/", func(w http.ResponseWriter, r *http.Request) {
-		rest := strings.TrimPrefix(r.URL.Path, "/api/agent/sessions/")
-		parts := strings.Split(strings.Trim(rest, "/"), "/")
-		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || parts[1] != "rewind" {
-			writeRPCError(w, http.StatusNotFound, "not_found", "unknown agent session route", nil)
-			return
-		}
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in struct {
-			FromMessageID string `json:"fromMessageId"`
-			MessageID     string `json:"messageId"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		fromMsgID := strings.TrimSpace(in.FromMessageID)
-		if fromMsgID == "" {
-			fromMsgID = strings.TrimSpace(in.MessageID)
-		}
-		res, err := deps.AgentSvc.RewindSession(parts[0], fromMsgID)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
 	mux.HandleFunc("/api/sftp/upload", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
@@ -455,144 +387,6 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, safeName))
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
-	})
-
-	// Wave 30B REST routes for Native CFSM-Theme-Store & Monitor Dashboard Device Adoption
-	mux.HandleFunc("/api/probe/cfsm/themes", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		res, err := deps.ProbeSvc.ListCFSMThemes()
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
-	mux.HandleFunc("/api/probe/cfsm/themes/apply", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in probe.ApplyCFSMThemeRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		res, err := deps.ProbeSvc.ApplyCFSMTheme(in)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
-	mux.HandleFunc("/api/probe/cfsm/themes/preview", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in struct {
-			ThemeURL string `json:"themeUrl"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		res, err := deps.ProbeSvc.PreviewCFSMTheme(in.ThemeURL)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
-	mux.HandleFunc("/api/probe/cfsm/servers/adopt", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in probe.AdoptPanelServerRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		res, err := deps.ProbeSvc.AdoptPanelServer(in)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
-	// Nodes & Subscriptions convenience REST routes (/api/subscriptions/*)
-	mux.HandleFunc("/api/subscriptions/test-connectivity", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in struct {
-			ProfileID string `json:"profileId"`
-			ID        string `json:"id"`
-		}
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		pid := strings.TrimSpace(in.ProfileID)
-		if pid == "" {
-			pid = strings.TrimSpace(in.ID)
-		}
-		res, err := deps.SubscriptionSvc.TestProfileConnectivity(pid)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
-	})
-
-	mux.HandleFunc("/api/subscriptions/simulate-route", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
-			return
-		}
-		if !requireAuth(w, r, false) {
-			return
-		}
-		var in subscription.SimulateRouteInput
-		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&in); err != nil {
-			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
-			return
-		}
-		res, err := deps.SubscriptionSvc.SimulateRoute(in)
-		if err != nil {
-			_, code, rErr := wrapRes(deps, nil, err)
-			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
-			return
-		}
-		writeJSON(w, http.StatusOK, rpcResponse{Result: res})
 	})
 
 	if assets != nil {
@@ -669,11 +463,6 @@ func ServeHeadless(ctx context.Context, deps *Deps, assets fs.FS, addr string) e
 	return err
 }
 
-func dispatchRPC(deps *Deps, name string, raw []byte) (any, int, *rpcError) {
-	res, code, _, rErr := dispatchRPCWithRev(deps, name, raw)
-	return res, code, rErr
-}
-
 func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, *rpcError) {
 	trimmed := strings.TrimSpace(string(raw))
 	if trimmed == "" {
@@ -715,8 +504,6 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		return deps.Shell.SearchCommandPalette(in.Query), http.StatusOK, 0, nil
 	case "ShellService.CanQuit":
 		return deps.Shell.CanQuit(), http.StatusOK, 0, nil
-	case "ShellService.RequestQuit":
-		return deps.Shell.RequestQuit(), http.StatusOK, 0, nil
 	case "ShellService.MinimizeToTray":
 		err := deps.Shell.MinimizeToTray()
 		return wrap(map[string]bool{"ok": err == nil}, err)
@@ -887,15 +674,6 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 		return wrap(res, err)
 	case "SettingsService.GetManagedSingBoxStatus":
 		return deps.Settings.GetManagedSingBoxStatus(), http.StatusOK, 0, nil
-	case "SettingsService.DownloadManagedSingBox":
-		var in struct {
-			Version string `json:"version"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.Settings.DownloadManagedSingBox(in.Version)
-		return wrap(res, err)
 
 	// I18nService
 	case "I18nService.ListLocales":
@@ -1193,16 +971,6 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.HostSvc.ListHostLogs(in.HostID, in.Limit)
 		return wrapRes(res, err)
-	case "HostService.ListHostWorkflowRuns":
-		var in struct {
-			HostID string `json:"hostId"`
-			Limit  int    `json:"limit"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.HostSvc.ListHostWorkflowRuns(in.HostID, in.Limit)
-		return wrapRes(res, err)
 	case "HostService.ListPhysicalNICs":
 		res, err := deps.HostSvc.ListPhysicalNICs()
 		return wrapRes(res, err)
@@ -1225,20 +993,6 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.HostSvc.RunReadOnlyAudit(in.HostID, in.PreferredNIC)
-		return wrapRes(res, err)
-	case "HostService.BuildSingBoxClientBundle":
-		var in probe.SingBoxClientBundleRequest
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.HostSvc.BuildSingBoxClientBundle(in)
-		return wrapRes(res, err)
-	case "HostService.RunProtocolQuickSpeedtest":
-		var in probe.SpeedtestV1Request
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.HostSvc.RunProtocolQuickSpeedtest(in)
 		return wrapRes(res, err)
 
 	// SSHService
@@ -1417,19 +1171,8 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		return deps.AgentSvc.SyncModelsDev(), http.StatusOK, nil
 	case "AgentService.ListCatalogProviders":
 		return deps.AgentSvc.ListCatalogProviders(), http.StatusOK, nil
-	case "AgentService.SearchModels":
-		var in struct {
-			Query      string `json:"query"`
-			ProviderID string `json:"providerId"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		return deps.AgentSvc.SearchModels(in.Query, in.ProviderID), http.StatusOK, nil
 	case "AgentService.ListCapabilities":
 		return deps.AgentSvc.ListCapabilities(), http.StatusOK, nil
-	case "AgentService.ListSkills":
-		return deps.AgentSvc.ListSkills(), http.StatusOK, nil
 	case "AgentService.ListSessions":
 		var in agent.SessionFilter
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
@@ -1690,13 +1433,6 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.FlowSvc.CreateFlow(in)
 		return wrapRes(res, err)
-	case "FlowService.UpdateFlowMeta":
-		var in UpdateFlowMetaRequest
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.FlowSvc.UpdateFlowMeta(in)
-		return wrapRes(res, err)
 	case "FlowService.DeleteFlow":
 		var in struct {
 			Slug string `json:"slug"`
@@ -1842,16 +1578,6 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		err := deps.FlowSvc.CancelRun(in.RunID)
 		return wrapRes(map[string]bool{"ok": err == nil}, err)
-	case "FlowService.ListRuns":
-		var in struct {
-			Slug  string `json:"slug"`
-			Limit int    `json:"limit"`
-		}
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.FlowSvc.ListRuns(in.Slug, in.Limit)
-		return wrapRes(res, err)
 	case "FlowService.GetRunDetail":
 		var in struct {
 			RunID string `json:"runId"`
@@ -2158,13 +1884,6 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		return deps.ProbeSvc.GetMonitorSnapshot(), http.StatusOK, nil
 	case "ProbeService.RefreshMonitor":
 		return deps.ProbeSvc.RefreshMonitor(), http.StatusOK, nil
-	case "ProbeService.DeployCloudflareHub":
-		var in probe.DeployCloudflareHubRequest
-		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
-			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
-		}
-		res, err := deps.ProbeSvc.DeployCloudflareHub(in)
-		return wrapRes(res, err)
 	case "ProbeService.DeployHostHub":
 		var in probe.DeployHostHubRequest
 		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {

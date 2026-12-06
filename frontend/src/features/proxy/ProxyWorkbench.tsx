@@ -42,8 +42,7 @@ import {
   Progress,
   Switch,
 } from '@/components/ui';
-import { LogsApi } from '@/lib/bridge';
-import { standaloneProxyApi } from '@/lib/proxy-standalone';
+import { LogsApi, ProxyApi } from '@/lib/bridge';
 import {
   formatBytesAscii,
   formatUptimeAscii,
@@ -157,7 +156,7 @@ function computeLiveUptimeSec(
 
 export function ProxyWorkbench({
   locale,
-  api = standaloneProxyApi,
+  api = ProxyApi,
   initialView = 'overview',
   viewNonce,
   subscriptionProfiles: propSubscriptionProfiles,

@@ -85,7 +85,7 @@ function randomTokenHex(len = 32): string {
     .slice(0, len);
 }
 
-export function createOfficialTieredRoutingProfile(): RoutingProfile {
+function createOfficialTieredRoutingProfile(): RoutingProfile {
   const groups = defaultOfficialPolicyGroups().map((g) => {
     if (g.role === 'proxy') return { ...g, defaultNodeId: 'node-jp-vless' };
     if (g.role === 'strict') return { ...g, defaultNodeId: 'node-jp-vless' };

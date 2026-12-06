@@ -1,9 +1,45 @@
 import { normalizeLocalProxySettings, type LocalProxySettingsSchema } from '../settings-schema';
-import { standaloneProxyApi } from '../proxy-standalone';
 import type { ConnectionsSnapshotDTO, ConnectivityCheckResult, ConnectivityCheckTarget, CreateManagedProfileInput, ExternalProxyProfile, KernelDownloadProgress, LocalProxySettings, ProxyApiBridge, ProxyGroupDTO, ProxyImportExternalInput, ProxyLogEntry, ProxyLogLevel, ProxyMemorySample, ProxyMode, ProxyRuleDTO, ProxyRuntimeStatus, ProxySourceKind, ProxyStartInput, ProxySubscriptionProfileOption, ProxyTrafficSample, STUNCheckResult, UpdateManagedProfileInput } from '../proxy-types';
 import type { SimulateRouteInput, SimulateRouteResult } from '../subscription-types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, subscribeEvent } from './shared';
 import { SubscriptionsApi } from './subscription';
+
+type ProxyStandaloneModule = typeof import('../proxy-standalone');
+
+let proxyStandaloneMod: ProxyStandaloneModule | null = null;
+let proxyStandalonePromise: Promise<ProxyStandaloneModule> | null = null;
+
+export function loadProxyStandalone(): Promise<ProxyStandaloneModule> {
+  if (proxyStandaloneMod) return Promise.resolve(proxyStandaloneMod);
+  if (!proxyStandalonePromise) {
+    proxyStandalonePromise = import('../proxy-standalone').then((mod) => {
+      proxyStandaloneMod = mod;
+      return mod;
+    });
+  }
+  return proxyStandalonePromise;
+}
+
+function subscribeStandaloneProxy<T>(
+  pick: (api: ProxyApiBridge) => ((cb: (payload: T) => void) => () => void) | undefined,
+  cb: (payload: T) => void,
+): () => void {
+  if (proxyStandaloneMod) {
+    const sub = pick(proxyStandaloneMod.standaloneProxyApi);
+    return sub ? sub(cb) : () => {};
+  }
+  let cancelled = false;
+  let unsub = () => {};
+  void loadProxyStandalone().then((mod) => {
+    if (cancelled) return;
+    const sub = pick(mod.standaloneProxyApi);
+    if (sub) unsub = sub(cb);
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
+}
 
 function normalizeProxyGroup(group: ProxyGroupDTO): ProxyGroupDTO {
   return {
@@ -34,6 +70,7 @@ function normalizeConnectionsSnapshot(
 export const ProxyApi: ProxyApiBridge = {
   async getStatus(): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getStatus();
     }
     return callBackend<ProxyRuntimeStatus>('ProxyService.GetStatus', {}, []);
@@ -41,6 +78,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async start(input?: ProxyStartInput): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.start(input);
     }
     const payload = input ?? {};
@@ -49,6 +87,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async stop(): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.stop();
     }
     return callBackend<ProxyRuntimeStatus>('ProxyService.Stop', {}, []);
@@ -56,6 +95,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async reload(): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.reload();
     }
     return callBackend<ProxyRuntimeStatus>('ProxyService.Reload', {}, []);
@@ -63,6 +103,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async setMode(mode: ProxyMode): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.setMode(mode);
     }
     return callBackend<ProxyRuntimeStatus>('ProxyService.SetMode', { mode }, [mode]);
@@ -70,6 +111,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async setSystemProxy(enabled: boolean): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.setSystemProxy(enabled);
     }
     return callBackend<ProxyRuntimeStatus>('ProxyService.SetSystemProxy', { enabled }, [enabled]);
@@ -80,6 +122,7 @@ export const ProxyApi: ProxyApiBridge = {
     profileId: string,
   ): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.selectProfile(sourceKind, profileId);
     }
     return callBackend<ProxyRuntimeStatus>(
@@ -91,6 +134,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async refreshBuiltinProfile(profileId: string): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       if (standaloneProxyApi.refreshBuiltinProfile) {
         return standaloneProxyApi.refreshBuiltinProfile(profileId);
       }
@@ -109,6 +153,7 @@ export const ProxyApi: ProxyApiBridge = {
     intervalMinutes: number,
   ): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       if (standaloneProxyApi.updateBuiltinProfileSettings) {
         return standaloneProxyApi.updateBuiltinProfileSettings(
           profileId,
@@ -127,6 +172,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async getGroups(): Promise<ProxyGroupDTO[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getGroups();
     }
     const list =
@@ -136,6 +182,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async selectGroupNode(group: string, node: string): Promise<ProxyGroupDTO[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.selectGroupNode(group, node);
     }
     const list =
@@ -149,6 +196,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async testNodeDelay(node: string, testUrl?: string, timeoutMs?: number): Promise<number> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.testNodeDelay(node, testUrl, timeoutMs);
     }
     const url = testUrl ?? '';
@@ -166,6 +214,7 @@ export const ProxyApi: ProxyApiBridge = {
     timeoutMs?: number,
   ): Promise<Record<string, number>> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.testGroupDelay(group, testUrl, timeoutMs);
     }
     const url = testUrl ?? '';
@@ -181,6 +230,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async getConnections(): Promise<ConnectionsSnapshotDTO> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getConnections();
     }
     const snap = await callBackend<ConnectionsSnapshotDTO | null>(
@@ -193,6 +243,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async closeConnection(id: string): Promise<void> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.closeConnection(id);
     }
     await callBackend('ProxyService.CloseConnection', { id }, [id]);
@@ -200,6 +251,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async closeAllConnections(): Promise<void> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.closeAllConnections();
     }
     await callBackend('ProxyService.CloseAllConnections', {}, []);
@@ -207,6 +259,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async getRules(): Promise<ProxyRuleDTO[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getRules();
     }
     return (await callBackend<ProxyRuleDTO[] | null>('ProxyService.GetRules', {}, [])) ?? [];
@@ -214,6 +267,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async getLogs(level?: ProxyLogLevel): Promise<ProxyLogEntry[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getLogs(level);
     }
     const lv = level ?? '';
@@ -225,6 +279,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async clearLogs(): Promise<void> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.clearLogs();
     }
     await callBackend('ProxyService.ClearLogs', {}, []);
@@ -234,6 +289,7 @@ export const ProxyApi: ProxyApiBridge = {
     targets?: ConnectivityCheckTarget[],
   ): Promise<ConnectivityCheckResult[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.runConnectivityChecks(targets);
     }
     const list = targets ?? [];
@@ -248,6 +304,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async runStunTest(server?: string): Promise<STUNCheckResult> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.runStunTest(server);
     }
     const target = server ?? '';
@@ -256,6 +313,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async listExternalProfiles(): Promise<ExternalProxyProfile[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.listExternalProfiles();
     }
     return (
@@ -269,6 +327,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async importExternalProfile(input: ProxyImportExternalInput): Promise<ExternalProxyProfile> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.importExternalProfile(input);
     }
     return callBackend<ExternalProxyProfile>('ProxyService.ImportExternalProfile', input, [input]);
@@ -276,6 +335,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async createManagedProfile(input: CreateManagedProfileInput): Promise<ExternalProxyProfile> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.createManagedProfile(input);
     }
     return callBackend<ExternalProxyProfile>('ProxyService.CreateManagedProfile', input, [input]);
@@ -283,6 +343,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async updateManagedProfile(input: UpdateManagedProfileInput): Promise<ExternalProxyProfile> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.updateManagedProfile(input);
     }
     return callBackend<ExternalProxyProfile>('ProxyService.UpdateManagedProfile', input, [input]);
@@ -290,6 +351,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async refreshRemoteProfile(id: string): Promise<ExternalProxyProfile> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.refreshRemoteProfile(id);
     }
     return callBackend<ExternalProxyProfile>('ProxyService.RefreshRemoteProfile', { id }, [id]);
@@ -297,6 +359,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async getProfileContent(id: string): Promise<string> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getProfileContent(id);
     }
     return (await callBackend<string | null>('ProxyService.GetProfileContent', { id }, [id])) ?? '';
@@ -304,6 +367,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async deleteExternalProfile(id: string): Promise<void> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.deleteExternalProfile(id);
     }
     await callBackend('ProxyService.DeleteExternalProfile', { id }, [id]);
@@ -311,6 +375,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async listSubscriptionProfiles(): Promise<ProxySubscriptionProfileOption[]> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       if (standaloneProxyApi.listSubscriptionProfiles) {
         return standaloneProxyApi.listSubscriptionProfiles();
       }
@@ -326,6 +391,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async getSettings(): Promise<LocalProxySettings> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.getSettings();
     }
     const raw = await callBackend<Partial<LocalProxySettingsSchema> | null>(
@@ -338,6 +404,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async saveSettings(settings: LocalProxySettings): Promise<LocalProxySettings> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       const saved = await standaloneProxyApi.saveSettings(settings);
       standalone.settings = {
         ...standalone.settings,
@@ -363,6 +430,7 @@ export const ProxyApi: ProxyApiBridge = {
     onProgress?: (progress: KernelDownloadProgress) => void;
   }): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.downloadKernel(opts);
     }
     const version = opts?.version ?? '';
@@ -387,6 +455,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async cancelKernelDownload(): Promise<void> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.cancelKernelDownload();
     }
     await callBackend('ProxyService.CancelKernelDownload', {}, []);
@@ -394,6 +463,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async importLocalKernel(srcPath: string): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.importLocalKernel(srcPath);
     }
     return callBackend<ProxyRuntimeStatus>('ProxyService.ImportLocalKernel', { srcPath }, [
@@ -403,6 +473,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async clearKernelCache(): Promise<void> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.clearKernelCache();
     }
     await callBackend('ProxyService.ClearKernelCache', {}, []);
@@ -410,6 +481,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   async pickLocalFile(opts?: { title?: string; filters?: string[] }): Promise<string | null> {
     if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.pickLocalFile ? standaloneProxyApi.pickLocalFile(opts) : null;
     }
     const title = opts?.title ?? '';
@@ -425,7 +497,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   subscribeStatus(cb: (status: ProxyRuntimeStatus) => void): () => void {
     if (detectRuntimeMode() === 'standalone') {
-      return standaloneProxyApi.subscribeStatus ? standaloneProxyApi.subscribeStatus(cb) : () => {};
+      return subscribeStandaloneProxy((api) => api.subscribeStatus, cb);
     }
     return subscribeEvent<ProxyRuntimeStatus>('proxy:status', (payload) => {
       if (payload && typeof payload === 'object') {
@@ -436,9 +508,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   subscribeTraffic(cb: (sample: ProxyTrafficSample) => void): () => void {
     if (detectRuntimeMode() === 'standalone') {
-      return standaloneProxyApi.subscribeTraffic
-        ? standaloneProxyApi.subscribeTraffic(cb)
-        : () => {};
+      return subscribeStandaloneProxy((api) => api.subscribeTraffic, cb);
     }
     return subscribeEvent<ProxyTrafficSample>('proxy:traffic', (payload) => {
       if (payload && typeof payload === 'object') {
@@ -449,9 +519,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   subscribeMemory(cb: (sample: ProxyMemorySample) => void): () => void {
     if (detectRuntimeMode() === 'standalone') {
-      return standaloneProxyApi.subscribeMemory
-        ? standaloneProxyApi.subscribeMemory(cb)
-        : () => {};
+      return subscribeStandaloneProxy((api) => api.subscribeMemory, cb);
     }
     return subscribeEvent<ProxyMemorySample>('proxy:memory', (payload) => {
       if (payload && typeof payload === 'object') {
@@ -464,9 +532,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   subscribeConnections(cb: (snapshot: ConnectionsSnapshotDTO) => void): () => void {
     if (detectRuntimeMode() === 'standalone') {
-      return standaloneProxyApi.subscribeConnections
-        ? standaloneProxyApi.subscribeConnections(cb)
-        : () => {};
+      return subscribeStandaloneProxy((api) => api.subscribeConnections, cb);
     }
     return subscribeEvent<ConnectionsSnapshotDTO>('proxy:connections', (payload) => {
       if (payload && typeof payload === 'object') {
@@ -477,7 +543,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   subscribeLogs(cb: (entry: ProxyLogEntry) => void): () => void {
     if (detectRuntimeMode() === 'standalone') {
-      return standaloneProxyApi.subscribeLogs ? standaloneProxyApi.subscribeLogs(cb) : () => {};
+      return subscribeStandaloneProxy((api) => api.subscribeLogs, cb);
     }
     return subscribeEvent<ProxyLogEntry>('proxy:log', (payload) => {
       if (payload && typeof payload === 'object') {
@@ -488,9 +554,7 @@ export const ProxyApi: ProxyApiBridge = {
 
   subscribeKernelProgress(cb: (progress: KernelDownloadProgress) => void): () => void {
     if (detectRuntimeMode() === 'standalone') {
-      return standaloneProxyApi.subscribeKernelProgress
-        ? standaloneProxyApi.subscribeKernelProgress(cb)
-        : () => {};
+      return subscribeStandaloneProxy((api) => api.subscribeKernelProgress, cb);
     }
     return subscribeEvent<KernelDownloadProgress>('proxy:kernel_progress', (payload) => {
       if (payload && typeof payload === 'object') {

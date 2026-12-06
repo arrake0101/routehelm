@@ -1,4 +1,4 @@
-import { normalizeFlowBinding, normalizeFlowFullDTO, normalizeFlowListItem, normalizeFlowRunDetail, normalizeFlowRunRecord, normalizeRunFlowResponse, normalizeTrustDiffReport, type CreateFlowRequest, type ExportFlowZipResult, type FlowBinding, type FlowFullDTO, type FlowListItemDTO, type FlowRunDetailDTO, type FlowRunRecord, type FlowRunStepRecord, type FlowSchedule, type FlowTemplateMeta, type FlowTrust, type ImportFlowZipRequest, type ImportFlowZipResult, type LocalPreflightResult, type ResolveFlowChoiceRequest, type RunFlowRequest, type RunFlowResponse, type TrustDiffReport, type UpdateFlowMetaRequest, type WriteFlowFileRequest } from '../flow-types';
+import { normalizeFlowBinding, normalizeFlowFullDTO, normalizeFlowListItem, normalizeFlowRunDetail, normalizeFlowRunRecord, normalizeRunFlowResponse, normalizeTrustDiffReport, type CreateFlowRequest, type ExportFlowZipResult, type FlowBinding, type FlowFullDTO, type FlowListItemDTO, type FlowRunDetailDTO, type FlowRunRecord, type FlowRunStepRecord, type FlowSchedule, type FlowTemplateMeta, type FlowTrust, type ImportFlowZipRequest, type ImportFlowZipResult, type LocalPreflightResult, type ResolveFlowChoiceRequest, type RunFlowRequest, type RunFlowResponse, type TrustDiffReport, type WriteFlowFileRequest } from '../flow-types';
 import { detectRuntimeMode, callBackend, standalone, loadStandaloneRuntime, emitStandalone } from './shared';
 
 export const FlowApi = {
@@ -57,22 +57,6 @@ export const FlowApi = {
       codeDigest: created.detail.summary.codeDigest,
     });
     return created;
-  },
-
-  async updateFlowMeta(req: UpdateFlowMetaRequest): Promise<FlowFullDTO> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return normalizeFlowFullDTO(
-        await callBackend<FlowFullDTO>('FlowService.UpdateFlowMeta', req, [req]),
-      );
-    }
-    const rt = await loadStandaloneRuntime();
-    const updated = normalizeFlowFullDTO(rt.standaloneFlowUpdateMeta(req));
-    emitStandalone('flow:updated', {
-      slug: updated.detail.summary.slug,
-      action: 'updated',
-      codeDigest: updated.detail.summary.codeDigest,
-    });
-    return updated;
   },
 
   async deleteFlow(slug: string): Promise<void> {
@@ -453,19 +437,6 @@ export const FlowApi = {
       return;
     }
     emitStandalone('flow:run', { eventType: 'flow:run_finished', runId, status: 'canceled' });
-  },
-
-  async listRuns(slug = '', limit = 30): Promise<FlowRunRecord[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      const list =
-        (await callBackend<FlowRunRecord[] | null>('FlowService.ListRuns', { slug, limit }, [
-          slug,
-          limit,
-        ])) ?? [];
-      return list.map(normalizeFlowRunRecord);
-    }
-    const rt = await loadStandaloneRuntime();
-    return rt.standaloneFlowListRuns(slug, limit).map(normalizeFlowRunRecord);
   },
 
   async getRunDetail(runId: string): Promise<FlowRunDetailDTO> {

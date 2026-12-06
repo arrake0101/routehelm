@@ -686,30 +686,28 @@ func TestAgentSessionRenameHTTPBridgeRoutes(t *testing.T) {
 		t.Fatalf("unexpected RPC RenameSession response: %s (%v)", rpcRec.Body.String(), err)
 	}
 
-	// 2. POST /api/agent/sessions/rename
-	restBody, _ := json.Marshal(map[string]string{"sessionId": sess.ID, "title": "REST\nRenamed\tChat"})
-	restReq := httptest.NewRequest(http.MethodPost, "/api/agent/sessions/rename", bytes.NewReader(restBody))
-	restRec := httptest.NewRecorder()
-	handler.ServeHTTP(restRec, restReq)
-	if restRec.Code != http.StatusOK {
-		t.Fatalf("REST rename HTTP %d: %s", restRec.Code, restRec.Body.String())
+	sanitizedBody, _ := json.Marshal(map[string]string{"sessionId": sess.ID, "title": "REST\nRenamed\tChat"})
+	sanitizedReq := httptest.NewRequest(http.MethodPost, "/api/rpc/AgentService.RenameSession", bytes.NewReader(sanitizedBody))
+	sanitizedRec := httptest.NewRecorder()
+	handler.ServeHTTP(sanitizedRec, sanitizedReq)
+	if sanitizedRec.Code != http.StatusOK {
+		t.Fatalf("RPC rename HTTP %d: %s", sanitizedRec.Code, sanitizedRec.Body.String())
 	}
-	var restOut struct {
+	var sanitizedOut struct {
 		Result agent.SessionDTO `json:"result"`
 	}
-	if err := json.Unmarshal(restRec.Body.Bytes(), &restOut); err != nil || restOut.Result.Title != "REST Renamed Chat" {
-		t.Fatalf("unexpected REST rename response: %s (%v)", restRec.Body.String(), err)
+	if err := json.Unmarshal(sanitizedRec.Body.Bytes(), &sanitizedOut); err != nil || sanitizedOut.Result.Title != "REST Renamed Chat" {
+		t.Fatalf("unexpected RPC rename response: %s (%v)", sanitizedRec.Body.String(), err)
 	}
 
-	// 3. Invalid empty title -> 400; unknown session -> 404
-	badReq := httptest.NewRequest(http.MethodPost, "/api/agent/sessions/rename", bytes.NewReader([]byte(`{"sessionId":"`+sess.ID+`","title":"   "}`)))
+	badReq := httptest.NewRequest(http.MethodPost, "/api/rpc/AgentService.RenameSession", bytes.NewReader([]byte(`{"sessionId":"`+sess.ID+`","title":"   "}`)))
 	badRec := httptest.NewRecorder()
 	handler.ServeHTTP(badRec, badReq)
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected HTTP 400 on empty title, got %d: %s", badRec.Code, badRec.Body.String())
 	}
 
-	missReq := httptest.NewRequest(http.MethodPost, "/api/agent/sessions/rename", bytes.NewReader([]byte(`{"sessionId":"sess_missing","title":"Ok"}`)))
+	missReq := httptest.NewRequest(http.MethodPost, "/api/rpc/AgentService.RenameSession", bytes.NewReader([]byte(`{"sessionId":"sess_missing","title":"Ok"}`)))
 	missRec := httptest.NewRecorder()
 	handler.ServeHTTP(missRec, missReq)
 	if missRec.Code != http.StatusNotFound {

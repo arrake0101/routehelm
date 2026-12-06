@@ -23,8 +23,6 @@ import {
   type ConnectCFServerMonitorResult,
   type DeployCFServerMonitorRequest,
   type DeployCFServerMonitorResult,
-  type DeployCloudflareHubRequest,
-  type DeployCloudflareHubResult,
   type DeployHostHubRequest,
   type DeployHostHubResult,
   type DeployProbeToHostsRequest,
@@ -398,50 +396,6 @@ export function standaloneSaveHubConfig(cfg: ProbeHubSettings): ProbeHubSettings
     lastError: '',
   };
   return deepClone(st.config);
-}
-
-export function standaloneDeployCloudflareHub(
-  req: DeployCloudflareHubRequest,
-): DeployCloudflareHubResult {
-  const st = getState();
-  const acct = req.accountId.trim();
-  if (!acct) throw new Error('Cloudflare Account ID is required');
-  if (!req.apiToken?.trim() && !req.tokenSecretRef?.trim() && !st.config.cfTokenSecretRef) {
-    throw new Error('Cloudflare API Token is required');
-  }
-  const workerName = (req.workerName || st.config.cfWorkerName || DEFAULT_PROBE_WORKER_NAME).trim();
-  const workerUrl = req.customDomain?.trim()
-    ? req.customDomain.trim()
-    : `https://${workerName}.${acct.slice(0, 8)}.workers.dev`;
-  st.config = {
-    ...st.config,
-    cfAccountId: acct,
-    cfTokenSecretRef: req.tokenSecretRef?.trim() || st.config.cfTokenSecretRef || 'vault://probe/cf_api_token',
-    cfWorkerName: workerName,
-    cfWorkerUrl: workerUrl,
-    cfCustomDomain: req.customDomain?.trim() || '',
-    writeSecretRef: st.config.writeSecretRef || 'vault://probe/hub_write_master',
-    readSecretRef: st.config.readSecretRef || 'vault://probe/hub_read_token',
-  };
-  const now = new Date().toISOString();
-  st.status = {
-    ...standaloneGetHubStatus(),
-    activeBackend: st.config.mode === 'host' ? 'host' : 'cloudflare',
-    activeEndpoint: st.config.mode === 'host' ? (st.config.fallbackPublicBaseUrl || workerUrl) : workerUrl,
-    connectionState: 'connected',
-    lastPushAt: now,
-    lastError: '',
-  };
-  return {
-    ok: true,
-    workerUrl,
-    healthOk: true,
-    writeSecretRef: st.config.writeSecretRef,
-    readSecretRef: st.config.readSecretRef,
-    tokenSecretRef: st.config.cfTokenSecretRef,
-    message: 'Cloudflare Worker + ProbeHubDO (SQLite) deployed and /healthz verified',
-    status: deepClone(st.status),
-  };
 }
 
 export function standaloneDeployHostHub(req: DeployHostHubRequest): DeployHostHubResult {

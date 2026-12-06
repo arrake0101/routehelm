@@ -23,7 +23,6 @@ import type {
   RunFlowRequest,
   RunFlowResponse,
   TrustDiffReport,
-  UpdateFlowMetaRequest,
   WriteFlowFileRequest,
 } from './flow-types';
 
@@ -33,7 +32,6 @@ export {
   standaloneClearDeployCFToken,
   standaloneConnectCFServerMonitor,
   standaloneDeployCFServerMonitor,
-  standaloneDeployCloudflareHub,
   standaloneDeployHostHub,
   standaloneDeployProbeToHosts,
   standaloneGetAllTelemetry,
@@ -317,42 +315,6 @@ export function standaloneFlowCreateFlow(req: CreateFlowRequest): FlowFullDTO {
   if (req.files) Object.assign(rec.files, req.files);
   standaloneFlows.set(slug, rec);
   return standaloneFlowGetFlow(slug);
-}
-
-export function standaloneFlowUpdateMeta(req: UpdateFlowMetaRequest): FlowFullDTO {
-  const rec = standaloneFlows.get(req.slug);
-  if (!rec) throw new Error(`Flow not found: ${req.slug}`);
-  if (req.recordUndo) {
-    rec.undoSnapshot = { ...rec.files };
-    rec.dto.detail.summary.hasUndo = true;
-  }
-  if (req.patch.name) {
-    rec.dto.detail.summary.name = req.patch.name;
-    rec.dto.detail.spec.name = req.patch.name;
-  }
-  if (req.patch.description !== undefined && req.patch.description !== null) {
-    rec.dto.detail.summary.description = req.patch.description;
-    rec.dto.detail.spec.description = req.patch.description;
-  }
-  if (req.patch.stepPatches?.length) {
-    for (const sp of req.patch.stepPatches) {
-      const target = rec.dto.detail.spec.steps.find((s) => s.id === sp.id);
-      if (!target) continue;
-      if (sp.title !== undefined && sp.title !== null) target.title = sp.title;
-      if (sp.enabled !== undefined && sp.enabled !== null) target.enabled = sp.enabled;
-      if (sp.onError !== undefined && sp.onError !== null) target.onError = sp.onError;
-      if (sp.when !== undefined && sp.when !== null) target.when = sp.when;
-      if (sp.params) target.params = sp.replaceParams ? { ...sp.params } : { ...(target.params ?? {}), ...sp.params };
-    }
-  }
-  if (req.patch.addSteps?.length) rec.dto.detail.spec.steps.push(...req.patch.addSteps);
-  if (req.patch.removeSteps?.length) {
-    const rm = new Set(req.patch.removeSteps);
-    rec.dto.detail.spec.steps = rec.dto.detail.spec.steps.filter((s) => !rm.has(s.id));
-  }
-  rec.dto.detail.summary.stepCount = rec.dto.detail.spec.steps.length;
-  rec.dto.detail.summary.modTime = new Date().toISOString();
-  return standaloneFlowGetFlow(req.slug);
 }
 
 export function standaloneFlowDelete(slug: string): void {
@@ -687,10 +649,6 @@ export function standaloneFlowRun(req: RunFlowRequest): RunFlowResponse {
       reusedPrior: Boolean(req.onlyStepId || req.startFromStepId || priorDefs.length > 0),
     },
   };
-}
-
-export function standaloneFlowListRuns(slug: string, limit = 30): FlowRunRecord[] {
-  return (standaloneFlows.get(slug)?.dto.runs ?? []).slice(0, limit);
 }
 
 export function standaloneFlowGetRunDetail(runId: string): FlowRunDetailDTO {

@@ -1,4 +1,4 @@
-import type { AgentExportResult, AgentHITLState, AgentSession, AgentSessionCategory, AgentSessionDetail, AirlockHit, AirlockPreviewResult, CapabilityMeta, CatalogModel, MagpieStatus, ModelsDevCatalog, MultiHostExecMode, MultiHostFailPolicy, MultiHostHostStatus, OpenSetupSessionInput, OpenSetupSessionResult, ResolveSecretInputPayload, SecretPromptState, SendMessageAck, SendMessageInput, UIMessage, UIMessagePart } from '../agent-types';
+import type { AgentExportResult, AgentHITLState, AgentSession, AgentSessionCategory, AgentSessionDetail, AirlockHit, AirlockPreviewResult, CapabilityMeta, MagpieStatus, ModelsDevCatalog, MultiHostExecMode, MultiHostFailPolicy, MultiHostHostStatus, OpenSetupSessionInput, OpenSetupSessionResult, ResolveSecretInputPayload, SecretPromptState, SendMessageAck, SendMessageInput, UIMessage, UIMessagePart } from '../agent-types';
 import type { AgentSessionUpdatedPayload, PreviewPromptAirlockOptions } from './types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, scrubStandalone, LogsApi } from './shared';
 import { buildStandaloneSetupInbox } from './setup-helpers';
@@ -305,30 +305,6 @@ export const AgentApi = {
       return callBackend<ModelsDevCatalog>('AgentService.ListCatalogProviders', {}, []);
     }
     return standalone.agentCatalog;
-  },
-
-  async searchModels(query = '', providerId = ''): Promise<CatalogModel[]> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return (
-        (await callBackend<CatalogModel[] | null>(
-          'AgentService.SearchModels',
-          { query, providerId },
-          [query, providerId],
-        )) ?? []
-      );
-    }
-    const q = query.trim().toLowerCase();
-    const pf = providerId.trim().toLowerCase();
-    const out: CatalogModel[] = [];
-    for (const p of standalone.agentCatalog.providers) {
-      if (pf && p.id.toLowerCase() !== pf) continue;
-      for (const m of p.models) {
-        if (!q || m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q) || p.name.toLowerCase().includes(q)) {
-          out.push(m);
-        }
-      }
-    }
-    return out;
   },
 
   async listCapabilities(): Promise<CapabilityMeta[]> {

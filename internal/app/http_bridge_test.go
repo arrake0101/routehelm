@@ -99,18 +99,11 @@ func TestHTTPBridgeEndToEndFlow(t *testing.T) {
 
 	srv, _ := newTestBridgeServer(t, deps, nil)
 
-	// 1. Health check & /wails/custom.js 200
 	resp, err := http.Get(srv.URL + "/api/health")
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("health check failed: %v %+v", err, resp)
 	}
 	_ = resp.Body.Close()
-
-	headResp, err := http.Head(srv.URL + "/wails/custom.js")
-	if err != nil || headResp.StatusCode != http.StatusOK {
-		t.Fatalf("HEAD /wails/custom.js failed: %v %+v", err, headResp)
-	}
-	_ = headResp.Body.Close()
 
 	// 2. Store provider credential via VaultService RPC
 	storeRes := callRPC(t, srv.URL, "VaultService.StoreCredential", StoreCredentialInput{
@@ -1144,8 +1137,7 @@ func TestHTTPBridgeAgentRewindEndpoint(t *testing.T) {
 		t.Fatalf("AppendChatMessage a2: %v", err)
 	}
 
-	// 1. Unauthenticated REST rewind -> 401
-	unauthResp, err := http.Post(srv.URL+"/api/agent/sessions/"+sess.ID+"/rewind", "application/json", strings.NewReader(`{"fromMessageId":"`+u2.ID+`"}`))
+	unauthResp, err := http.Post(srv.URL+"/api/rpc/AgentService.RewindSession", "application/json", strings.NewReader(`{"sessionId":"`+sess.ID+`","fromMessageId":"`+u2.ID+`"}`))
 	if err != nil {
 		t.Fatalf("unauth POST rewind: %v", err)
 	}
@@ -1154,33 +1146,20 @@ func TestHTTPBridgeAgentRewindEndpoint(t *testing.T) {
 		t.Fatalf("expected 401 for unauthenticated rewind, got %d", unauthResp.StatusCode)
 	}
 
-	// 2. Authenticated REST POST /api/agent/sessions/{id}/rewind -> 200 with [U1, A1]
-	restResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/agent/sessions/"+sess.ID+"/rewind", []byte(`{"fromMessageId":"`+u2.ID+`"}`))
-	if err != nil {
-		t.Fatalf("auth POST rewind: %v", err)
-	}
-	defer restResp.Body.Close()
-	if restResp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(restResp.Body)
-		t.Fatalf("expected 200 from REST rewind, got %d (%s)", restResp.StatusCode, string(raw))
-	}
-	var restPayload map[string]any
-	if err := json.NewDecoder(restResp.Body).Decode(&restPayload); err != nil {
-		t.Fatalf("decode REST rewind: %v", err)
-	}
-	resMap := restPayload["result"].(map[string]any)
-	msgsList := resMap["messages"].([]any)
+	firstRPCRes := callRPC(t, srv.URL, "AgentService.RewindSession", map[string]string{
+		"sessionId":     sess.ID,
+		"fromMessageId": u2.ID,
+	}, http.StatusOK)
+	msgsList := firstRPCRes["result"].(map[string]any)["messages"].([]any)
 	if len(msgsList) != 2 {
-		t.Fatalf("expected 2 messages remaining after REST rewind, got %d (%+v)", len(msgsList), msgsList)
+		t.Fatalf("expected 2 messages remaining after RPC rewind to U2, got %d (%+v)", len(msgsList), msgsList)
 	}
 
-	// 3. RPC AgentService.RewindSession missing message -> 404 not_found
 	_ = callRPC(t, srv.URL, "AgentService.RewindSession", map[string]string{
 		"sessionId":     sess.ID,
 		"fromMessageId": "msg_missing_404",
 	}, http.StatusNotFound)
 
-	// 4. RPC AgentService.RewindSession rewinding to U1 -> 200 with 0 messages
 	rpcRes := callRPC(t, srv.URL, "AgentService.RewindSession", map[string]string{
 		"sessionId":     sess.ID,
 		"fromMessageId": u1.ID,
@@ -1190,7 +1169,6 @@ func TestHTTPBridgeAgentRewindEndpoint(t *testing.T) {
 		t.Fatalf("expected 0 messages remaining after rewinding to U1, got %d", len(rpcMsgs))
 	}
 
-	// 5. Unknown subpath under /api/agent/sessions/ -> 404
 	badRouteResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/agent/sessions/"+sess.ID+"/unknown", []byte(`{}`))
 	if err != nil {
 		t.Fatalf("POST unknown route: %v", err)
@@ -1263,16 +1241,15 @@ func TestHTTPBridgeSubscriptionV4AndAgentIntegration(t *testing.T) {
 	savedProf := savedProfRPC["result"].(map[string]any)
 	profID := savedProf["id"].(string)
 
-	unauthResp, err := http.Post(srv.URL+"/api/subscriptions/test-connectivity", "application/json", strings.NewReader(`{"profileId":"`+profID+`"}`))
+	unauthResp, err := http.Post(srv.URL+"/api/rpc/SubscriptionService.TestProfileConnectivity", "application/json", strings.NewReader(`{"profileId":"`+profID+`"}`))
 	if err != nil {
-		t.Fatalf("unauth POST /api/subscriptions/test-connectivity: %v", err)
+		t.Fatalf("unauth POST SubscriptionService.TestProfileConnectivity: %v", err)
 	}
 	_ = unauthResp.Body.Close()
 	if unauthResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on unauthenticated /api/subscriptions/test-connectivity, got %d", unauthResp.StatusCode)
+		t.Fatalf("expected 401 on unauthenticated SubscriptionService.TestProfileConnectivity, got %d", unauthResp.StatusCode)
 	}
 
-	// Missing profile -> 404 not_found
 	_ = callRPC(t, srv.URL, "SubscriptionService.TestProfileConnectivity", map[string]any{
 		"profileId": "sp_nonexistent_404",
 	}, http.StatusNotFound)
@@ -1285,30 +1262,11 @@ func TestHTTPBridgeSubscriptionV4AndAgentIntegration(t *testing.T) {
 		t.Fatalf("expected compileOk=true from SubscriptionService.TestProfileConnectivity, got %+v", connRes)
 	}
 
-	restConnResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/subscriptions/test-connectivity", []byte(`{"profileId":"`+profID+`"}`))
-	if err != nil {
-		t.Fatalf("POST /api/subscriptions/test-connectivity: %v", err)
-	}
-	defer restConnResp.Body.Close()
-	if restConnResp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(restConnResp.Body)
-		t.Fatalf("expected 200 from /api/subscriptions/test-connectivity, got %d (%s)", restConnResp.StatusCode, string(raw))
-	}
-
-	// 4. REST /api/subscriptions/simulate-route -> 200 direct on ToDesk.exe
-	simResp, err := doAuthPost(http.DefaultClient, srv.URL, "/api/subscriptions/simulate-route", []byte(`{"routingProfileId":"rp_official_tiered","target":"ToDesk.exe","queryType":"A"}`))
-	if err != nil {
-		t.Fatalf("POST /api/subscriptions/simulate-route: %v", err)
-	}
-	defer simResp.Body.Close()
-	if simResp.StatusCode != http.StatusOK {
-		raw, _ := io.ReadAll(simResp.Body)
-		t.Fatalf("expected 200 from /api/subscriptions/simulate-route, got %d (%s)", simResp.StatusCode, string(raw))
-	}
-	var simPayload map[string]any
-	if err := json.NewDecoder(simResp.Body).Decode(&simPayload); err != nil {
-		t.Fatalf("decode simulate-route: %v", err)
-	}
+	simPayload := callRPC(t, srv.URL, "SubscriptionService.SimulateRoute", map[string]any{
+		"routingProfileId": "rp_official_tiered",
+		"target":           "ToDesk.exe",
+		"queryType":        "A",
+	}, http.StatusOK)
 	simResult := simPayload["result"].(map[string]any)
 	if simResult["targetSlot"] != "direct" {
 		t.Fatalf("expected ToDesk.exe to hit direct slot, got %+v", simResult)

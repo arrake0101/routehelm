@@ -1,12 +1,11 @@
 import { ensureLocaleLoaded, persistLocaleHint, registerExternalLocale, type LocaleInfo } from '../i18n';
 import { applyOpsToSettings, diffSettings, validateSettingsClient, type ConnectorConfig, type PatchOutcome, type PatchRequest, type Settings, type SetupInboxStatus, type ThemeImportResult, type ThemePreset, type ThemeSlice, type VerifyConnectorKeyInput, type VerifyConnectorKeyResult, type WCAGReport } from '../settings-schema';
-import { standaloneProxyApi } from '../proxy-standalone';
 import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from '../theme';
 import type { DataDirInfoDTO, LegacyImportReport, ManagedSingBoxInfo, MigrateDataDirResult } from '../flow-types';
 import type { CredentialMeta, CredentialRefUsage, StoreCredentialInput, UpsertConnectorInput } from './types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, applyStandalonePatch, LogsApi } from './shared';
 import { STANDALONE_BUILTIN_CONNECTORS, buildStandaloneSetupInbox, normalizeSetupInboxStatus, normalizeVerifyConnectorKeyResult, validateStandaloneConnectorSecretFormat, recordStandaloneSetupAudit } from './setup-helpers';
-import { ProxyApi } from './proxy';
+import { ProxyApi, loadProxyStandalone } from './proxy';
 
 export const SettingsApi = {
   async get(): Promise<Settings> {
@@ -239,6 +238,7 @@ export const SettingsApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ManagedSingBoxInfo>('SettingsService.GetManagedSingBoxStatus', {}, []);
     }
+    const { standaloneProxyApi } = await loadProxyStandalone();
     const st = await standaloneProxyApi.getStatus();
     standalone.singBoxInfo = {
       ...standalone.singBoxInfo,
@@ -352,6 +352,7 @@ export const SettingsApi = {
 
     // E4: Direct network timeout -> offer retry via local proxy
     if (cleaned.includes('timeout') && !input.useLocalProxy) {
+      const { standaloneProxyApi } = await loadProxyStandalone();
       const proxySt = await standaloneProxyApi.getStatus();
       const listen = proxySt.mixedListen || `127.0.0.1:${proxySt.mixedPort || 7897}`;
       return {

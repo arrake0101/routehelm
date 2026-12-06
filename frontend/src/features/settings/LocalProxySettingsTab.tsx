@@ -34,7 +34,7 @@ import {
   Progress,
   Switch,
 } from '@/components/ui';
-import { standaloneProxyApi } from '@/lib/proxy-standalone';
+import { ProxyApi } from '@/lib/bridge';
 import {
   DEFAULT_LOCAL_PROXY_SETTINGS,
   formatBytesAscii,
@@ -76,7 +76,7 @@ function sourceBadgeLabel(source: string, locale: string): string {
 
 export function LocalProxySettingsTab({
   locale,
-  api = standaloneProxyApi,
+  api = ProxyApi,
   syncedSettings,
   onStatusMutated,
   onSettingsSaved,

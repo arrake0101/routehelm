@@ -231,17 +231,6 @@ export const ShellApi = {
     };
   },
 
-  async requestQuit(): Promise<QuitGuardStatus> {
-    if (detectRuntimeMode() !== 'standalone') {
-      return callBackend<QuitGuardStatus>('ShellService.RequestQuit', {}, []);
-    }
-    const st = await ShellApi.canQuit();
-    if (!st.allowed) {
-      emitStandalone('shell:quit_blocked', st);
-    }
-    return st;
-  },
-
   async minimizeToTray(): Promise<void> {
     if (detectRuntimeMode() !== 'standalone') {
       await callBackend<void>('ShellService.MinimizeToTray', {}, []);
