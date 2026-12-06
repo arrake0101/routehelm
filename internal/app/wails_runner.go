@@ -2,8 +2,8 @@ package app
 
 import (
 	"context"
-	"embed"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -231,7 +231,7 @@ func buildTrayTooltip(deps *Deps) string {
 	return fmt.Sprintf("RouteHelm · Hosts %d/%d online · Probe %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
 }
 
-func RunWails(deps *Deps, assets embed.FS, trayIcon []byte) error {
+func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 	webView2Path := strings.TrimSpace(deps.Paths.WebView2Dir)
 	if webView2Path == "" && strings.TrimSpace(deps.Paths.CacheDir) != "" {
 		webView2Path = filepath.Join(deps.Paths.CacheDir, "webview2")

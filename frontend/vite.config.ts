@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
@@ -85,6 +86,48 @@ function lucideDirectImportsPlugin(): Plugin {
 }
 
 const vitePort = Number(process.env.WAILS_VITE_PORT) || 9245;
+
+function emitPackedEmbedBundlePlugin(): Plugin {
+  let isProd = false;
+  return {
+    name: 'routehelm-pack-embed-bundle',
+    apply: 'build',
+    configResolved(config) {
+      isProd = config.mode === 'production';
+    },
+    closeBundle() {
+      if (!isProd) return;
+      const distDir = path.resolve(__dirname, 'dist');
+      if (!fs.existsSync(distDir)) return;
+      const entries: Array<{ rel: string; data: Buffer }> = [];
+      const walk = (dir: string) => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) walk(full);
+          else {
+            const rel = 'frontend/dist/' + path.relative(distDir, full).replace(/\\/g, '/');
+            entries.push({ rel, data: fs.readFileSync(full) });
+          }
+        }
+      };
+      walk(distDir);
+      entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+      const parts: Buffer[] = [Buffer.from('RHPK', 'ascii')];
+      for (const e of entries) {
+        const nameBuf = Buffer.from(e.rel, 'utf8');
+        const nameLen = Buffer.allocUnsafe(4);
+        nameLen.writeUInt32BE(nameBuf.length, 0);
+        const dataLen = Buffer.allocUnsafe(4);
+        dataLen.writeUInt32BE(e.data.length, 0);
+        parts.push(nameLen, nameBuf, dataLen, e.data);
+      }
+      const gz = zlib.gzipSync(Buffer.concat(parts), { level: 9 });
+      const outDir = path.resolve(__dirname, 'dist-embed');
+      fs.mkdirSync(outDir, { recursive: true });
+      fs.writeFileSync(path.join(outDir, 'assets.rhpack.gz'), gz);
+    },
+  };
+}
 
 export default defineConfig({
   server: {
@@ -221,5 +264,6 @@ export default defineConfig({
     lucideDirectImportsPlugin(),
     tailwindcss(),
     ...(useWailsPlugin ? [wails('./bindings')] : []),
+    emitPackedEmbedBundlePlugin(),
   ],
 });
