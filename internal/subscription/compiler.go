@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -49,20 +48,20 @@ type Compiler interface {
 }
 
 var reservedOutboundTags = map[string]bool{
-	"Strict":           true,
-	"Quality":          true,
-	"Proxy":            true,
-	"Download":         true,
-	"Direct":           true,
-	"DIRECT":           true,
-	"REJECT":           true,
-	"direct":           true,
-	"block":            true,
-	"dns":              true,
-	RelaySelectorTag:   true,
-	GlobalSelectorTag:  true,
-	"Relay":            true,
-	"Global":           true,
+	"Strict":          true,
+	"Quality":         true,
+	"Proxy":           true,
+	"Download":        true,
+	"Direct":          true,
+	"DIRECT":          true,
+	"REJECT":          true,
+	"direct":          true,
+	"block":           true,
+	"dns":             true,
+	RelaySelectorTag:  true,
+	GlobalSelectorTag: true,
+	"Relay":           true,
+	"Global":          true,
 }
 
 func compilerForFormat(format, homeDir string) (Compiler, error) {
@@ -2190,110 +2189,6 @@ func runSingBoxValidationGate(
 		return "sing-box", false, "sing-box check failed: " + msg
 	}
 	return "sing-box", true, fmt.Sprintf("Verified by local `sing-box check -c` (%s)", src)
-}
-
-// ValidateSingBox112Config enforces sing-box 1.12+ / 1.14+ structural compliance:
-//   - valid JSON with non-empty unique-tagged outbounds;
-//   - ZERO `"detour": "direct"` anywhere (fatal in sing-box 1.12+!);
-//   - ZERO legacy `block` / `dns` outbound types;
-//   - non-empty selector outbounds;
-//   - valid detour target references;
-//   - mobile TUN inbound enforces MTU == 1400 (or explicitly configured positive MTU <= 1500).
-func ValidateSingBox112Config(rawJSON []byte, expectMobileMTU bool) error {
-	var doc map[string]any
-	if err := json.Unmarshal(rawJSON, &doc); err != nil {
-		return fmt.Errorf("invalid sing-box JSON: %w", err)
-	}
-	if err := checkNoDirectDetour(doc); err != nil {
-		return err
-	}
-	rawOutbounds, ok := doc["outbounds"].([]any)
-	if !ok || len(rawOutbounds) == 0 {
-		return errors.New("sing-box config must contain at least one outbound")
-	}
-	tags := make(map[string]bool, len(rawOutbounds))
-	for i, item := range rawOutbounds {
-		ob, ok := item.(map[string]any)
-		if !ok {
-			return fmt.Errorf("outbound[%d] must be an object", i)
-		}
-		tp := strings.ToLower(strings.TrimSpace(strFromAny(ob["type"])))
-		tag := strings.TrimSpace(strFromAny(ob["tag"]))
-		if tag == "" {
-			return fmt.Errorf("outbound[%d] missing tag", i)
-		}
-		if tags[tag] {
-			return fmt.Errorf("duplicate outbound tag %q", tag)
-		}
-		tags[tag] = true
-		if tp == "block" || tp == "dns" {
-			return fmt.Errorf("outbound %q uses deprecated sing-box 1.11 type %q (use route rule action instead)", tag, tp)
-		}
-		if tp == "selector" || tp == "urltest" {
-			members, _ := ob["outbounds"].([]any)
-			if len(members) == 0 {
-				return fmt.Errorf("selector outbound %q cannot have empty outbounds list", tag)
-			}
-		}
-	}
-	for _, item := range rawOutbounds {
-		ob, _ := item.(map[string]any)
-		if det := strings.TrimSpace(strFromAny(ob["detour"])); det != "" && !tags[det] {
-			return fmt.Errorf("outbound %q references unknown detour tag %q", strFromAny(ob["tag"]), det)
-		}
-	}
-	if dnsObj, ok := doc["dns"].(map[string]any); ok {
-		if servers, ok := dnsObj["servers"].([]any); ok {
-			for i, item := range servers {
-				srv, ok := item.(map[string]any)
-				if !ok {
-					continue
-				}
-				if _, hasAddr := srv["address"]; hasAddr {
-					return fmt.Errorf(`sing-box 1.14+ violation: dns.servers[%d] uses legacy "address" field (use typed "type"/"server" format instead)`, i)
-				}
-			}
-		}
-	}
-	if expectMobileMTU {
-		if inbs, ok := doc["inbounds"].([]any); ok {
-			for _, it := range inbs {
-				inb, _ := it.(map[string]any)
-				if strings.EqualFold(strFromAny(inb["type"]), "tun") {
-					mtu := intFromAny(inb["mtu"])
-					if mtu < 1280 || mtu > 1500 {
-						return fmt.Errorf("singbox_mobile tun inbound must set mtu in [1280..1500], got %d", mtu)
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func checkNoDirectDetour(v any) error {
-	switch x := v.(type) {
-	case map[string]any:
-		for _, key := range []string{"detour", "download_detour", "external_ui_download_detour"} {
-			if det, ok := x[key].(string); ok {
-				if strings.EqualFold(strings.TrimSpace(det), "direct") {
-					return fmt.Errorf(`sing-box 1.12+ violation: forbidden %q: "direct" detected`, key)
-				}
-			}
-		}
-		for _, child := range x {
-			if err := checkNoDirectDetour(child); err != nil {
-				return err
-			}
-		}
-	case []any:
-		for _, child := range x {
-			if err := checkNoDirectDetour(child); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // StripJSONC strips // line comments, /* block comments */, and trailing commas from JSONC text

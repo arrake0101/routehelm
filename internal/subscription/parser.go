@@ -1,19 +1,16 @@
 package subscription
 
 import (
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"gopkg.in/yaml.v3"
 	"math"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-
-	"gopkg.in/yaml.v3"
+	"unsafe"
 )
 
 // ParsedNode holds the normalized, secret-separated representation of one parsed proxy node.
@@ -81,6 +78,19 @@ var (
 	reMultiplierLabel  = regexp.MustCompile(`倍率\s*[:：]?\s*(\d+(?:\.\d+)?)`)
 	reMultiplierXTrail = regexp.MustCompile(`(?i)(?:^|[^0-9a-z.])(\d+(?:\.\d+)?)x(?:$|[^0-9a-z.])`)
 	reMultiplierXLead  = regexp.MustCompile(`(?i)(?:^|[^0-9a-z.])x(\d+(?:\.\d+)?)(?:$|[^0-9a-z.])`)
+
+	multiplierRegexes = []*regexp.Regexp{
+		reMultiplierLabel,
+		reMultiplierBei,
+		reMultiplierCrossL,
+		reMultiplierCrossT,
+		reMultiplierXTrail,
+		reMultiplierXLead,
+	}
+	multiplierASCIIRegexes = []*regexp.Regexp{
+		reMultiplierXTrail,
+		reMultiplierXLead,
+	}
 )
 
 func parseTrafficSizeBytes(numStr, unitStr string) int64 {
@@ -191,36 +201,69 @@ func ExtractQuotaFromNoticeNodes(nodes []ParsedNode, existing UserInfoQuota) Use
 
 // ExtractRateMultiplier extracts an optional billing rate multiplier (e.g. "0.5x", "1.5x", "2x", "x2", "2倍", "×2")
 // from a remote proxy node name. Returns "" for 1x or unmarked nodes.
+var multFastSkip = func() [256]bool {
+	var t [256]bool
+	for i := 0; i < 0x80; i++ {
+		t[i] = true
+	}
+	t['x'] = false
+	t['X'] = false
+	return t
+}()
+
 func ExtractRateMultiplier(name string) string {
-	s := strings.TrimSpace(name)
+	for i := 0; i < len(name); i++ {
+		if !multFastSkip[name[i]] {
+			return extractRateMultiplierSlow(name)
+		}
+	}
+	return ""
+}
+
+func extractRateMultiplierSlow(name string) string {
+	s := trimSpaceFast(name)
 	if s == "" {
 		return ""
 	}
-	parseCandidate := func(numStr string) (string, bool) {
-		val, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
-		if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || val > 20 {
-			return "", false
+	var hasDigit, hasNonASCII, hasAdjX bool
+	for j := 0; j < len(s); j++ {
+		c := s[j]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+		} else if c >= 0x80 {
+			hasNonASCII = true
+		} else if c == 'x' || c == 'X' {
+			if (j > 0 && s[j-1] >= '0' && s[j-1] <= '9') || (j+1 < len(s) && s[j+1] >= '0' && s[j+1] <= '9') {
+				hasAdjX = true
+			}
 		}
-		if math.Abs(val-1.0) < 1e-9 {
-			return "", true
-		}
-		return strconv.FormatFloat(val, 'f', -1, 64) + "x", true
 	}
-	for _, re := range []*regexp.Regexp{
-		reMultiplierLabel,
-		reMultiplierBei,
-		reMultiplierCrossL,
-		reMultiplierCrossT,
-		reMultiplierXTrail,
-		reMultiplierXLead,
-	} {
+	if !hasDigit || (!hasNonASCII && !hasAdjX) {
+		return ""
+	}
+	regexes := multiplierRegexes
+	if !hasNonASCII {
+		regexes = multiplierASCIIRegexes
+	}
+	for _, re := range regexes {
 		if m := re.FindStringSubmatch(s); len(m) >= 2 {
-			if formatted, ok := parseCandidate(m[1]); ok {
+			if formatted, ok := parseRateMultiplierCandidate(m[1]); ok {
 				return formatted
 			}
 		}
 	}
 	return ""
+}
+
+func parseRateMultiplierCandidate(numStr string) (string, bool) {
+	val, err := strconv.ParseFloat(trimSpaceFast(numStr), 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val <= 0 || val > 20 {
+		return "", false
+	}
+	if math.Abs(val-1.0) < 1e-9 {
+		return "", true
+	}
+	return strconv.FormatFloat(val, 'f', -1, 64) + "x", true
 }
 
 func annotateParsedMultipliers(nodes []ParsedNode) []ParsedNode {
@@ -237,52 +280,51 @@ func annotateParsedMultipliers(nodes []ParsedNode) []ParsedNode {
 //  2. Clash / Mihomo YAML (proxies: [...])
 //  3. Base64-encoded or plain-text URI list (vless/anytls/hysteria2/hy2/trojan/ss/vmess/tuic)
 func ParseSubscriptionPayload(raw []byte) (nodes []ParsedNode, formatDetected string, warnings []string, err error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
+	rawTrim := raw
+	if len(rawTrim) > 0 && (rawTrim[0] <= ' ' || rawTrim[0] >= 0x80 || rawTrim[len(rawTrim)-1] <= ' ' || rawTrim[len(rawTrim)-1] >= 0x80) {
+		rawTrim = bytes.TrimSpace(rawTrim)
+	}
+	if len(rawTrim) == 0 {
 		return nil, "", nil, fmt.Errorf("%w: subscription payload is empty", ErrInvalidInput)
 	}
 
-	// 1. Try sing-box JSON first when payload looks like a JSON object
-	if strings.HasPrefix(trimmed, "{") {
+	if rawTrim[0] == '{' {
 		var sbDoc struct {
 			Outbounds []map[string]any `json:"outbounds"`
 		}
-		if json.Unmarshal([]byte(trimmed), &sbDoc) == nil && len(sbDoc.Outbounds) > 0 {
+		if json.Unmarshal(rawTrim, &sbDoc) == nil && len(sbDoc.Outbounds) > 0 {
 			parsed, warns := parseSingBoxOutbounds(sbDoc.Outbounds)
 			return annotateParsedMultipliers(parsed), "singbox_json", warns, nil
 		}
 	}
 
-	// 2. Try Clash / Mihomo YAML (proxies: [...])
-	if looksLikeClashYAML(trimmed) {
+	hasColon := bytes.IndexByte(rawTrim, ':') >= 0
+	if hasColon && looksLikeClashYAMLBytes(rawTrim) {
 		var clashDoc struct {
 			Proxies []map[string]any `yaml:"proxies"`
 		}
-		if yerr := yaml.Unmarshal([]byte(trimmed), &clashDoc); yerr == nil && len(clashDoc.Proxies) > 0 {
+		if yerr := yaml.Unmarshal(rawTrim, &clashDoc); yerr == nil && len(clashDoc.Proxies) > 0 {
 			parsed, warns := parseClashProxies(clashDoc.Proxies)
 			return annotateParsedMultipliers(parsed), "clash_yaml", warns, nil
 		}
 	}
 
-	// 3. Try plain URI list or Base64-decoded URI list
-	uriText := trimmed
-	formatDetected = "uri_plain"
-	if !containsAnyProxyScheme(trimmed) {
-		if dec, ok := tryDecodeBase64Text(trimmed); ok && containsAnyProxyScheme(dec) {
-			uriText = dec
-			formatDetected = "uri_base64"
+	if hasColon {
+		rawStr := unsafe.String(&rawTrim[0], len(rawTrim))
+		if containsAnyProxyScheme(rawStr) {
+			parsed, warns := parseURIList(string(rawTrim))
+			return parsed, "uri_plain", warns, nil
 		}
 	}
-	if containsAnyProxyScheme(uriText) {
-		parsed, warns := parseURIList(uriText)
-		return annotateParsedMultipliers(parsed), formatDetected, warns, nil
+	if dec, ok := tryDecodeBase64Bytes(rawTrim); ok && containsAnyProxyScheme(dec) {
+		parsed, warns := parseURIList(dec)
+		return parsed, "uri_base64", warns, nil
 	}
 
-	// Last-resort Clash YAML parse (in case proxies key appeared later in YAML)
 	var clashFallback struct {
 		Proxies []map[string]any `yaml:"proxies"`
 	}
-	if yerr := yaml.Unmarshal([]byte(trimmed), &clashFallback); yerr == nil && len(clashFallback.Proxies) > 0 {
+	if yerr := yaml.Unmarshal(rawTrim, &clashFallback); yerr == nil && len(clashFallback.Proxies) > 0 {
 		parsed, warns := parseClashProxies(clashFallback.Proxies)
 		return annotateParsedMultipliers(parsed), "clash_yaml", warns, nil
 	}
@@ -290,32 +332,95 @@ func ParseSubscriptionPayload(raw []byte) (nodes []ParsedNode, formatDetected st
 	return nil, "unknown", nil, fmt.Errorf("%w: unrecognized subscription payload format", ErrInvalidInput)
 }
 
-func looksLikeClashYAML(s string) bool {
-	return strings.Contains(s, "\nproxies:") || strings.HasPrefix(s, "proxies:")
+var (
+	clashYAMLPrefix = []byte("proxies:")
+	clashYAMLMarker = []byte("\nproxies:")
+)
+
+func looksLikeClashYAMLBytes(b []byte) bool {
+	return bytes.HasPrefix(b, clashYAMLPrefix) || bytes.Contains(b, clashYAMLMarker)
+}
+
+var nonHTTPProxySchemes = [...]string{
+	"vless", "anytls", "hysteria2", "hy2",
+	"trojan", "ss", "vmess", "tuic",
+	"socks5", "socks", "socks5h",
+}
+
+func hasSuffixFoldASCII(s, lowerSuffix string) bool {
+	n := len(lowerSuffix)
+	if len(s) < n {
+		return false
+	}
+	off := len(s) - n
+	for i := 0; i < n; i++ {
+		c := s[off+i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerSuffix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func hasPrefixFoldASCII(s, lowerPrefix string) bool {
+	n := len(lowerPrefix)
+	if len(s) < n {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lowerPrefix[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func containsAnyProxyScheme(s string) bool {
-	low := strings.ToLower(s)
-	for _, sc := range []string{
-		"vless://", "anytls://", "hysteria2://", "hy2://",
-		"trojan://", "ss://", "vmess://", "tuic://",
-		"socks5://", "socks://", "socks5h://",
-	} {
-		if strings.Contains(low, sc) {
-			return true
+	pos := 0
+	foundSep := false
+	for pos < len(s) {
+		rel := strings.Index(s[pos:], "://")
+		if rel < 0 {
+			break
 		}
+		foundSep = true
+		idx := pos + rel
+		prefix := s[:idx]
+		for _, sc := range nonHTTPProxySchemes {
+			if hasSuffixFoldASCII(prefix, sc) {
+				return true
+			}
+		}
+		pos = idx + 3
+	}
+	if !foundSep {
+		return false
 	}
 	return hasHTTPProxyURILine(s)
 }
 
 func hasHTTPProxyURILine(s string) bool {
-	for _, rawLine := range strings.Split(s, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
+	for rest := s; rest != ""; {
+		var rawLine string
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			rawLine = rest[:nl]
+			rest = rest[nl+1:]
+		} else {
+			rawLine = rest
+			rest = ""
+		}
+		line := trimSpaceFast(rawLine)
+		if line == "" || line[0] == '#' {
 			continue
 		}
-		low := strings.ToLower(line)
-		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		if hasPrefixFoldASCII(line, "http://") || hasPrefixFoldASCII(line, "https://") {
 			if _, err := parseHTTPProxyURI(line); err == nil {
 				return true
 			}
@@ -324,530 +429,28 @@ func hasHTTPProxyURILine(s string) bool {
 	return false
 }
 
-func tryDecodeBase64Text(s string) (string, bool) {
-	compact := strings.Map(func(r rune) rune {
-		if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
-			return -1
-		}
-		return r
-	}, s)
-	if len(compact) < 8 {
-		return "", false
+var b64CharClass = func() [256]uint8 {
+	var t [256]uint8
+	for c := 'A'; c <= 'Z'; c++ {
+		t[c] = 1
 	}
-	for _, enc := range []*base64.Encoding{
-		base64.StdEncoding,
-		base64.RawStdEncoding,
-		base64.URLEncoding,
-		base64.RawURLEncoding,
-	} {
-		if b, err := enc.DecodeString(compact); err == nil && len(b) > 0 {
-			return string(b), true
-		}
+	for c := 'a'; c <= 'z'; c++ {
+		t[c] = 1
 	}
-	// Pad standard base64 if unpadded
-	if rem := len(compact) % 4; rem != 0 {
-		padded := compact + strings.Repeat("=", 4-rem)
-		if b, err := base64.StdEncoding.DecodeString(padded); err == nil && len(b) > 0 {
-			return string(b), true
-		}
-		if b, err := base64.URLEncoding.DecodeString(padded); err == nil && len(b) > 0 {
-			return string(b), true
-		}
+	for c := '0'; c <= '9'; c++ {
+		t[c] = 1
 	}
-	return "", false
-}
-
-func computeStableFingerprint(proto, server string, port int, pub map[string]any) string {
-	return computeStableFingerprintWithUser(proto, server, port, pub, "")
-}
-
-func computeStableFingerprintWithUser(proto, server string, port int, pub map[string]any, username string) string {
-	sni := strings.ToLower(strings.TrimSpace(strFromAny(pub["sni"])))
-	path := strings.TrimSpace(strFromAny(pub["path"]))
-	shortID := strings.ToLower(strings.TrimSpace(strFromAny(pub["shortId"])))
-	svc := strings.TrimSpace(strFromAny(pub["serviceName"]))
-	method := strings.ToLower(strings.TrimSpace(strFromAny(pub["method"])))
-	cleanProto := strings.ToLower(strings.TrimSpace(proto))
-	raw := fmt.Sprintf("%s|%s|%d|%s|%s|%s|%s|%s",
-		cleanProto,
-		strings.ToLower(strings.TrimSpace(server)),
-		port, sni, path, shortID, svc, method,
-	)
-	if IsPlaintextResidentialProtocol(cleanProto) && strings.TrimSpace(username) != "" {
-		uSum := sha256.Sum256([]byte(strings.TrimSpace(username)))
-		raw += "|" + hex.EncodeToString(uSum[:8])
-	}
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:12])
-}
-
-func buildSecretJSON(fields map[string]string) string {
-	clean := make(map[string]string)
-	for k, v := range fields {
-		if strings.TrimSpace(v) != "" {
-			clean[k] = v
-		}
-	}
-	if len(clean) == 0 {
-		return ""
-	}
-	b, _ := json.Marshal(clean)
-	return string(b)
-}
-
-func inferRegion(name string) string {
-	up := strings.ToUpper(name)
-	type regionPattern struct {
-		code     string
-		patterns []string
-	}
-	rules := []regionPattern{
-		{"JP", []string{"🇯🇵", "日本", "TOKYO", "OSAKA", " JP", "JP-", "JP_", "[JP]"}},
-		{"HK", []string{"🇭🇰", "香港", "HONG KONG", "HONGKONG", " HK", "HK-", "HK_", "[HK]"}},
-		{"SG", []string{"🇸🇬", "新加坡", "狮城", "SINGAPORE", " SG", "SG-", "SG_", "[SG]"}},
-		{"US", []string{"🇺🇸", "美国", "美西", "美东", "LOS ANGELES", "SAN JOSE", "NEW YORK", "SEATTLE", " US", "US-", "US_", "[US]"}},
-		{"TW", []string{"🇹🇼", "台湾", "台北", "TAIWAN", "TAIPEI", " TW", "TW-", "TW_", "[TW]"}},
-		{"KR", []string{"🇰🇷", "韩国", "首尔", "KOREA", "SEOUL", " KR", "KR-", "KR_", "[KR]"}},
-		{"GB", []string{"🇬🇧", "英国", "伦敦", "LONDON", " UK", "UK-", "GB-", "[UK]", "[GB]"}},
-		{"DE", []string{"🇩🇪", "德国", "法兰克福", "FRANKFURT", "GERMANY", " DE", "DE-", "[DE]"}},
-		{"FR", []string{"🇫🇷", "法国", "巴黎", "PARIS", "FRANCE", " FR", "FR-", "[FR]"}},
-		{"NL", []string{"🇳🇱", "荷兰", "阿姆斯特丹", "AMSTERDAM", " NL", "NL-", "[NL]"}},
-		{"CA", []string{"🇨🇦", "加拿大", "多伦多", "TORONTO", "CANADA", " CA", "CA-", "[CA]"}},
-		{"AU", []string{"🇦🇺", "澳大利亚", "悉尼", "SYDNEY", " AU", "AU-", "[AU]"}},
-	}
-	for _, r := range rules {
-		for _, p := range r.patterns {
-			if strings.Contains(up, p) || strings.Contains(name, p) {
-				return r.code
-			}
-		}
-	}
-	return ""
-}
-
-// --- 1. URI Parser ---
-
-func parseURIList(text string) ([]ParsedNode, []string) {
-	var (
-		nodes    []ParsedNode
-		warnings []string
-	)
-	for _, rawLine := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		pn, err := parseSingleURI(line)
-		if err != nil {
-			warnings = append(warnings, err.Error())
-			continue
-		}
-		nodes = append(nodes, pn)
-	}
-	return nodes, warnings
-}
-
-func parseSingleURI(raw string) (ParsedNode, error) {
-	idx := strings.Index(raw, "://")
-	if idx <= 0 {
-		return ParsedNode{}, fmt.Errorf("skip non-URI line")
-	}
-	scheme := strings.ToLower(strings.TrimSpace(raw[:idx]))
-	switch scheme {
-	case "vless":
-		return parseVLESSURI(raw)
-	case "anytls":
-		return parseAnyTLSURI(raw)
-	case "hysteria2", "hy2":
-		return parseHysteria2URI(raw)
-	case "trojan":
-		return parseTrojanURI(raw)
-	case "ss":
-		return parseShadowsocksURI(raw)
-	case "vmess":
-		return parseVMessURI(raw)
-	case "tuic":
-		return parseTUICURI(raw)
-	case "http", "https":
-		return parseHTTPProxyURI(raw)
-	case "socks", "socks5", "socks5h":
-		return parseSOCKSProxyURI(raw)
-	default:
-		return ParsedNode{}, fmt.Errorf("unsupported URI scheme %q", scheme)
-	}
-}
-
-func parseCommonURL(raw string) (*url.URL, string, int, string, error) {
-	u, err := url.Parse(raw)
-	if err != nil {
-		// Never echo url.Parse error verbatim as it contains raw URI credentials.
-		return nil, "", 0, "", fmt.Errorf("malformed proxy URI")
-	}
-	host := strings.TrimSpace(u.Hostname())
-	port, err := strconv.Atoi(u.Port())
-	if host == "" || err != nil || port <= 0 || port > 65535 {
-		return nil, "", 0, "", fmt.Errorf("invalid host/port in URI")
-	}
-	name, _ := url.QueryUnescape(strings.TrimSpace(u.Fragment))
-	if name == "" {
-		name = fmt.Sprintf("%s-%s:%d", strings.ToUpper(u.Scheme), host, port)
-	}
-	return u, host, port, name, nil
-}
-
-func parseVLESSURI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	uuidStr := strings.TrimSpace(u.User.Username())
-	if uuidStr == "" {
-		return ParsedNode{}, fmt.Errorf("vless URI missing uuid")
-	}
-	q := u.Query()
-	pub := map[string]any{
-		"flow":        strings.TrimSpace(q.Get("flow")),
-		"security":    strings.TrimSpace(q.Get("security")),
-		"sni":         strings.TrimSpace(firstNonEmpty(q.Get("sni"), q.Get("peer"))),
-		"fp":          strings.TrimSpace(q.Get("fp")),
-		"pbk":         strings.TrimSpace(q.Get("pbk")),
-		"shortId":     strings.TrimSpace(q.Get("sid")),
-		"type":        strings.TrimSpace(firstNonEmpty(q.Get("type"), "tcp")),
-		"path":        strings.TrimSpace(q.Get("path")),
-		"host":        strings.TrimSpace(q.Get("host")),
-		"serviceName": strings.TrimSpace(q.Get("serviceName")),
-		"alpn":        strings.TrimSpace(q.Get("alpn")),
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "vless",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("vless", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"uuid": uuidStr}),
-	}, nil
-}
-
-func parseAnyTLSURI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	password := strings.TrimSpace(u.User.Username())
-	if pw, ok := u.User.Password(); ok && pw != "" {
-		password = pw
-	}
-	if password == "" {
-		return ParsedNode{}, fmt.Errorf("anytls URI missing password")
-	}
-	q := u.Query()
-	pub := map[string]any{
-		"sni":      strings.TrimSpace(q.Get("sni")),
-		"alpn":     strings.TrimSpace(q.Get("alpn")),
-		"insecure": q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true"),
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "anytls",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("anytls", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"password": password}),
-	}, nil
-}
-
-func parseHysteria2URI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	password := strings.TrimSpace(u.User.Username())
-	if pw, ok := u.User.Password(); ok && pw != "" {
-		password = password + ":" + pw
-	}
-	q := u.Query()
-	pub := map[string]any{
-		"sni":      strings.TrimSpace(q.Get("sni")),
-		"obfs":     strings.TrimSpace(q.Get("obfs")),
-		"insecure": q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true"),
-		"alpn":     strings.TrimSpace(q.Get("alpn")),
-	}
-	pruneEmptyStrings(pub)
-	secrets := map[string]string{
-		"password":      password,
-		"obfs_password": strings.TrimSpace(q.Get("obfs-password")),
-	}
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "hysteria2",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("hysteria2", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(secrets),
-	}, nil
-}
-
-func parseTrojanURI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	password := strings.TrimSpace(u.User.Username())
-	if password == "" {
-		return ParsedNode{}, fmt.Errorf("trojan URI missing password")
-	}
-	q := u.Query()
-	pub := map[string]any{
-		"sni":      strings.TrimSpace(firstNonEmpty(q.Get("sni"), q.Get("peer"))),
-		"type":     strings.TrimSpace(firstNonEmpty(q.Get("type"), "tcp")),
-		"path":     strings.TrimSpace(q.Get("path")),
-		"host":     strings.TrimSpace(q.Get("host")),
-		"insecure": q.Get("allowInsecure") == "1" || q.Get("insecure") == "1",
-		"alpn":     strings.TrimSpace(q.Get("alpn")),
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "trojan",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("trojan", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"password": password}),
-	}, nil
-}
-
-func stripURIScheme(raw string) string {
-	if idx := strings.Index(raw, "://"); idx >= 0 {
-		return raw[idx+3:]
-	}
-	return raw
-}
-
-func parseShadowsocksURI(raw string) (ParsedNode, error) {
-	// Supports SIP002 ss://base64(method:password)@host:port#name and legacy ss://base64(method:password@host:port)#name
-	rest := stripURIScheme(raw)
-	name := ""
-	if hashIdx := strings.IndexByte(rest, '#'); hashIdx >= 0 {
-		name, _ = url.QueryUnescape(strings.TrimSpace(rest[hashIdx+1:]))
-		rest = rest[:hashIdx]
-	}
-	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 {
-		rest = rest[:qIdx]
-	}
-	var method, password, hostPort string
-	if atIdx := strings.LastIndexByte(rest, '@'); atIdx >= 0 {
-		userPart := rest[:atIdx]
-		hostPort = rest[atIdx+1:]
-		if dec, ok := tryDecodeBase64Text(userPart); ok && strings.Contains(dec, ":") {
-			userPart = dec
-		}
-		kv := strings.SplitN(userPart, ":", 2)
-		if len(kv) != 2 {
-			return ParsedNode{}, fmt.Errorf("invalid shadowsocks credentials")
-		}
-		method, password = strings.TrimSpace(kv[0]), kv[1]
-	} else {
-		dec, ok := tryDecodeBase64Text(rest)
-		if !ok {
-			return ParsedNode{}, fmt.Errorf("invalid legacy shadowsocks base64")
-		}
-		at := strings.LastIndexByte(dec, '@')
-		if at < 0 {
-			return ParsedNode{}, fmt.Errorf("invalid legacy shadowsocks payload")
-		}
-		kv := strings.SplitN(dec[:at], ":", 2)
-		if len(kv) != 2 {
-			return ParsedNode{}, fmt.Errorf("invalid legacy shadowsocks credentials")
-		}
-		method, password = strings.TrimSpace(kv[0]), kv[1]
-		hostPort = dec[at+1:]
-	}
-	u, err := url.Parse("ss://" + hostPort)
-	if err != nil {
-		return ParsedNode{}, fmt.Errorf("invalid shadowsocks host/port")
-	}
-	host := strings.TrimSpace(u.Hostname())
-	port, err := strconv.Atoi(u.Port())
-	if host == "" || err != nil || port <= 0 || port > 65535 {
-		return ParsedNode{}, fmt.Errorf("invalid shadowsocks host/port")
-	}
-	if name == "" {
-		name = fmt.Sprintf("SS-%s:%d", host, port)
-	}
-	pub := map[string]any{"method": method}
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "shadowsocks",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("shadowsocks", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"password": password}),
-	}, nil
-}
-
-func parseVMessURI(raw string) (ParsedNode, error) {
-	b64 := strings.TrimSpace(stripURIScheme(raw))
-	dec, ok := tryDecodeBase64Text(b64)
-	if !ok {
-		return ParsedNode{}, fmt.Errorf("invalid vmess base64 payload")
-	}
-	var m map[string]any
-	if err := json.Unmarshal([]byte(dec), &m); err != nil {
-		return ParsedNode{}, fmt.Errorf("invalid vmess JSON payload")
-	}
-	host := strings.TrimSpace(strFromAny(m["add"]))
-	port := intFromAny(m["port"])
-	uuidStr := strings.TrimSpace(strFromAny(m["id"]))
-	if host == "" || port <= 0 || port > 65535 || uuidStr == "" {
-		return ParsedNode{}, fmt.Errorf("vmess missing add/port/id")
-	}
-	name := strings.TrimSpace(strFromAny(m["ps"]))
-	if name == "" {
-		name = fmt.Sprintf("VMess-%s:%d", host, port)
-	}
-	pub := map[string]any{
-		"security": strings.TrimSpace(firstNonEmpty(strFromAny(m["scy"]), "auto")),
-		"type":     strings.TrimSpace(firstNonEmpty(strFromAny(m["net"]), "tcp")),
-		"path":     strings.TrimSpace(strFromAny(m["path"])),
-		"host":     strings.TrimSpace(strFromAny(m["host"])),
-		"sni":      strings.TrimSpace(firstNonEmpty(strFromAny(m["sni"]), strFromAny(m["host"]))),
-		"tls":      strings.EqualFold(strFromAny(m["tls"]), "tls"),
-		"alterId":  intFromAny(m["aid"]),
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "vmess",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("vmess", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"uuid": uuidStr}),
-	}, nil
-}
-
-func parseTUICURI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	uuidStr := strings.TrimSpace(u.User.Username())
-	pw, _ := u.User.Password()
-	q := u.Query()
-	pub := map[string]any{
-		"sni":                strings.TrimSpace(q.Get("sni")),
-		"alpn":               strings.TrimSpace(q.Get("alpn")),
-		"congestionControl":  strings.TrimSpace(firstNonEmpty(q.Get("congestion_control"), "bbr")),
-		"udpRelayMode":       strings.TrimSpace(firstNonEmpty(q.Get("udp_relay_mode"), "native")),
-		"insecure":           q.Get("allow_insecure") == "1" || q.Get("insecure") == "1",
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "tuic",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprint("tuic", host, port, pub),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"uuid": uuidStr, "password": pw}),
-	}, nil
-}
-
-func extractUserPassFromURL(u *url.URL) (string, string) {
-	if u == nil || u.User == nil {
-		return "", ""
-	}
-	username := strings.TrimSpace(u.User.Username())
-	password, hasPw := u.User.Password()
-	if !hasPw && username != "" && !strings.Contains(username, ":") {
-		if dec, ok := tryDecodeBase64Text(username); ok && strings.Contains(dec, ":") {
-			kv := strings.SplitN(dec, ":", 2)
-			if len(kv) == 2 {
-				return strings.TrimSpace(kv[0]), kv[1]
-			}
-		}
-	}
-	return username, password
-}
-
-func parseHTTPProxyURI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	username, password := extractUserPassFromURL(u)
-	q := u.Query()
-	pub := map[string]any{}
-	if strings.EqualFold(u.Scheme, "https") || q.Get("tls") == "1" || strings.EqualFold(q.Get("tls"), "true") {
-		pub["tls"] = true
-	}
-	if sni := strings.TrimSpace(q.Get("sni")); sni != "" {
-		pub["sni"] = sni
-	}
-	if q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") {
-		pub["insecure"] = true
-	}
-	if p := strings.TrimSpace(u.Path); p != "" && p != "/" {
-		pub["path"] = p
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "http",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprintWithUser("http", host, port, pub, username),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"username": username, "password": password}),
-	}, nil
-}
-
-func parseSOCKSProxyURI(raw string) (ParsedNode, error) {
-	u, host, port, name, err := parseCommonURL(raw)
-	if err != nil {
-		return ParsedNode{}, err
-	}
-	if strings.HasPrefix(name, "SOCKS5-") || strings.HasPrefix(name, "SOCKS5H-") {
-		name = fmt.Sprintf("SOCKS5-%s:%d", host, port)
-	}
-	username, password := extractUserPassFromURL(u)
-	q := u.Query()
-	pub := map[string]any{
-		"version": "5",
-	}
-	if q.Get("tls") == "1" || strings.EqualFold(q.Get("tls"), "true") {
-		pub["tls"] = true
-	}
-	if q.Get("insecure") == "1" || strings.EqualFold(q.Get("insecure"), "true") {
-		pub["insecure"] = true
-	}
-	pruneEmptyStrings(pub)
-	return ParsedNode{
-		Name:              name,
-		Protocol:          "socks",
-		Server:            host,
-		Port:              port,
-		Region:            inferRegion(name),
-		StableFingerprint: computeStableFingerprintWithUser("socks", host, port, pub, username),
-		PublicConfig:      pub,
-		SecretPayload:     buildSecretJSON(map[string]string{"username": username, "password": password}),
-	}, nil
-}
+	t['+'] = 2
+	t['/'] = 2
+	t['-'] = 3
+	t['_'] = 3
+	t['='] = 4
+	t['\r'] = 5
+	t['\n'] = 5
+	t[' '] = 5
+	t['\t'] = 5
+	return t
+}()
 
 // --- 2. Clash / Mihomo YAML Parser ---
 
