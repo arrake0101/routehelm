@@ -743,23 +743,22 @@ func (m *HubManager) GetMonitorSnapshot(ctx context.Context) MonitorSnapshotDTO 
 		updatedAt = m.panelServersAt
 		synced = m.panelServersSynced
 	}
+	hasCachedTheme := false
 	themeName := ""
 	themeURL := ""
 	siteTitle := ""
 	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
-		if m.cachedThemes.ActiveThemeName != "" {
-			themeName = m.cachedThemes.ActiveThemeName
-		}
-		if m.cachedThemes.ActiveThemeURL != "" {
-			themeURL = m.cachedThemes.ActiveThemeURL
-		}
-		if m.cachedThemes.SiteTitle != "" {
-			siteTitle = m.cachedThemes.SiteTitle
+		hasCachedTheme = true
+		themeName = strings.TrimSpace(m.cachedThemes.ActiveThemeName)
+		themeURL = strings.TrimSpace(m.cachedThemes.ActiveThemeURL)
+		siteTitle = strings.TrimSpace(m.cachedThemes.SiteTitle)
+		if themeName == "" && themeURL == "" {
+			themeName = "Official Default"
 		}
 	}
 	m.mu.RUnlock()
 
-	if themeURL == "" && strings.TrimSpace(cfg.DefaultThemeURL) != "" {
+	if !hasCachedTheme && strings.TrimSpace(cfg.DefaultThemeURL) != "" {
 		themeURL = strings.TrimSpace(cfg.DefaultThemeURL)
 	}
 	if themeName == "" && themeURL != "" {

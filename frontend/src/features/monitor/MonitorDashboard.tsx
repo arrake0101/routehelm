@@ -365,15 +365,18 @@ function MonitorDashboardImpl({
     settings.probeHub?.cfWorkerUrl,
   ]);
 
-  const resolvedSkin = useMemo(
-    () =>
-      resolveMonitorSkin(
-        themePref,
-        monitorMeta.activeThemeUrl || settings.probeHub?.defaultThemeUrl,
-        monitorMeta.activeThemeName,
-      ),
-    [themePref, monitorMeta.activeThemeUrl, monitorMeta.activeThemeName, settings.probeHub?.defaultThemeUrl],
-  );
+  const resolvedSkin = useMemo(() => {
+    const hasMetaTheme = Boolean(monitorMeta.activeThemeUrl || monitorMeta.activeThemeName);
+    const effectiveUrl = hasMetaTheme
+      ? monitorMeta.activeThemeUrl
+      : settings.probeHub?.defaultThemeUrl;
+    return resolveMonitorSkin(themePref, effectiveUrl, monitorMeta.activeThemeName);
+  }, [
+    themePref,
+    monitorMeta.activeThemeUrl,
+    monitorMeta.activeThemeName,
+    settings.probeHub?.defaultThemeUrl,
+  ]);
   const resolvedSkinDef = getSkinDefinition(resolvedSkin);
 
   const staticMetaByHost = useMemo(() => buildHostStaticMetaMap(hosts, locale), [hosts, locale]);
@@ -933,6 +936,7 @@ function MonitorDashboardImpl({
             data-testid="monitor-kpi-online"
             onClick={() => setFilter((prev) => (prev === 'online' ? 'all' : 'online'))}
             onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 setFilter((prev) => (prev === 'online' ? 'all' : 'online'));
@@ -1105,6 +1109,7 @@ function MonitorDashboardImpl({
               }
             }}
             onKeyDown={(e) => {
+              if (e.target !== e.currentTarget) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 if (kpis.warningCount > 0) {

@@ -615,13 +615,13 @@ export function normalizeMonitorSnapshot(raw: MonitorSnapshotDTO): MonitorSnapsh
       : {}),
     panelServersStale: Boolean(raw.panelServersStale),
     syncing: Boolean(raw.syncing),
-    ...(typeof raw.activeThemeName === 'string' && raw.activeThemeName
+    ...(typeof raw.activeThemeName === 'string'
       ? { activeThemeName: raw.activeThemeName }
       : {}),
-    ...(typeof raw.activeThemeUrl === 'string' && raw.activeThemeUrl
+    ...(typeof raw.activeThemeUrl === 'string'
       ? { activeThemeUrl: raw.activeThemeUrl }
       : {}),
-    ...(typeof raw.siteTitle === 'string' && raw.siteTitle
+    ...(typeof raw.siteTitle === 'string'
       ? { siteTitle: raw.siteTitle }
       : {}),
     seq: typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : 0,

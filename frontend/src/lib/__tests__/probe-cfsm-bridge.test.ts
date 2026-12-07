@@ -9,7 +9,7 @@ import {
   type ProbeHubStatus,
 } from '../bridge';
 import { resetStandaloneProbeState } from '../probe-standalone';
-import { isSameProbeHubStatus } from '../runtime-stores';
+import { applyMonitorSnapshot, getMonitorMetaSnapshot, isSameProbeHubStatus, resetRuntimeStores } from '../runtime-stores';
 import { classifyPath, defaultSettings, validateSettingsClient } from '../settings-schema';
 
 describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
@@ -224,11 +224,30 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
     await ProbeApi.applyCFSMTheme({
       themeUrl: horizon.themeUrl,
       siteTitle: 'RouteHelm Edge Grid',
+      saveAsDefault: true,
     });
     const snap = await ProbeApi.getMonitorSnapshot();
     expect(snap.activeThemeUrl).toBe(horizon.themeUrl);
     expect(snap.activeThemeName).toBe('Horizon');
     expect(snap.siteTitle).toBe('RouteHelm Edge Grid');
+
+    resetRuntimeStores();
+    applyMonitorSnapshot(snap);
+    expect(getMonitorMetaSnapshot().activeThemeUrl).toBe(horizon.themeUrl);
+
+    await ProbeApi.applyCFSMTheme({
+      themeUrl: '',
+      siteTitle: '',
+    });
+    const resetSnap = await ProbeApi.getMonitorSnapshot();
+    expect(resetSnap.activeThemeUrl).toBe('');
+    expect(resetSnap.activeThemeName).toBe('Official Default');
+    expect(resetSnap.siteTitle).toBe('');
+
+    applyMonitorSnapshot(resetSnap);
+    expect(getMonitorMetaSnapshot().activeThemeUrl).toBe('');
+    expect(getMonitorMetaSnapshot().activeThemeName).toBe('Official Default');
+    expect(getMonitorMetaSnapshot().siteTitle).toBe('');
   });
 
   it('Wave 30B standalone listCFSMThemes, applyCFSMTheme, previewCFSMTheme, adoptPanelServer & deploy themeUrl work end-to-end', async () => {

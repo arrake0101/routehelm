@@ -476,4 +476,51 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
     expect(onApplyLocalSkin).toHaveBeenCalledWith('crt');
     expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
   });
+
+  it('respects explicit Official Default reset over stale defaultThemeUrl and does not hijack nested KPI button Enter/Space', async () => {
+    const hosts = [
+      makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10', 'Japan'),
+      makeHost('us-01', 'US-LosAngeles-01', '198.51.100.20', 'United States'),
+    ];
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(hosts);
+    vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
+    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue(
+      makeRichSnapshot({
+        activeThemeUrl: '',
+        activeThemeName: 'Official Default',
+        siteTitle: '',
+      }),
+    );
+    vi.spyOn(ProbeApi, 'refreshMonitor').mockResolvedValue(
+      makeRichSnapshot({
+        activeThemeUrl: '',
+        activeThemeName: 'Official Default',
+        siteTitle: '',
+      }),
+    );
+
+    const baseSettings = defaultSettings();
+    const settings = {
+      ...baseSettings,
+      probeHub: {
+        ...baseSettings.probeHub,
+        mode: 'cfsm' as const,
+        endpoint: 'https://panel.example.com',
+        dashboardTheme: 'sync' as const,
+        defaultThemeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
+      },
+    };
+
+    render(<MonitorDashboard locale="en-US" settings={settings} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-card-us-01')).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-monitor-skin', 'routehelm');
+
+    const warnBtn = screen.getByTestId('monitor-kpi-warning-badge');
+    fireEvent.keyDown(warnBtn, { key: 'Enter' });
+    expect(screen.getByTestId('monitor-filter-online')).toHaveAttribute('aria-pressed', 'false');
+  });
 });

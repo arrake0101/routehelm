@@ -129,7 +129,7 @@ export async function openExternalUrl(rawUrl: string): Promise<void> {
       await rt.Browser.OpenURL(url);
       return;
     } catch {
-      // Fall back to window.open when Wails browser runtime is unavailable.
+      void 0;
     }
   }
   if (typeof window !== 'undefined') {
@@ -287,7 +287,7 @@ function parseHostFactsSafe(host: HostRecord): Partial<HostFacts> {
       }
     }
   } catch {
-    // ignore malformed probeJson
+    void 0;
   }
   try {
     if (host.factsJson && host.factsJson !== '{}') {
@@ -296,7 +296,7 @@ function parseHostFactsSafe(host: HostRecord): Partial<HostFacts> {
       return parsed;
     }
   } catch {
-    // ignore malformed factsJson
+    void 0;
   }
   parsedHostFactsCache.set(host, parsed);
   return parsed;

@@ -11,7 +11,7 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useId, useMemo, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -392,6 +392,15 @@ export const MonitorCardItem = memo(function MonitorCardItem({
 }: FleetItemViewProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const [copiedIp, setCopiedIp] = useState(false);
+  const copyIpTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyIpTimerRef.current !== null) {
+        window.clearTimeout(copyIpTimerRef.current);
+      }
+    };
+  }, []);
 
   const hardwareSpec = useMemo(
     () => formatHardwareSpec(item.cpuCores, item.memTotalMb, item.diskTotalGb),
@@ -416,8 +425,14 @@ export const MonitorCardItem = memo(function MonitorCardItem({
     void navigator.clipboard
       .writeText(clean)
       .then(() => {
+        if (copyIpTimerRef.current !== null) {
+          window.clearTimeout(copyIpTimerRef.current);
+        }
         setCopiedIp(true);
-        window.setTimeout(() => setCopiedIp(false), 1400);
+        copyIpTimerRef.current = window.setTimeout(() => {
+          copyIpTimerRef.current = null;
+          setCopiedIp(false);
+        }, 1400);
       })
       .catch(() => {});
   };
@@ -849,6 +864,7 @@ export const MonitorCompactItem = memo(function MonitorCompactItem({
       data-testid={`monitor-compact-${item.hostId || item.serverId}`}
       onClick={() => onInspect(item.key)}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onInspect(item.key);
@@ -1278,6 +1294,7 @@ export const MonitorAtlasItem = memo(function MonitorAtlasItem({
       role="button"
       tabIndex={0}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           onInspect(item.key);

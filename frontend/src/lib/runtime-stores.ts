@@ -915,7 +915,11 @@ export function applyMonitorSnapshot(snap: MonitorSnapshotDTO): void {
     panelServersStale: Boolean(snap.panelServersStale),
     syncing: Boolean(snap.syncing),
     activeThemeName:
-      snap.activeThemeName || (endpointChanged ? '' : monitorMetaSnapshot.activeThemeName),
+      snap.activeThemeName !== undefined
+        ? snap.activeThemeName
+        : endpointChanged
+          ? ''
+          : monitorMetaSnapshot.activeThemeName,
     activeThemeUrl:
       snap.activeThemeUrl !== undefined
         ? snap.activeThemeUrl

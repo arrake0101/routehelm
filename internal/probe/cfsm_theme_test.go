@@ -526,4 +526,25 @@ func TestGetMonitorSnapshotIncludesThemeURLAndSiteTitle(t *testing.T) {
 	if snapCached.ActiveThemeName != "Horizon" || snapCached.ActiveThemeURL != "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build" || snapCached.SiteTitle != "Edge Fleet Status" {
 		t.Fatalf("expected cached theme metadata in snapshot, got %+v", snapCached)
 	}
+
+	hm.mu.Lock()
+	hm.cachedThemes = &CFSMThemeState{
+		PanelURL:        "https://panel.example.org",
+		ActiveThemeURL:  "",
+		ActiveThemeName: "Official Default",
+		SiteTitle:       "",
+	}
+	hm.mu.Unlock()
+
+	snapReset := hm.GetMonitorSnapshot(ctx)
+	if snapReset.ActiveThemeURL != "" || snapReset.ActiveThemeName != "Official Default" || snapReset.SiteTitle != "" {
+		t.Fatalf("expected explicit Official Default reset not to fall back to defaultThemeUrl, got %+v", snapReset)
+	}
+	rawJSON, err := json.Marshal(snapReset)
+	if err != nil {
+		t.Fatalf("marshal reset snapshot: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"activeThemeUrl":""`) || !strings.Contains(string(rawJSON), `"siteTitle":""`) {
+		t.Fatalf("expected empty activeThemeUrl and siteTitle fields serialized to clear stale client meta, got %s", string(rawJSON))
+	}
 }

@@ -340,8 +340,8 @@ export function standaloneGetMonitorSnapshot(): MonitorSnapshotDTO {
   const frames = standaloneGetAllTelemetry();
   const panelServers = standaloneListPanelServers();
   const st = getState();
-  const activeThemeUrl = (st.activeThemeUrl || st.config.defaultThemeUrl || '').trim();
-  const activeThemeName = activeThemeUrl ? resolveThemeName(activeThemeUrl) : '';
+  const activeThemeUrl = (st.activeThemeUrl || '').trim();
+  const activeThemeName = resolveThemeName(activeThemeUrl);
   return deepClone(
     normalizeMonitorSnapshot({
       status,
@@ -350,9 +350,9 @@ export function standaloneGetMonitorSnapshot(): MonitorSnapshotDTO {
       panelServersUpdatedAt: status.lastPushAt || new Date().toISOString(),
       panelServersStale: false,
       syncing: false,
-      ...(activeThemeName ? { activeThemeName } : {}),
-      ...(activeThemeUrl ? { activeThemeUrl } : {}),
-      ...(st.siteTitle ? { siteTitle: st.siteTitle } : {}),
+      activeThemeName,
+      activeThemeUrl,
+      siteTitle: st.siteTitle || '',
       seq: standaloneSeq,
     }),
   );

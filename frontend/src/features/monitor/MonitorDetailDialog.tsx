@@ -18,7 +18,7 @@ import {
   TerminalIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -939,12 +939,32 @@ export function MonitorDetailDialog({
   const [chartWindow, setChartWindow] = useState<MonitorChartWindow>('all');
   const [copiedIp, setCopiedIp] = useState(false);
   const [copiedSsh, setCopiedSsh] = useState(false);
+  const copyIpTimerRef = useRef<number | null>(null);
+  const copySshTimerRef = useRef<number | null>(null);
 
   const itemKey = item?.key ?? '';
   useEffect(() => {
     setTab('overview');
+    if (copyIpTimerRef.current !== null) {
+      window.clearTimeout(copyIpTimerRef.current);
+      copyIpTimerRef.current = null;
+    }
+    if (copySshTimerRef.current !== null) {
+      window.clearTimeout(copySshTimerRef.current);
+      copySshTimerRef.current = null;
+    }
     setCopiedIp(false);
     setCopiedSsh(false);
+    return () => {
+      if (copyIpTimerRef.current !== null) {
+        window.clearTimeout(copyIpTimerRef.current);
+        copyIpTimerRef.current = null;
+      }
+      if (copySshTimerRef.current !== null) {
+        window.clearTimeout(copySshTimerRef.current);
+        copySshTimerRef.current = null;
+      }
+    };
   }, [itemKey]);
 
   const currentIdx = useMemo(
@@ -1059,8 +1079,14 @@ export function MonitorDetailDialog({
     void navigator.clipboard
       .writeText(clean)
       .then(() => {
+        if (copyIpTimerRef.current !== null) {
+          window.clearTimeout(copyIpTimerRef.current);
+        }
         setCopiedIp(true);
-        window.setTimeout(() => setCopiedIp(false), 1400);
+        copyIpTimerRef.current = window.setTimeout(() => {
+          copyIpTimerRef.current = null;
+          setCopiedIp(false);
+        }, 1400);
       })
       .catch(() => {});
   };
@@ -1070,8 +1096,14 @@ export function MonitorDetailDialog({
     void navigator.clipboard
       .writeText(sshCommand)
       .then(() => {
+        if (copySshTimerRef.current !== null) {
+          window.clearTimeout(copySshTimerRef.current);
+        }
         setCopiedSsh(true);
-        window.setTimeout(() => setCopiedSsh(false), 1400);
+        copySshTimerRef.current = window.setTimeout(() => {
+          copySshTimerRef.current = null;
+          setCopiedSsh(false);
+        }, 1400);
       })
       .catch(() => {});
   };
