@@ -193,11 +193,8 @@ export interface ProbeHubSettings {
     "autoLinkSubscriptions": boolean;
     "monthlyQuotaWarnPct": number;
     "defaultThemeUrl"?: string;
-
-    /**
-     * "cards" | "compact" | "table" | "atlas"
-     */
     "dashboardLayout"?: string;
+    "dashboardTheme"?: string;
 }
 
 export interface ProviderConfig {

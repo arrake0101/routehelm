@@ -525,6 +525,8 @@ export interface MonitorSnapshotDTO {
     "panelServersStale": boolean;
     "syncing": boolean;
     "activeThemeName"?: string;
+    "activeThemeUrl": string;
+    "siteTitle": string;
     "seq": number;
 }
 

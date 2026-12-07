@@ -3,7 +3,6 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentMessageList } from '@/features/agent/AgentMessageList';
 import { NavRail, type ActiveRoute } from '@/features/shell/NavRail';
-import { RouteTraceWorkbench } from '@/features/speedtest/RouteTraceWorkbench';
 import { SpeedtestWorkbench } from '@/features/speedtest/SpeedtestWorkbench';
 import type { UIMessage } from '@/lib/agent-types';
 
@@ -18,18 +17,20 @@ function assertZeroCjkInMono(container: HTMLElement): void {
   }
 }
 
-describe('Two-Panel Node Speedtest & Real Route Trajectory Workbench', () => {
-  it('renders both independent NavRail panels (speedtest & routetrace) and switches cleanly', () => {
+describe('Unified Panel · Side-by-Side Two-Column Speedtest & Route Workbench', () => {
+  it('renders ONE unified NavRail entry (nav-speedtest) without a duplicate second routetrace rail icon', () => {
     function Harness() {
       const [route, setRoute] = useState<ActiveRoute>('hosts');
       return (
         <div>
           <NavRail
+            expanded={true}
             activeRoute={route}
+            agentDrawerOpen={false}
             locale="zh-CN"
-            activeSshCount={0}
             onSelectRoute={setRoute}
             onOpenPalette={() => {}}
+            onToggleAgentDrawer={() => {}}
           />
           <span data-testid="current-route">{route}</span>
         </div>
@@ -38,47 +39,40 @@ describe('Two-Panel Node Speedtest & Real Route Trajectory Workbench', () => {
 
     render(<Harness />);
     const speedBtn = screen.getByTestId('nav-speedtest');
-    const traceBtn = screen.getByTestId('nav-routetrace');
     expect(speedBtn).toBeInTheDocument();
-    expect(traceBtn).toBeInTheDocument();
+    expect(speedBtn.textContent).toContain('测速与线路');
+    expect(screen.queryByTestId('nav-routetrace')).not.toBeInTheDocument();
 
     fireEvent.click(speedBtn);
     expect(screen.getByTestId('current-route').textContent).toBe('speedtest');
-
-    fireEvent.click(traceBtn);
-    expect(screen.getByTestId('current-route').textContent).toBe('routetrace');
   });
 
-  it('defaults SpeedtestWorkbench to Single mode (Upload Off), switches schedules/logs tabs, and enforces zero CJK in .mono', async () => {
-    const onJumpRoute = vi.fn();
+  it('renders Left Speedtest Column and Right Route Trace Column side-by-side in the same panel, defaults to Single, and switches schedules & two-column logs', async () => {
     const onAskAgent = vi.fn();
 
     const { container } = render(
-      <SpeedtestWorkbench
-        locale="zh-CN"
-        onJumpToRouteTrace={onJumpRoute}
-        onAskAgent={onAskAgent}
-      />,
+      <SpeedtestWorkbench locale="zh-CN" onAskAgent={onAskAgent} />,
     );
 
-    // 1. Default Single annotation badge & controls
-    const singleBadge = await screen.findByTestId('speedtest-default-single-badge');
+    // 1. Both columns exist simultaneously inside the unified dual-column grid
+    expect(await screen.findByTestId('speedtest-dual-columns')).toBeInTheDocument();
+    expect(screen.getByTestId('panel-col-speedtest')).toBeInTheDocument();
+    expect(screen.getByTestId('panel-col-routetrace')).toBeInTheDocument();
+
+    // 2. Default Single annotation badge & ready state
+    const singleBadge = screen.getByTestId('speedtest-default-single-badge');
     expect(singleBadge.textContent).toContain('单线程');
 
-    // Wait for standalone ProxyNodes to load
     await waitFor(() => {
       expect(screen.getByTestId('speedtest-start-btn')).not.toBeDisabled();
+      expect(screen.getByTestId('routetrace-start-btn')).not.toBeDisabled();
     });
 
-    // Cross-panel jump to Route Trace
-    fireEvent.click(screen.getByTestId('speedtest-jump-routetrace-btn'));
-    expect(onJumpRoute).toHaveBeenCalledTimes(1);
-
-    // 2. Switch to Scheduled Plans sub-tab (unified Flow v2 Cron)
+    // 3. Switch to Scheduled Plans sub-tab (unified Flow v2 Cron)
     fireEvent.click(screen.getByTestId('speedtest-tab-schedules'));
     expect(await screen.findByTestId('speedtest-schedules-panel')).toBeInTheDocument();
 
-    // 3. Switch to History & Logs sub-tab (Daytime vs Evening-Peak analytics)
+    // 4. Switch to Two-Column History & Logs sub-tab
     fireEvent.click(screen.getByTestId('speedtest-tab-logs'));
     expect(await screen.findByTestId('speedtest-logs-panel')).toBeInTheDocument();
 
@@ -88,26 +82,25 @@ describe('Two-Panel Node Speedtest & Real Route Trajectory Workbench', () => {
     assertZeroCjkInMono(container);
   });
 
-  it('supports bare VPS hosts without proxy nodes in RouteTraceWorkbench, masks home IPs, strips CoPP fake loss, and dispatches AI Route Verdict', async () => {
+  it('supports bare hosts without proxy nodes in the unified panel: Left Column shows bare-host guidance while Right Column traces dual outbound/return hops, strips CoPP fake loss, masks home IP, and dispatches AI verdict', async () => {
     const onAskAgent = vi.fn();
-    const onJumpSpeedtest = vi.fn();
 
     const { container } = render(
-      <RouteTraceWorkbench
-        locale="zh-CN"
-        onJumpToSpeedtest={onJumpSpeedtest}
-        onAskAgent={onAskAgent}
-      />,
+      <SpeedtestWorkbench locale="zh-CN" onAskAgent={onAskAgent} />,
     );
 
-    // Bare VPS target must appear with explicit "裸机未装节点" badge
+    // Select a Bare Host pill ("裸机未装节点") from the Unified Target Bar
     const bareBadges = await screen.findAllByText('裸机未装节点');
     expect(bareBadges.length).toBeGreaterThan(0);
     const bareTargetBtn = bareBadges[0].closest('button');
     expect(bareTargetBtn).not.toBeNull();
     fireEvent.click(bareTargetBtn!);
 
-    // Run real route trace on the bare VPS host
+    // Left Column cleanly switches to bare-host guidance card while Right Column stays active for route detection
+    expect(await screen.findByTestId('speedtest-bare-host-card')).toBeInTheDocument();
+    expect(screen.getByTestId('panel-col-routetrace')).toBeInTheDocument();
+
+    // Run real route trace in Right Column on the bare host
     fireEvent.click(screen.getByTestId('routetrace-start-btn'));
 
     await waitFor(
@@ -117,7 +110,7 @@ describe('Two-Panel Node Speedtest & Real Route Trajectory Workbench', () => {
       { timeout: 4000 },
     );
 
-    // Verify masked home IP (192.168.*.*) is shown by default when privacy switch is ON
+    // Home IP masking is ON by default
     expect(container.textContent).toContain('192.168.*.*');
 
     // 1-click AI Route Verdict sends structured trajectory evidence prompt
@@ -135,6 +128,7 @@ describe('Two-Panel Node Speedtest & Real Route Trajectory Workbench', () => {
       {
         id: 'msg-user-1',
         sessionId: 'sess-test-1',
+        seq: 1,
         role: 'user',
         plainText: '帮我测一下香港节点速度和真实回程路由',
         createdAt: new Date().toISOString(),
@@ -143,6 +137,7 @@ describe('Two-Panel Node Speedtest & Real Route Trajectory Workbench', () => {
       {
         id: 'msg-asst-1',
         sessionId: 'sess-test-1',
+        seq: 2,
         role: 'assistant',
         plainText: '香港节点去回程均为双程 CN2 GIA (AS4809)，单线程持续下行 342.8 Mbps，适合作为主力直连节点。',
         createdAt: new Date().toISOString(),

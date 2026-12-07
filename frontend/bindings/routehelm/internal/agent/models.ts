@@ -340,6 +340,7 @@ export interface SessionDTO {
     "modelId"?: string;
     "compactedSummary"?: string;
     "messageCount": number;
+    "activeRunId"?: string;
     "createdAt": string;
     "updatedAt": string;
 }

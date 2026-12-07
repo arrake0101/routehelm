@@ -3,7 +3,6 @@ import {
   BotIcon,
   CommandIcon,
   GaugeIcon,
-  RouteIcon,
   SearchIcon,
   ServerIcon,
   SettingsIcon,
@@ -24,7 +23,6 @@ export type ActiveRoute =
   | 'workflows'
   | 'subscriptions'
   | 'speedtest'
-  | 'routetrace'
   | 'proxy'
   | 'settings';
 
@@ -229,23 +227,13 @@ function NavRailImpl({
         />
         <RailItem
           expanded={expanded}
-          label={tFallback('core.shell.nav.speedtest', '节点测速', 'Speedtest')}
+          label={tFallback('core.shell.nav.speedtest', '测速与线路', 'Speed & Route')}
           active={activeRoute === 'speedtest'}
           ariaCurrent={activeRoute === 'speedtest' ? 'page' : undefined}
           onClick={() => onSelectRoute('speedtest')}
           onIntent={onPrefetchRoute ? () => onPrefetchRoute('speedtest') : undefined}
           icon={<GaugeIcon className="h-4 w-4 shrink-0" />}
           testId="nav-speedtest"
-        />
-        <RailItem
-          expanded={expanded}
-          label={tFallback('core.shell.nav.routetrace', '线路轨迹', 'Route Trace')}
-          active={activeRoute === 'routetrace'}
-          ariaCurrent={activeRoute === 'routetrace' ? 'page' : undefined}
-          onClick={() => onSelectRoute('routetrace')}
-          onIntent={onPrefetchRoute ? () => onPrefetchRoute('routetrace') : undefined}
-          icon={<RouteIcon className="h-4 w-4 shrink-0" />}
-          testId="nav-routetrace"
         />
         <RailItem
           expanded={expanded}

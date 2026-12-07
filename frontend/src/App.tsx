@@ -137,10 +137,6 @@ const loadSpeedtestWorkbench = () =>
   import('@/features/speedtest/SpeedtestWorkbench').then((m) => ({
     default: m.SpeedtestWorkbench,
   }));
-const loadRouteTraceWorkbench = () =>
-  import('@/features/speedtest/RouteTraceWorkbench').then((m) => ({
-    default: m.RouteTraceWorkbench,
-  }));
 const loadProxyWorkbench = () =>
   import('@/features/proxy/ProxyWorkbench').then((m) => ({
     default: m.ProxyWorkbench,
@@ -166,7 +162,6 @@ const LazyMonitorDashboard = lazy(loadMonitorDashboard);
 const LazyFlowWorkspace = lazy(loadFlowWorkspace);
 const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
 const LazySpeedtestWorkbench = lazy(loadSpeedtestWorkbench);
-const LazyRouteTraceWorkbench = lazy(loadRouteTraceWorkbench);
 const LazyProxyWorkbench = lazy(loadProxyWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
 const LazyAgentWorkspacePanel = lazy(loadAgentWorkspacePanel);
@@ -186,8 +181,6 @@ export function prefetchRouteWorkspace(route: ActiveRoute): void {
     void loadSubscriptionWorkbench().catch(() => {});
   } else if (route === 'speedtest') {
     void loadSpeedtestWorkbench().catch(() => {});
-  } else if (route === 'routetrace') {
-    void loadRouteTraceWorkbench().catch(() => {});
   } else if (route === 'proxy') {
     void loadProxyWorkbench().catch(() => {});
   } else if (route === 'settings') {
@@ -910,16 +903,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         }
         if (nodeId) {
           setSpeedtestNodeId(nodeId);
+          setRouteTraceTargetId('');
+        } else if (hostId) {
+          setRouteTraceTargetId(hostId);
+          setSpeedtestNodeId('');
         }
         setActiveRoute('speedtest');
       } else if (route === 'routetrace') {
+        setSpeedtestTab('live');
         if (tab === 'dual' || tab === 'return' || tab === 'outbound') {
           setRouteTraceView(tab);
         }
         if (hostId || nodeId) {
           setRouteTraceTargetId(hostId || nodeId);
+          setSpeedtestNodeId('');
         }
-        setActiveRoute('routetrace');
+        setActiveRoute('speedtest');
       } else if (route === 'proxy') {
         if (
           tab === 'overview' ||
@@ -1938,8 +1937,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setActiveRoute('hosts');
     } else if (action === 'route:workflows') setActiveRoute('workflows');
     else if (action === 'route:subscriptions') setActiveRoute('subscriptions');
-    else if (action === 'route:speedtest') setActiveRoute('speedtest');
-    else if (action === 'route:routetrace') setActiveRoute('routetrace');
+    else if (action === 'route:speedtest' || action === 'route:routetrace')
+      setActiveRoute('speedtest');
     else if (action === 'route:proxy') setActiveRoute('proxy');
     else if (action.startsWith('flow:template:') || action.startsWith('workflow:template:')) {
       const rawTpl = action.startsWith('flow:template:')
@@ -2173,9 +2172,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.workflows')}`
             : activeRoute === 'subscriptions'
               ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.subscriptions')}`
-              : activeRoute === 'proxy'
-                ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.proxy')}`
-                : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
+              : activeRoute === 'speedtest'
+                ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.speedtest')}`
+                : activeRoute === 'proxy'
+                  ? `RouteHelm / ${translate(effectiveLocale, 'core.shell.nav.proxy')}`
+                  : `RouteHelm / ${translate(effectiveLocale, 'core.settings.title')} / ${translate(effectiveLocale, `core.settings.tab.${settingsTab}`)}`;
 
   return (
     <TooltipProvider>
@@ -2437,43 +2438,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     hosts={subscriptionHosts}
                     initialTab={speedtestTab}
                     initialNodeId={speedtestNodeId}
-                    onJumpToRouteTrace={(_targetType, targetId) => {
-                      setRouteTraceTargetId(targetId);
-                      setActiveRoute('routetrace');
-                    }}
-                    onAskAgent={({ prompt, hostIds }) => {
-                      setAgentSeed({
-                        nonce: nextAgentSeedNonce(),
-                        hostIds: hostIds ?? [],
-                        contextRefs: [],
-                        prompt,
-                      });
-                      setAgentOpen(true);
-                    }}
-                  />
-                </Suspense>
-              )}
-              {activeRoute === 'routetrace' && (
-                <Suspense
-                  fallback={
-                    <div
-                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
-                      data-testid="workspace-lazy-fallback"
-                    >
-                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
-                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
-                    </div>
-                  }
-                >
-                  <LazyRouteTraceWorkbench
-                    locale={effectiveLocale}
-                    initialView={routeTraceView}
-                    initialTargetId={routeTraceTargetId}
-                    onJumpToSpeedtest={(nodeId) => {
-                      setSpeedtestNodeId(nodeId);
-                      setSpeedtestTab('live');
-                      setActiveRoute('speedtest');
-                    }}
+                    initialRouteTargetId={routeTraceTargetId}
+                    initialRouteView={routeTraceView}
                     onAskAgent={({ prompt, hostIds }) => {
                       setAgentSeed({
                         nonce: nextAgentSeedNonce(),
