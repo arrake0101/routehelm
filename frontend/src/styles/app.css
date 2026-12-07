@@ -2,6 +2,7 @@
 @source not "../**/__tests__";
 @source not "../../e2e";
 @import "@spec-tokens";
+@import "./monitor-skins.css";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

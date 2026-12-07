@@ -110,3 +110,50 @@ func TestRiskTieredPatchAndHITLGate(t *testing.T) {
 		t.Fatalf("TOCTOU state clobbered: channel=%s locale=%s", finalCfg.Updater.Channel, finalCfg.UI.Locale)
 	}
 }
+
+func TestProbeHubDisplayPrefsLowRiskAndValidation(t *testing.T) {
+	if ClassifyPath("probeHub.dashboardLayout") != RiskLow {
+		t.Fatalf("expected probeHub.dashboardLayout to be RiskLow")
+	}
+	if ClassifyPath("probeHub.dashboardTheme") != RiskLow {
+		t.Fatalf("expected probeHub.dashboardTheme to be RiskLow")
+	}
+	if ClassifyPath("probeHub.endpoint") != RiskHigh {
+		t.Fatalf("expected probeHub.endpoint to remain RiskHigh")
+	}
+
+	paths, _ := ResolveHomePathsAt(t.TempDir())
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	out, err := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops: []PatchOp{
+			{Path: "probeHub.dashboardLayout", Value: "table"},
+			{Path: "probeHub.dashboardTheme", Value: "horizon"},
+		},
+	})
+	if err != nil || !out.Applied {
+		t.Fatalf("expected low-risk monitor prefs patch to succeed without HITL: out=%+v err=%v", out, err)
+	}
+	if out.Settings.ProbeHub.DashboardLayout != "table" || out.Settings.ProbeHub.DashboardTheme != "horizon" {
+		t.Fatalf("unexpected persisted probeHub display prefs: %+v", out.Settings.ProbeHub)
+	}
+
+	if _, err := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops:    []PatchOp{{Path: "probeHub.dashboardTheme", Value: "invalid_skin"}},
+	}); err == nil {
+		t.Fatalf("expected invalid probeHub.dashboardTheme to fail validation")
+	}
+
+	highOut, highErr := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops:    []PatchOp{{Path: "probeHub.endpoint", Value: "https://status.example.org"}},
+	})
+	if !errors.Is(highErr, ErrHITLRequired) || highOut.HITLCard == nil {
+		t.Fatalf("expected probeHub.endpoint to require HITL: out=%+v err=%v", highOut, highErr)
+	}
+}

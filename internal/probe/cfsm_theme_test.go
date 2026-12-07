@@ -491,3 +491,60 @@ func TestWave30BAdoptPanelServerAndEnrichedListPanelServers(t *testing.T) {
 		t.Fatalf("expected beta bound to newly adopted host %q, got: %+v", adoptRes.HostID, beta)
 	}
 }
+
+func TestGetMonitorSnapshotIncludesThemeURLAndSiteTitle(t *testing.T) {
+	cfgMgr, st, v := setupWave30BTestEnv(t)
+	ctx := context.Background()
+
+	hubCfg := config.DefaultProbeHubSettings()
+	hubCfg.Mode = "cfsm"
+	hubCfg.Endpoint = "https://panel.example.org"
+	hubCfg.DefaultThemeURL = "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist"
+	if _, _, err := cfgMgr.UpdateProbeHubWithRev(hubCfg); err != nil {
+		t.Fatalf("UpdateProbeHubWithRev: %v", err)
+	}
+
+	hm := NewHubManager(cfgMgr, st, v, nil, nil, nil)
+	snapFallback := hm.GetMonitorSnapshot(ctx)
+	if snapFallback.ActiveThemeURL != hubCfg.DefaultThemeURL || snapFallback.ActiveThemeName != "LuminaPlus" {
+		t.Fatalf("expected defaultThemeUrl fallback in snapshot, got url=%q name=%q", snapFallback.ActiveThemeURL, snapFallback.ActiveThemeName)
+	}
+
+	_, _, _, cacheEP := hm.activePanelCacheEndpoint()
+	hm.mu.Lock()
+	hm.cachedThemesEP = cacheEP
+	hm.cachedThemesAt = time.Now()
+	hm.cachedThemes = &CFSMThemeState{
+		PanelURL:        "https://panel.example.org",
+		ActiveThemeURL:  "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build",
+		ActiveThemeName: "Horizon",
+		SiteTitle:       "Edge Fleet Status",
+	}
+	hm.mu.Unlock()
+
+	snapCached := hm.GetMonitorSnapshot(ctx)
+	if snapCached.ActiveThemeName != "Horizon" || snapCached.ActiveThemeURL != "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build" || snapCached.SiteTitle != "Edge Fleet Status" {
+		t.Fatalf("expected cached theme metadata in snapshot, got %+v", snapCached)
+	}
+
+	hm.mu.Lock()
+	hm.cachedThemes = &CFSMThemeState{
+		PanelURL:        "https://panel.example.org",
+		ActiveThemeURL:  "",
+		ActiveThemeName: "Official Default",
+		SiteTitle:       "",
+	}
+	hm.mu.Unlock()
+
+	snapReset := hm.GetMonitorSnapshot(ctx)
+	if snapReset.ActiveThemeURL != "" || snapReset.ActiveThemeName != "Official Default" || snapReset.SiteTitle != "" {
+		t.Fatalf("expected explicit Official Default reset not to fall back to defaultThemeUrl, got %+v", snapReset)
+	}
+	rawJSON, err := json.Marshal(snapReset)
+	if err != nil {
+		t.Fatalf("marshal reset snapshot: %v", err)
+	}
+	if !strings.Contains(string(rawJSON), `"activeThemeUrl":""`) || !strings.Contains(string(rawJSON), `"siteTitle":""`) {
+		t.Fatalf("expected empty activeThemeUrl and siteTitle fields serialized to clear stale client meta, got %s", string(rawJSON))
+	}
+}

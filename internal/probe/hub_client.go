@@ -743,14 +743,26 @@ func (m *HubManager) GetMonitorSnapshot(ctx context.Context) MonitorSnapshotDTO 
 		updatedAt = m.panelServersAt
 		synced = m.panelServersSynced
 	}
+	hasCachedTheme := false
 	themeName := ""
-	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP && m.cachedThemes.ActiveThemeName != "" {
-		themeName = m.cachedThemes.ActiveThemeName
+	themeURL := ""
+	siteTitle := ""
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+		hasCachedTheme = true
+		themeName = strings.TrimSpace(m.cachedThemes.ActiveThemeName)
+		themeURL = strings.TrimSpace(m.cachedThemes.ActiveThemeURL)
+		siteTitle = strings.TrimSpace(m.cachedThemes.SiteTitle)
+		if themeName == "" && themeURL == "" {
+			themeName = "Official Default"
+		}
 	}
 	m.mu.RUnlock()
 
-	if themeName == "" && strings.TrimSpace(cfg.DefaultThemeURL) != "" {
-		themeName = resolveThemeNameByURL(cfg.DefaultThemeURL, curatedBuiltinCFSMThemes())
+	if !hasCachedTheme && strings.TrimSpace(cfg.DefaultThemeURL) != "" {
+		themeURL = strings.TrimSpace(cfg.DefaultThemeURL)
+	}
+	if themeName == "" && themeURL != "" {
+		themeName = resolveThemeNameByURL(themeURL, curatedBuiltinCFSMThemes())
 	}
 
 	enriched := enrichPanelServersWithLocalStore(ctx, m.store, cachedSrvs)
@@ -773,6 +785,8 @@ func (m *HubManager) GetMonitorSnapshot(ctx context.Context) MonitorSnapshotDTO 
 		PanelServersStale:     stale,
 		Syncing:               syncing || st.ConnectionState == "connecting",
 		ActiveThemeName:       themeName,
+		ActiveThemeURL:        themeURL,
+		SiteTitle:             siteTitle,
 		Seq:                   seq,
 	}
 }

@@ -524,6 +524,13 @@ func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 			return &ValidationError{Path: "probeHub.dashboardLayout", Code: "invalid_enum", Message: "dashboardLayout must be one of cards, compact, table, atlas"}
 		}
 	}
+	if theme := strings.ToLower(strings.TrimSpace(p.DashboardTheme)); theme != "" {
+		switch theme {
+		case "sync", "routehelm", "lumina", "horizon", "atlas", "crt":
+		default:
+			return &ValidationError{Path: "probeHub.dashboardTheme", Code: "invalid_enum", Message: "dashboardTheme must be one of sync, routehelm, lumina, horizon, atlas, crt"}
+		}
+	}
 	if ref := strings.TrimSpace(p.CFTokenSecretRef); ref != "" {
 		if !vault.IsValidVaultRef(ref) {
 			return &ValidationError{Path: "probeHub.cfTokenSecretRef", Code: "plaintext_secret_forbidden", Message: "cfTokenSecretRef must be an opaque vault:// handle"}

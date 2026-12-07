@@ -16,6 +16,17 @@ export const MONITOR_DASHBOARD_LAYOUTS: MonitorDashboardLayout[] = [
   'atlas',
 ];
 
+export type MonitorDashboardTheme = 'sync' | 'routehelm' | 'lumina' | 'horizon' | 'atlas' | 'crt';
+
+export const MONITOR_DASHBOARD_THEMES: MonitorDashboardTheme[] = [
+  'sync',
+  'routehelm',
+  'lumina',
+  'horizon',
+  'atlas',
+  'crt',
+];
+
 export type ProbeConnectionState =
   | 'connected'
   | 'connecting'
@@ -38,6 +49,7 @@ export interface ProbeHubSettings {
   d1DatabaseId?: string;
   defaultThemeUrl?: string;
   dashboardLayout?: MonitorDashboardLayout;
+  dashboardTheme?: MonitorDashboardTheme;
   cfAccountId?: string;
   cfTokenSecretRef?: string;
   cfWorkerName?: string;
@@ -61,6 +73,7 @@ export function defaultProbeHubSettings(): ProbeHubSettings {
     d1DatabaseId: '',
     defaultThemeUrl: '',
     dashboardLayout: 'cards',
+    dashboardTheme: 'sync',
     cfAccountId: '',
     cfTokenSecretRef: '',
     cfWorkerName: DEFAULT_PROBE_WORKER_NAME,
@@ -342,6 +355,8 @@ export interface MonitorSnapshotDTO {
   panelServersStale: boolean;
   syncing: boolean;
   activeThemeName?: string;
+  activeThemeUrl?: string;
+  siteTitle?: string;
   seq: number;
 }
 
@@ -600,8 +615,14 @@ export function normalizeMonitorSnapshot(raw: MonitorSnapshotDTO): MonitorSnapsh
       : {}),
     panelServersStale: Boolean(raw.panelServersStale),
     syncing: Boolean(raw.syncing),
-    ...(typeof raw.activeThemeName === 'string' && raw.activeThemeName
+    ...(typeof raw.activeThemeName === 'string'
       ? { activeThemeName: raw.activeThemeName }
+      : {}),
+    ...(typeof raw.activeThemeUrl === 'string'
+      ? { activeThemeUrl: raw.activeThemeUrl }
+      : {}),
+    ...(typeof raw.siteTitle === 'string'
+      ? { siteTitle: raw.siteTitle }
       : {}),
     seq: typeof raw.seq === 'number' && Number.isFinite(raw.seq) ? raw.seq : 0,
   };

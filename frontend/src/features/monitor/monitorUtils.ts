@@ -13,8 +13,33 @@ import { DEFAULT_MONTHLY_QUOTA_WARN_PCT } from '@/lib/probe-types';
 import type { ProxyNode } from '@/lib/subscription-types';
 
 export type MonitorFilterId = 'all' | 'online' | 'offline' | 'warning' | 'unbound';
-export type MonitorSortId = 'status' | 'cpu' | 'memory' | 'traffic' | 'latency' | 'name';
-export type MonitorSparklineMode = 'cpu' | 'rtt';
+export type MonitorSortId =
+  | 'status'
+  | 'cpu'
+  | 'memory'
+  | 'disk'
+  | 'traffic'
+  | 'latency'
+  | 'uptime'
+  | 'name';
+export type MonitorSortDir = 'asc' | 'desc';
+export type MonitorSparklineMode = 'cpu' | 'rtt' | 'net';
+export type MonitorChartWindow = '15m' | '30m' | 'all';
+
+export interface SeriesStats {
+  min: number;
+  avg: number;
+  max: number;
+  p95: number;
+}
+
+export interface MonitorRegionGroup {
+  regionKey: string;
+  regionCode: string;
+  label: string;
+  items: MonitorItem[];
+  onlineCount: number;
+}
 
 export interface MonitorItem {
   key: string;
@@ -28,8 +53,11 @@ export interface MonitorItem {
   name: string;
   ip: string;
   region: string;
+  regionCode?: string;
+  regionLabel?: string;
   provider: string;
   os: string;
+  osShort?: string;
   arch: string;
   virt: string;
   isSharedContainer: boolean;
@@ -42,6 +70,7 @@ export interface MonitorItem {
   memPct: number;
   memUsedMb: number;
   memTotalMb: number;
+  swapUsedMb?: number;
   diskUsedPct: number;
   diskUsedGb: number;
   diskTotalGb: number;
@@ -52,6 +81,8 @@ export interface MonitorItem {
   monthlyQuotaGb: number;
   quotaPct: number;
   quotaWarn: boolean;
+  expireDate?: string;
+  expireDaysLeft?: number | null;
   highLoad: boolean;
   hasWarning: boolean;
   uptimeSec: number;
@@ -69,8 +100,12 @@ export interface MonitorKpiSummary {
   offlineCount: number;
   warningCount: number;
   unboundCount: number;
+  onlineRatioPct: number;
   avgCpuPct: number;
   avgMemPct: number;
+  totalCpuCores: number;
+  totalMemMb: number;
+  totalUsedMemMb: number;
   totalRxBps: number;
   totalTxBps: number;
   totalMonthBytes: number;
@@ -94,12 +129,141 @@ export async function openExternalUrl(rawUrl: string): Promise<void> {
       await rt.Browser.OpenURL(url);
       return;
     } catch {
-      // fall through to window.open
+      void 0;
     }
   }
   if (typeof window !== 'undefined') {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
+}
+
+const REGION_MATCHERS: Array<{ code: string; pattern: RegExp }> = [
+  { code: 'JP', pattern: /\b(jp|japan|tokyo|osaka|nrt|kix|tyo)\b|日本|东京|大阪/i },
+  { code: 'SG', pattern: /\b(sg|singapore|sin)\b|新加坡/i },
+  { code: 'HK', pattern: /\b(hk|hong\s*kong|hkg)\b|香港/i },
+  { code: 'US', pattern: /\b(us|usa|united\s*states|lax|sjc|sea|nyc|ewr|ord|dfw|iad|mia|los\s*angeles|san\s*jose|seattle|new\s*york|dallas|virginia|silicon)\b|美国|洛杉矶|圣何塞|西雅图|纽约/i },
+  { code: 'DE', pattern: /\b(de|germany|frankfurt|fra|berlin|munich)\b|德国|法兰克福/i },
+  { code: 'GB', pattern: /\b(gb|uk|london|lhr|manchester)\b|英国|伦敦/i },
+  { code: 'KR', pattern: /\b(kr|korea|seoul|icn)\b|韩国|首尔/i },
+  { code: 'TW', pattern: /\b(tw|taiwan|taipei|tpe)\b|台湾|台北/i },
+  { code: 'FR', pattern: /\b(fr|france|paris|cdg)\b|法国|巴黎/i },
+  { code: 'NL', pattern: /\b(nl|netherlands|amsterdam|ams)\b|荷兰|阿姆斯特丹/i },
+  { code: 'CA', pattern: /\b(ca|canada|toronto|vancouver|yyz|yvr)\b|加拿大/i },
+  { code: 'AU', pattern: /\b(au|australia|sydney|melbourne|syd)\b|澳大利亚|悉尼/i },
+  { code: 'CN', pattern: /\b(cn|china|shanghai|beijing|shenzhen|guangzhou)\b|中国|上海|北京|深圳|广州/i },
+  { code: 'RU', pattern: /\b(ru|russia|moscow)\b|俄罗斯|莫斯科/i },
+  { code: 'IN', pattern: /\b(in|india|mumbai|bangalore)\b|印度/i },
+];
+
+export function normalizeRegionMeta(
+  rawRegion?: string,
+  fallbackName?: string,
+): { regionCode: string; regionLabel: string } {
+  const clean = (rawRegion || '').trim();
+  if (/^[a-zA-Z]{2}$/.test(clean)) {
+    const code = clean.toUpperCase();
+    return { regionCode: code, regionLabel: code };
+  }
+  const source = clean || (fallbackName || '').trim();
+  for (const matcher of REGION_MATCHERS) {
+    if (matcher.pattern.test(source)) {
+      return {
+        regionCode: matcher.code,
+        regionLabel: clean || matcher.code,
+      };
+    }
+  }
+  if (clean) {
+    const asciiPrefix = clean.replace(/[^a-zA-Z0-9]/g, '').slice(0, 3).toUpperCase();
+    return { regionCode: asciiPrefix || '', regionLabel: clean };
+  }
+  return { regionCode: '', regionLabel: '' };
+}
+
+export function shortenOsName(rawOs?: string): string {
+  const clean = (rawOs || '').trim();
+  if (!clean) return '';
+  const debian = clean.match(/debian(?:\s+gnu\/linux)?\s*(\d+(?:\.\d+)?)?/i);
+  if (debian) return debian[1] ? `Debian ${debian[1]}` : 'Debian';
+  const ubuntu = clean.match(/ubuntu\s*(\d+\.\d+)?/i);
+  if (ubuntu) return ubuntu[1] ? `Ubuntu ${ubuntu[1]}` : 'Ubuntu';
+  const alpine = clean.match(/alpine(?:\s+linux)?\s*v?(\d+\.\d+)?/i);
+  if (alpine) return alpine[1] ? `Alpine ${alpine[1]}` : 'Alpine';
+  const rocky = clean.match(/rocky(?:\s+linux)?\s*(\d+(?:\.\d+)?)?/i);
+  if (rocky) return rocky[1] ? `Rocky ${rocky[1]}` : 'Rocky';
+  const alma = clean.match(/alma(?:\s*linux)?\s*(\d+(?:\.\d+)?)?/i);
+  if (alma) return alma[1] ? `Alma ${alma[1]}` : 'Alma';
+  const centos = clean.match(/centos(?:\s+stream)?\s*(\d+)?/i);
+  if (centos) return centos[1] ? `CentOS ${centos[1]}` : 'CentOS';
+  const arch = clean.match(/arch\s*linux/i);
+  if (arch) return 'Arch';
+  const fedora = clean.match(/fedora(?:\s+linux)?\s*(\d+)?/i);
+  if (fedora) return fedora[1] ? `Fedora ${fedora[1]}` : 'Fedora';
+  const asciiOnly = clean.replace(/[^\x20-\x7e]/g, '').trim();
+  return asciiOnly.length > 18 ? `${asciiOnly.slice(0, 17)}…` : asciiOnly || clean;
+}
+
+export function computeExpireDaysLeft(expireDate?: string, nowMs = Date.now()): number | null {
+  const clean = (expireDate || '').trim();
+  if (!clean) return null;
+  let parsedMs = NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    parsedMs = Date.parse(`${clean}T23:59:59Z`);
+  } else {
+    parsedMs = Date.parse(clean);
+  }
+  if (!Number.isFinite(parsedMs)) return null;
+  return Math.ceil((parsedMs - nowMs) / 86_400_000);
+}
+
+export function getRttTone(ms: number): 'neutral' | 'success' | 'warning' | 'danger' {
+  if (!Number.isFinite(ms) || ms <= 0) return 'neutral';
+  if (ms < 80) return 'success';
+  if (ms < 180) return 'warning';
+  return 'danger';
+}
+
+export function formatHardwareSpec(
+  cores: number,
+  memTotalMb: number,
+  diskTotalGb: number,
+): string {
+  const parts: string[] = [];
+  if (cores > 0) parts.push(`${cores}C`);
+  if (memTotalMb > 0) {
+    parts.push(
+      memTotalMb >= 1024
+        ? `${Number.isInteger(memTotalMb / 1024) ? memTotalMb / 1024 : (memTotalMb / 1024).toFixed(1)}G`
+        : `${Math.round(memTotalMb)}M`,
+    );
+  }
+  if (diskTotalGb > 0) {
+    parts.push(`${diskTotalGb >= 10 ? Math.round(diskTotalGb) : diskTotalGb.toFixed(1)}G`);
+  }
+  return parts.join(' / ');
+}
+
+export function formatMemCompact(usedMb: number, totalMb: number): string {
+  if (totalMb <= 0) return '--';
+  if (totalMb >= 1024) {
+    return `${(usedMb / 1024).toFixed(1)}/${(totalMb / 1024).toFixed(totalMb % 1024 === 0 ? 0 : 1)}G`;
+  }
+  return `${Math.round(usedMb)}/${Math.round(totalMb)}M`;
+}
+
+export function formatDiskCompact(usedGb: number, totalGb: number): string {
+  if (totalGb <= 0) return '--';
+  const usedStr = usedGb >= 10 ? Math.round(usedGb).toString() : usedGb.toFixed(1);
+  const totalStr = totalGb >= 10 ? Math.round(totalGb).toString() : totalGb.toFixed(1);
+  return `${usedStr}/${totalStr}G`;
+}
+
+export function buildSshCommand(item: MonitorItem): string {
+  const host = (item.hostRecord?.host || item.ip || '').trim();
+  if (!host) return '';
+  const user = (item.hostRecord?.username || 'root').trim() || 'root';
+  const port = item.hostRecord?.port && item.hostRecord.port !== 22 ? item.hostRecord.port : 22;
+  return port !== 22 ? `ssh -p ${port} ${user}@${host}` : `ssh ${user}@${host}`;
 }
 
 const parsedHostFactsCache = new WeakMap<HostRecord, Partial<HostFacts>>();
@@ -123,7 +287,7 @@ function parseHostFactsSafe(host: HostRecord): Partial<HostFacts> {
       }
     }
   } catch {
-    // ignore malformed json
+    void 0;
   }
   try {
     if (host.factsJson && host.factsJson !== '{}') {
@@ -132,7 +296,7 @@ function parseHostFactsSafe(host: HostRecord): Partial<HostFacts> {
       return parsed;
     }
   } catch {
-    // ignore malformed json
+    void 0;
   }
   parsedHostFactsCache.set(host, parsed);
   return parsed;
@@ -143,10 +307,6 @@ export interface HostStaticMeta {
   displayTags: string[];
 }
 
-/**
- * Precompute static host facts & display tags (memoizable by `[hosts, locale]`)
- * so 2-second WebSocket telemetry ticks perform zero JSON.parse calls.
- */
 export function buildHostStaticMetaMap(
   hosts: HostRecord[],
   locale: string,
@@ -194,10 +354,6 @@ export function detectSharedContainer(
   return { virt: cleanVirt, isSharedContainer: false };
 }
 
-/**
- * Filter sparkline strictly to real CPU/Net telemetry points (never padding ping[]-only
- * entries into fake flat lines). Falls back to a single live reading only if none exist yet.
- */
 export function getCpuNetSparklinePoints(
   item: MonitorItem,
   limit = 60,
@@ -208,7 +364,10 @@ export function getCpuNetSparklinePoints(
   if (filtered.length > 0) {
     return filtered.slice(-limit);
   }
-  if (item.hasTelemetry && (item.online || item.cpuPct > 0 || item.netRxBps > 0 || item.netTxBps > 0)) {
+  if (
+    item.hasTelemetry &&
+    (item.online || item.cpuPct > 0 || item.netRxBps > 0 || item.netTxBps > 0)
+  ) {
     return [
       {
         ts: item.lastReportAt,
@@ -224,10 +383,34 @@ export function getCpuNetSparklinePoints(
   return [];
 }
 
-/**
- * Filter sparkline strictly to positive carrier RTT points so 2s CPU-only WSS deltas
- * never create false 0ms drops in the multi-carrier latency chart.
- */
+export function getNetSparklinePoints(
+  item: MonitorItem,
+  limit = 60,
+): TelemetrySparklinePoint[] {
+  const filtered = item.sparkline.filter(
+    (p) =>
+      (typeof p.rxBps === 'number' && Number.isFinite(p.rxBps)) ||
+      (typeof p.txBps === 'number' && Number.isFinite(p.txBps)),
+  );
+  if (filtered.length > 0) {
+    return filtered.slice(-limit);
+  }
+  if (item.hasTelemetry && (item.online || item.netRxBps > 0 || item.netTxBps > 0)) {
+    return [
+      {
+        ts: item.lastReportAt,
+        CT: item.carrierRttMs.CT,
+        CU: item.carrierRttMs.CU,
+        CM: item.carrierRttMs.CM,
+        cpuPct: item.cpuPct,
+        rxBps: item.netRxBps,
+        txBps: item.netTxBps,
+      },
+    ];
+  }
+  return [];
+}
+
 export function getRttSparklinePoints(
   item: MonitorItem,
   limit = 60,
@@ -247,6 +430,41 @@ export function getRttSparklinePoints(
     ];
   }
   return [];
+}
+
+export function filterSparklineByWindow(
+  points: TelemetrySparklinePoint[],
+  window: MonitorChartWindow,
+): TelemetrySparklinePoint[] {
+  if (window === 'all' || points.length <= 2) return points;
+  const windowMs = window === '15m' ? 15 * 60_000 : 30 * 60_000;
+  const latestMs = parseTimestampMs(points[points.length - 1]?.ts);
+  if (latestMs > 0) {
+    const cutoff = latestMs - windowMs;
+    const byTime = points.filter((p) => {
+      const t = parseTimestampMs(p.ts);
+      return t === 0 || t >= cutoff;
+    });
+    if (byTime.length >= 2) {
+      return byTime;
+    }
+  }
+  const fallbackCount = window === '15m' ? Math.max(4, Math.ceil(points.length * 0.4)) : Math.max(6, Math.ceil(points.length * 0.7));
+  return points.slice(-fallbackCount);
+}
+
+export function computeSeriesStats(values: number[]): SeriesStats | null {
+  const clean = values.filter((v) => Number.isFinite(v) && v >= 0);
+  if (clean.length === 0) return null;
+  const sorted = [...clean].sort((a, b) => a - b);
+  const sum = clean.reduce((acc, v) => acc + v, 0);
+  const p95Idx = Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * 0.95));
+  return {
+    min: sorted[0],
+    avg: sum / clean.length,
+    max: sorted[sorted.length - 1],
+    p95: sorted[p95Idx],
+  };
 }
 
 export function computeAvgRtt(rtt: CarrierRttMs): number {
@@ -279,7 +497,11 @@ export function buildMonitorFleet(params: {
     monthlyQuotaWarnPct = DEFAULT_MONTHLY_QUOTA_WARN_PCT,
     staticMetaByHost,
   } = params;
-  const warnQuotaThreshold = Math.min(100, Math.max(50, monthlyQuotaWarnPct || DEFAULT_MONTHLY_QUOTA_WARN_PCT));
+  const warnQuotaThreshold = Math.min(
+    100,
+    Math.max(50, monthlyQuotaWarnPct || DEFAULT_MONTHLY_QUOTA_WARN_PCT),
+  );
+  const nowMs = Date.now();
 
   const validPanelServers = panelServers.filter((srv) => !isBogusMonitorKey(srv.serverId));
 
@@ -300,7 +522,6 @@ export function buildMonitorFleet(params: {
     }
   }
 
-  // Secondary match by exact name or IP if backend boundHostId not populated yet
   for (const h of hosts) {
     if (panelByHostId.has(h.id)) continue;
     const found = validPanelServers.find(
@@ -319,12 +540,10 @@ export function buildMonitorFleet(params: {
   const unmonitoredHosts: HostRecord[] = [];
 
   for (const h of hosts) {
-    const tele = !isBogusMonitorKey(h.id) ? telemetryByHost[h.id] ?? null : null;
+    const tele = !isBogusMonitorKey(h.id) ? (telemetryByHost[h.id] ?? null) : null;
     const srv = panelByHostId.get(h.id);
     const hasTelemetry = Boolean(tele || srv);
 
-    // 1:1 Web Panel parity: RouteHelm SSH hosts without a probe go to unmonitoredHosts
-    // instead of inflating monitored fleet counts or KPIs.
     if (!hasTelemetry) {
       unmonitoredHosts.push(h);
       continue;
@@ -358,6 +577,7 @@ export function buildMonitorFleet(params: {
         : srv
           ? srv.memPct
           : 0;
+    const swapUsedMb = tele ? tele.swapUsedMb : 0;
 
     const diskUsedGb = srv?.diskUsedGb ?? facts.diskUsedGb ?? 0;
     const diskTotalGb = srv?.diskTotalGb ?? facts.diskTotalGb ?? 0;
@@ -376,13 +596,13 @@ export function buildMonitorFleet(params: {
         ? tele.monthRxBytes
         : srv && typeof srv.monthRxBytes === 'number' && srv.monthRxBytes > 0
           ? srv.monthRxBytes
-          : tele?.monthRxBytes ?? srv?.monthRxBytes ?? 0;
+          : (tele?.monthRxBytes ?? srv?.monthRxBytes ?? 0);
     const monthTxBytes =
       tele && tele.monthTxBytes > 0
         ? tele.monthTxBytes
         : srv && typeof srv.monthTxBytes === 'number' && srv.monthTxBytes > 0
           ? srv.monthTxBytes
-          : tele?.monthTxBytes ?? srv?.monthTxBytes ?? 0;
+          : (tele?.monthTxBytes ?? srv?.monthTxBytes ?? 0);
     const monthlyQuotaGb = h.monthlyBwGb || facts.monthlyBwGb || 0;
     const totalMonthBytes = Math.max(0, monthRxBytes + monthTxBytes);
     const monthGb =
@@ -422,13 +642,13 @@ export function buildMonitorFleet(params: {
         ? tele.lossPct
         : srv && typeof srv.lossPct === 'number' && srv.lossPct > 0
           ? srv.lossPct
-          : tele?.lossPct ?? srv?.lossPct ?? 0;
+          : (tele?.lossPct ?? srv?.lossPct ?? 0);
     const uptimeSec =
       tele && tele.uptimeSec > 0
         ? tele.uptimeSec
         : srv && typeof srv.uptimeSec === 'number' && srv.uptimeSec > 0
           ? srv.uptimeSec
-          : tele?.uptimeSec ?? srv?.uptimeSec ?? 0;
+          : (tele?.uptimeSec ?? srv?.uptimeSec ?? 0);
 
     const displayTags = staticMeta
       ? staticMeta.displayTags
@@ -442,17 +662,23 @@ export function buildMonitorFleet(params: {
     const arch = srv?.arch || facts.arch || '';
     const { virt, isSharedContainer } = detectSharedContainer(facts.virt, tags, h.notes, os);
 
-    // Avoid scary false red highLoad alert flicker from host-shared /proc/stat spikes on shared containers
     const highLoad =
-      online && ((!isSharedContainer && cpuPct >= 85) || memPct >= 88 || diskUsedPct >= 90 || lossPct >= 5);
+      online &&
+      ((!isSharedContainer && cpuPct >= 85) ||
+        memPct >= 88 ||
+        diskUsedPct >= 90 ||
+        lossPct >= 5);
     const hasWarning = !online || quotaWarn || highLoad;
 
     const region = h.region || srv?.region || '';
+    const { regionCode, regionLabel } = normalizeRegionMeta(region, h.name);
     const provider = h.provider || srv?.provider || '';
     const ip = h.host || srv?.ip || '';
     const cpuCores = srv?.cpuCores || facts.cpuCores || 0;
     const agentVersion = tele?.agentVersion || srv?.agentVersion || '';
     const lastReportAt = pickLatestIso(tele?.reportedAt, srv?.lastUpdated) || h.updatedAt || '';
+    const expireDate = (h.expireDate || '').trim();
+    const expireDaysLeft = computeExpireDaysLeft(expireDate, nowMs);
 
     const sparkline: TelemetrySparklinePoint[] =
       tele?.sparkline && tele.sparkline.length > 0
@@ -470,7 +696,17 @@ export function buildMonitorFleet(params: {
               },
             ]
           : [];
-    const searchHaystack = [h.name, ip, region, provider, os, arch, virt, ...tags]
+    const searchHaystack = [
+      h.name,
+      ip,
+      region,
+      regionCode,
+      provider,
+      os,
+      arch,
+      virt,
+      ...tags,
+    ]
       .join(' ')
       .toLowerCase();
 
@@ -486,8 +722,11 @@ export function buildMonitorFleet(params: {
       name: h.name,
       ip,
       region,
+      regionCode,
+      regionLabel,
       provider,
       os,
+      osShort: shortenOsName(os),
       arch,
       virt,
       isSharedContainer,
@@ -500,6 +739,7 @@ export function buildMonitorFleet(params: {
       memPct,
       memUsedMb,
       memTotalMb,
+      swapUsedMb,
       diskUsedPct,
       diskUsedGb,
       diskTotalGb,
@@ -510,6 +750,8 @@ export function buildMonitorFleet(params: {
       monthlyQuotaGb,
       quotaPct,
       quotaWarn,
+      expireDate,
+      expireDaysLeft,
       highLoad,
       hasWarning,
       uptimeSec,
@@ -525,11 +767,21 @@ export function buildMonitorFleet(params: {
   const unboundServers = validPanelServers.filter((srv) => !matchedServerIds.has(srv.serverId));
 
   const unboundItems: MonitorItem[] = unboundServers.map((srv) => {
-    const srvTele = !isBogusMonitorKey(srv.serverId) ? telemetryByHost[srv.serverId] ?? null : null;
-    const carrierRttMs: CarrierRttMs = srvTele?.carrierRttMs ?? srv.carrierRttMs ?? { CT: 0, CU: 0, CM: 0 };
+    const srvTele = !isBogusMonitorKey(srv.serverId)
+      ? (telemetryByHost[srv.serverId] ?? null)
+      : null;
+    const online = srvTele ? Boolean(srvTele.online) : Boolean(srv.online);
+    const carrierRttMs: CarrierRttMs = srvTele?.carrierRttMs ??
+      srv.carrierRttMs ?? { CT: 0, CU: 0, CM: 0 };
     const avgRttMs = computeAvgRtt(carrierRttMs);
-    const lossPct = srvTele && srvTele.lossPct > 0 ? srvTele.lossPct : srv.lossPct ?? 0;
+    const lossPct = srvTele && srvTele.lossPct > 0 ? srvTele.lossPct : (srv.lossPct ?? 0);
     const cpuPct = srvTele ? srvTele.cpuPct : srv.cpuPct;
+    const memUsedMb = srvTele ? srvTele.memUsedMb : srv.memUsedMb;
+    const memTotalMb = srvTele ? srvTele.memTotalMb : srv.memTotalMb;
+    const memPct =
+      memTotalMb > 0 ? Math.min(100, (memUsedMb / memTotalMb) * 100) : srv.memPct;
+    const swapUsedMb = srvTele ? srvTele.swapUsedMb : 0;
+    const diskUsedPct = srvTele ? srvTele.diskUsedPct : srv.diskUsedPct;
     const netRxBps = srvTele ? srvTele.netRxBps : srv.netInSpeed;
     const netTxBps = srvTele ? srvTele.netTxBps : srv.netOutSpeed;
     const lastReportAt = pickLatestIso(srvTele?.reportedAt, srv.lastUpdated);
@@ -537,17 +789,21 @@ export function buildMonitorFleet(params: {
     const name = srv.name || srv.serverId;
     const ip = srv.ip || '';
     const region = srv.region || '';
+    const { regionCode, regionLabel } = normalizeRegionMeta(region, name);
     const provider = srv.provider || '';
     const os = srv.os || '';
     const arch = srv.arch || '';
     const { virt, isSharedContainer } = detectSharedContainer('', tags, '', os);
     const highLoad =
-      srv.online &&
-      ((!isSharedContainer && cpuPct >= 85) || srv.memPct >= 88 || srv.diskUsedPct >= 90 || lossPct >= 5);
+      online &&
+      ((!isSharedContainer && cpuPct >= 85) ||
+        memPct >= 88 ||
+        diskUsedPct >= 90 ||
+        lossPct >= 5);
     const sparkline: TelemetrySparklinePoint[] =
       srvTele?.sparkline && srvTele.sparkline.length > 0
         ? srvTele.sparkline
-        : srv.online || cpuPct > 0 || netRxBps > 0 || netTxBps > 0 || avgRttMs > 0
+        : online || cpuPct > 0 || netRxBps > 0 || netTxBps > 0 || avgRttMs > 0
           ? [
               {
                 ts: lastReportAt,
@@ -571,47 +827,52 @@ export function buildMonitorFleet(params: {
       name,
       ip,
       region,
+      regionCode,
+      regionLabel,
       provider,
       os,
+      osShort: shortenOsName(os),
       arch,
       virt,
       isSharedContainer,
       cpuCores: srv.cpuCores || 0,
       agentVersion: srvTele?.agentVersion || srv.agentVersion || '',
       lastReportAt,
-      online: srvTele ? Boolean(srvTele.online) : Boolean(srv.online),
+      online,
       hasTelemetry: true,
       cpuPct,
-      memPct: srv.memPct,
-      memUsedMb: srvTele ? srvTele.memUsedMb : srv.memUsedMb,
-      memTotalMb: srvTele ? srvTele.memTotalMb : srv.memTotalMb,
-      diskUsedPct: srvTele ? srvTele.diskUsedPct : srv.diskUsedPct,
+      memPct,
+      memUsedMb,
+      memTotalMb,
+      swapUsedMb,
+      diskUsedPct,
       diskUsedGb: srv.diskUsedGb ?? 0,
       diskTotalGb: srv.diskTotalGb ?? 0,
       netRxBps,
       netTxBps,
-      monthRxBytes: srvTele && srvTele.monthRxBytes > 0 ? srvTele.monthRxBytes : srv.monthRxBytes ?? 0,
-      monthTxBytes: srvTele && srvTele.monthTxBytes > 0 ? srvTele.monthTxBytes : srv.monthTxBytes ?? 0,
+      monthRxBytes:
+        srvTele && srvTele.monthRxBytes > 0 ? srvTele.monthRxBytes : (srv.monthRxBytes ?? 0),
+      monthTxBytes:
+        srvTele && srvTele.monthTxBytes > 0 ? srvTele.monthTxBytes : (srv.monthTxBytes ?? 0),
       monthlyQuotaGb: 0,
       quotaPct: 0,
       quotaWarn: false,
+      expireDate: '',
+      expireDaysLeft: null,
       highLoad,
-      hasWarning: !srv.online || highLoad,
-      uptimeSec: srvTele && srvTele.uptimeSec > 0 ? srvTele.uptimeSec : srv.uptimeSec ?? 0,
+      hasWarning: !online || highLoad,
+      uptimeSec: srvTele && srvTele.uptimeSec > 0 ? srvTele.uptimeSec : (srv.uptimeSec ?? 0),
       lossPct,
       carrierRttMs,
       avgRttMs,
       sparkline,
       tags,
-      searchHaystack: [name, srv.serverId, ip, region, provider, os, arch, ...tags]
+      searchHaystack: [name, srv.serverId, ip, region, regionCode, provider, os, arch, ...tags]
         .join(' ')
         .toLowerCase(),
     };
   });
 
-  // Synthesize fallback items for any cached/live telemetry frames whose hostId is not yet in
-  // `hosts` or `panelServers` (e.g., cold-boot upgrade before panel_servers_cache is populated),
-  // guaranteeing cached telemetry renders immediately with zero false empty state.
   const consumedTelemetryIds = new Set<string>();
   for (const item of managedItems) {
     if (item.hostId) consumedTelemetryIds.add(item.hostId);
@@ -629,13 +890,15 @@ export function buildMonitorFleet(params: {
     const avgRttMs = computeAvgRtt(carrierRttMs);
     const memPct =
       tele.memTotalMb > 0 ? Math.min(100, (tele.memUsedMb / tele.memTotalMb) * 100) : 0;
+    const online = Boolean(tele.online);
     const highLoad =
-      Boolean(tele.online) &&
+      online &&
       (tele.cpuPct >= 85 || memPct >= 88 || tele.diskUsedPct >= 90 || tele.lossPct >= 5);
+    const { regionCode, regionLabel } = normalizeRegionMeta('', hostId);
     const sparkline: TelemetrySparklinePoint[] =
       tele.sparkline && tele.sparkline.length > 0
         ? tele.sparkline
-        : tele.online || tele.cpuPct > 0 || tele.netRxBps > 0 || tele.netTxBps > 0 || avgRttMs > 0
+        : online || tele.cpuPct > 0 || tele.netRxBps > 0 || tele.netTxBps > 0 || avgRttMs > 0
           ? [
               {
                 ts: tele.reportedAt || '',
@@ -657,20 +920,24 @@ export function buildMonitorFleet(params: {
       name: hostId,
       ip: '',
       region: '',
+      regionCode,
+      regionLabel,
       provider: '',
       os: '',
+      osShort: '',
       arch: '',
       virt: '',
       isSharedContainer: false,
       cpuCores: 0,
       agentVersion: tele.agentVersion || '',
       lastReportAt: tele.reportedAt || '',
-      online: Boolean(tele.online),
+      online,
       hasTelemetry: true,
       cpuPct: tele.cpuPct,
       memPct,
       memUsedMb: tele.memUsedMb,
       memTotalMb: tele.memTotalMb,
+      swapUsedMb: tele.swapUsedMb ?? 0,
       diskUsedPct: tele.diskUsedPct,
       diskUsedGb: 0,
       diskTotalGb: 0,
@@ -681,15 +948,17 @@ export function buildMonitorFleet(params: {
       monthlyQuotaGb: 0,
       quotaPct: 0,
       quotaWarn: false,
+      expireDate: '',
+      expireDaysLeft: null,
       highLoad,
-      hasWarning: !tele.online || highLoad,
+      hasWarning: !online || highLoad,
       uptimeSec: tele.uptimeSec ?? 0,
       lossPct: tele.lossPct ?? 0,
       carrierRttMs,
       avgRttMs,
       sparkline,
       tags: [],
-      searchHaystack: hostId.toLowerCase(),
+      searchHaystack: `${hostId} ${regionCode}`.toLowerCase(),
     });
   }
 
@@ -698,6 +967,8 @@ export function buildMonitorFleet(params: {
   const onlineItems = allItems.filter((it) => it.online);
   const offlineCount = allItems.filter((it) => !it.online).length;
   const warningCount = allItems.filter((it) => it.hasWarning).length;
+  const onlineRatioPct =
+    allItems.length > 0 ? Math.round((onlineItems.length / allItems.length) * 100) : 0;
 
   const avgCpuPct =
     onlineItems.length > 0
@@ -707,6 +978,9 @@ export function buildMonitorFleet(params: {
     onlineItems.length > 0
       ? onlineItems.reduce((acc, it) => acc + it.memPct, 0) / onlineItems.length
       : 0;
+  const totalCpuCores = onlineItems.reduce((acc, it) => acc + Math.max(0, it.cpuCores), 0);
+  const totalMemMb = onlineItems.reduce((acc, it) => acc + Math.max(0, it.memTotalMb), 0);
+  const totalUsedMemMb = onlineItems.reduce((acc, it) => acc + Math.max(0, it.memUsedMb), 0);
   const totalRxBps = onlineItems.reduce((acc, it) => acc + it.netRxBps, 0);
   const totalTxBps = onlineItems.reduce((acc, it) => acc + it.netTxBps, 0);
   const totalMonthBytes = allItems.reduce((acc, it) => acc + it.monthRxBytes + it.monthTxBytes, 0);
@@ -733,8 +1007,12 @@ export function buildMonitorFleet(params: {
       offlineCount,
       warningCount,
       unboundCount: unboundServers.length,
+      onlineRatioPct,
       avgCpuPct,
       avgMemPct,
+      totalCpuCores,
+      totalMemMb,
+      totalUsedMemMb,
       totalRxBps,
       totalTxBps,
       totalMonthBytes,
@@ -747,26 +1025,48 @@ export function buildMonitorFleet(params: {
   };
 }
 
-export function sortMonitorItems(items: MonitorItem[], sortBy: MonitorSortId): MonitorItem[] {
+export function defaultSortDirFor(sortBy: MonitorSortId): MonitorSortDir {
+  if (sortBy === 'status' || sortBy === 'latency' || sortBy === 'name') {
+    return 'asc';
+  }
+  return 'desc';
+}
+
+export function sortMonitorItems(
+  items: MonitorItem[],
+  sortBy: MonitorSortId,
+  sortDir?: MonitorSortDir,
+): MonitorItem[] {
+  const effectiveDir = sortDir ?? defaultSortDirFor(sortBy);
+  const sign = effectiveDir === 'asc' ? 1 : -1;
   const copy = [...items];
   copy.sort((a, b) => {
     switch (sortBy) {
       case 'cpu':
-        return b.cpuPct - a.cpuPct || a.name.localeCompare(b.name);
+        return (a.cpuPct - b.cpuPct) * sign || a.name.localeCompare(b.name);
       case 'memory':
-        return b.memPct - a.memPct || a.name.localeCompare(b.name);
+        return (a.memPct - b.memPct) * sign || a.name.localeCompare(b.name);
+      case 'disk':
+        return (a.diskUsedPct - b.diskUsedPct) * sign || a.name.localeCompare(b.name);
       case 'traffic':
-        return b.netRxBps + b.netTxBps - (a.netRxBps + a.netTxBps) || a.name.localeCompare(b.name);
+        return (
+          (a.netRxBps + a.netTxBps - (b.netRxBps + b.netTxBps)) * sign ||
+          a.name.localeCompare(b.name)
+        );
+      case 'uptime':
+        return (a.uptimeSec - b.uptimeSec) * sign || a.name.localeCompare(b.name);
       case 'latency': {
         const ra = a.avgRttMs > 0 ? a.avgRttMs : 99999;
         const rb = b.avgRttMs > 0 ? b.avgRttMs : 99999;
-        return ra - rb || a.name.localeCompare(b.name);
+        if (ra === 99999 && rb === 99999) return a.name.localeCompare(b.name);
+        if (ra === 99999) return 1;
+        if (rb === 99999) return -1;
+        return (ra - rb) * sign || a.name.localeCompare(b.name);
       }
       case 'name':
-        return a.name.localeCompare(b.name);
+        return a.name.localeCompare(b.name) * sign;
       case 'status':
       default: {
-        // Offline / warning first when attention needed, then online bound, then unbound
         const rank = (it: MonitorItem) => {
           if (!it.online && it.bound) return 0;
           if (it.online && it.hasWarning) return 1;
@@ -774,14 +1074,93 @@ export function sortMonitorItems(items: MonitorItem[], sortBy: MonitorSortId): M
           if (!it.bound && it.online) return 3;
           return 4;
         };
-        return rank(a) - rank(b) || a.name.localeCompare(b.name);
+        return (rank(a) - rank(b)) * sign || a.name.localeCompare(b.name);
       }
     }
   });
   return copy;
 }
 
-/** Strict ASCII byte volume formatter (B, KB, MB, GB, TB). */
+const ISO_REGION_NAMES: Record<string, { zh: string; en: string }> = {
+  JP: { zh: '日本', en: 'Japan' },
+  SG: { zh: '新加坡', en: 'Singapore' },
+  HK: { zh: '中国香港', en: 'Hong Kong' },
+  TW: { zh: '中国台湾', en: 'Taiwan' },
+  KR: { zh: '韩国', en: 'South Korea' },
+  US: { zh: '美国', en: 'United States' },
+  CA: { zh: '加拿大', en: 'Canada' },
+  GB: { zh: '英国', en: 'United Kingdom' },
+  DE: { zh: '德国', en: 'Germany' },
+  NL: { zh: '荷兰', en: 'Netherlands' },
+  FR: { zh: '法国', en: 'France' },
+  RU: { zh: '俄罗斯', en: 'Russia' },
+  AU: { zh: '澳大利亚', en: 'Australia' },
+  IN: { zh: '印度', en: 'India' },
+  CN: { zh: '中国大陆', en: 'China' },
+  MY: { zh: '马来西亚', en: 'Malaysia' },
+  TH: { zh: '泰国', en: 'Thailand' },
+  VN: { zh: '越南', en: 'Vietnam' },
+  ID: { zh: '印度尼西亚', en: 'Indonesia' },
+  PH: { zh: '菲律宾', en: 'Philippines' },
+  TR: { zh: '土耳其', en: 'Turkey' },
+  BR: { zh: '巴西', en: 'Brazil' },
+  SE: { zh: '瑞典', en: 'Sweden' },
+  FI: { zh: '芬兰', en: 'Finland' },
+  PL: { zh: '波兰', en: 'Poland' },
+  CH: { zh: '瑞士', en: 'Switzerland' },
+  IE: { zh: '爱尔兰', en: 'Ireland' },
+  IT: { zh: '意大利', en: 'Italy' },
+  ES: { zh: '西班牙', en: 'Spain' },
+  AE: { zh: '阿联酋', en: 'UAE' },
+  ZA: { zh: '南非', en: 'South Africa' },
+};
+
+export function resolveCanonicalRegionLabel(
+  regionCode: string,
+  fallbackLabel: string,
+  locale = 'en-US',
+): string {
+  const iso = (regionCode || '').trim().toUpperCase();
+  const entry = ISO_REGION_NAMES[iso];
+  if (entry) {
+    return locale.toLowerCase().startsWith('zh') ? entry.zh : entry.en;
+  }
+  return fallbackLabel || iso;
+}
+
+export function groupMonitorItemsByRegion(
+  items: MonitorItem[],
+  unknownLabel = 'Other',
+  locale = 'en-US',
+): MonitorRegionGroup[] {
+  const map = new Map<string, MonitorRegionGroup>();
+  for (const item of items) {
+    const code = (item.regionCode || '').trim().toUpperCase();
+    const key = code || item.regionLabel || '__other__';
+    const label = code
+      ? resolveCanonicalRegionLabel(code, item.regionLabel || code, locale)
+      : item.regionLabel || unknownLabel;
+    const existing = map.get(key);
+    if (existing) {
+      existing.items.push(item);
+      if (item.online) existing.onlineCount += 1;
+    } else {
+      map.set(key, {
+        regionKey: key,
+        regionCode: code,
+        label,
+        items: [item],
+        onlineCount: item.online ? 1 : 0,
+      });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => {
+    if (a.regionKey === '__other__') return 1;
+    if (b.regionKey === '__other__') return -1;
+    return b.items.length - a.items.length || a.label.localeCompare(b.label);
+  });
+}
+
 export function formatBytesCompact(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -794,7 +1173,6 @@ export function formatBytesCompact(bytes: number): string {
   return `${val >= 100 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
 }
 
-/** Strict ASCII memory spec (e.g. 684 / 2048 MB or 1.4 / 4.0 GB). */
 export function formatMemSpec(usedMb: number, totalMb: number): string {
   if (totalMb <= 0) return '--';
   if (totalMb >= 2048) {
@@ -803,7 +1181,6 @@ export function formatMemSpec(usedMb: number, totalMb: number): string {
   return `${Math.round(usedMb)} / ${Math.round(totalMb)} MB`;
 }
 
-/** Strict ASCII disk spec (e.g. 11.4 / 40 GB). */
 export function formatDiskSpec(usedGb: number, totalGb: number, pct: number): string {
   if (totalGb > 0) {
     return `${usedGb.toFixed(1)} / ${totalGb.toFixed(0)} GB (${Math.round(pct)}%)`;
@@ -851,15 +1228,13 @@ export function formatShortTime(iso?: string): string {
   return clean.length >= 19 ? clean.slice(11, 19) : clean;
 }
 
-/** Pure ASCII progress bar for Atlas monospace view (e.g. [######----]). */
 export function formatAsciiBar(pct: number, width = 10): string {
   const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 0));
   const filled = Math.round((clamped / 100) * width);
   return `[${'#'.repeat(filled)}${'-'.repeat(Math.max(0, width - filled))}]`;
 }
 
-/** Compute clamped SVG coordinates for a numeric series. */
-function buildSvgCoords(
+export function buildSvgCoords(
   values: number[],
   width: number,
   height: number,
@@ -887,10 +1262,6 @@ function buildSvgCoords(
   });
 }
 
-/**
- * Pure-SVG Fritsch-Carlson monotone cubic Bezier path generator.
- * Produces smooth curves that strictly stay within [0, maxVal] with zero overshoot.
- */
 export function buildSvgLinePath(
   values: number[],
   width: number,
@@ -927,7 +1298,6 @@ export function buildSvgLinePath(
     }
   }
 
-  // Fritsch-Carlson monotonicity clamp
   for (let i = 0; i < n - 1; i += 1) {
     if (Math.abs(d[i]) < 1e-6) {
       m[i] = 0;
@@ -960,7 +1330,6 @@ export function buildSvgLinePath(
   return cmds.join(' ');
 }
 
-/** Rightmost SVG coordinate for a live terminal pulse dot. */
 export function getSvgLastPoint(
   values: number[],
   width: number,
@@ -974,7 +1343,6 @@ export function getSvgLastPoint(
   return pts.length > 0 ? pts[pts.length - 1] : null;
 }
 
-/** Pure-SVG closed area fill path under a monotone cubic curve. */
 export function buildSvgAreaPath(
   values: number[],
   width: number,
