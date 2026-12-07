@@ -13,7 +13,7 @@ import { CloudThemeStoreDialog } from '../CloudThemeStoreDialog';
 import { MonitorDashboard } from '../MonitorDashboard';
 import { MonitorDetailDialog } from '../MonitorDetailDialog';
 import { mapCloudThemeToSkin, resolveMonitorSkin } from '../monitorSkins';
-import { buildMonitorFleet, sortMonitorItems } from '../monitorUtils';
+import { buildMonitorFleet, groupMonitorItemsByRegion, sortMonitorItems } from '../monitorUtils';
 
 function makeHost(
   id: string,
@@ -276,6 +276,18 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
       'desc',
     );
     expect(sortedDesc.map((x) => x.key)).toEqual(['b', 'a']);
+
+    const canonicalGroupsZh = groupMonitorItemsByRegion(
+      [
+        { ...unbound!, key: 'u1', name: 'US-MIA-01', regionCode: 'US', regionLabel: 'US-MIA' },
+        { ...unbound!, key: 'u2', name: 'US-LAX-02', regionCode: 'US', regionLabel: 'US-LAX' },
+        { ...unbound!, key: 'd1', name: 'DE-FRA-01', regionCode: 'DE', regionLabel: 'DE' },
+      ],
+      '其他区域',
+      'zh-CN',
+    );
+    expect(canonicalGroupsZh.find((g) => g.regionCode === 'US')?.label).toBe('美国');
+    expect(canonicalGroupsZh.find((g) => g.regionCode === 'DE')?.label).toBe('德国');
   });
 
   it('syncs 1:1 horizon skin with radial gauges, siteTitle, region bar, group-by-region, NET sparkline, and sortable table', async () => {
@@ -341,6 +353,7 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
     fireEvent.click(screen.getByTestId('monitor-view-table'));
     expect(onSaveDashboardLayout).toHaveBeenCalledWith('table');
     expect(screen.getByTestId('monitor-fleet-table')).toBeInTheDocument();
+    expect(screen.getByTestId('monitor-fleet-table').textContent).not.toContain('non-ascii-redacted');
 
     fireEvent.click(screen.getByTestId('monitor-table-sort-cpu'));
     const rows = screen.getAllByTestId(/^monitor-row-/);
@@ -450,6 +463,7 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
     });
 
     expect(screen.getByTestId('theme-compat-crt').textContent).toContain('CRT Terminal');
+    expect(screen.getByTestId('theme-store-local-skin-badge').textContent).toContain('Local:');
     expect(screen.getByTestId('theme-store-apply-btn')).toBeDisabled();
     expect(screen.getByTestId('theme-store-apply-local-btn')).not.toBeDisabled();
 

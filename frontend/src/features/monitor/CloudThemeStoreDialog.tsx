@@ -88,12 +88,12 @@ function ThemeMiniaturePreview({
     return (
       <div
         data-monitor-skin="lumina"
-        className="flex h-[90px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2.5"
+        className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-1.5">
-            <span className="h-2 w-12 rounded-full bg-[var(--rh-mon-accent)]" />
-            <span className="h-2 w-6 rounded-full bg-[var(--rh-mon-chip-bg)]" />
+            <span className="h-1.5 w-12 rounded-full bg-[var(--rh-mon-accent)]" />
+            <span className="h-1.5 w-6 rounded-full bg-[var(--rh-mon-chip-bg)]" />
           </div>
           <span className="h-2 w-2 rounded-full bg-[var(--rh-success)]" />
         </div>
@@ -101,7 +101,7 @@ function ThemeMiniaturePreview({
           {[68, 44, 82].map((w, idx) => (
             <div
               key={idx}
-              className="flex h-10 flex-col justify-between rounded-[6px] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1.5 shadow-2xs"
+              className="flex h-8 flex-col justify-between rounded-[6px] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1.5 shadow-2xs"
             >
               <span className="h-1 w-6 rounded bg-[var(--rh-text-muted)]/40" />
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-bg-muted)]">
@@ -121,13 +121,13 @@ function ThemeMiniaturePreview({
     return (
       <div
         data-monitor-skin="crt"
-        className="mono flex h-[90px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2.5 text-[9.5px] leading-tight text-[var(--rh-mon-accent)]"
+        className="mono flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2 text-[9px] leading-tight text-[var(--rh-mon-accent)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--rh-mon-border)] pb-1">
+        <div className="flex items-center justify-between border-b border-[var(--rh-mon-border)] pb-0.5">
           <span>SYS://CFSM</span>
           <span>[OK]</span>
         </div>
-        <div className="flex flex-col gap-0.5 text-[9px] text-[var(--rh-text-secondary)]">
+        <div className="flex flex-col gap-0.5 text-[8.5px] text-[var(--rh-text-secondary)]">
           <span>CPU [######----] 62%</span>
           <span>MEM [####------] 41%</span>
           <span className="text-[var(--rh-mon-rx)]">NET 14.2M / 9.8M</span>
@@ -140,16 +140,16 @@ function ThemeMiniaturePreview({
     return (
       <div
         data-monitor-skin="atlas"
-        className="flex h-[90px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2.5 text-[var(--rh-text-primary)]"
+        className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2 text-[var(--rh-text-primary)]"
       >
-        <div className="flex items-center justify-between border-b border-[var(--rh-mon-border)] pb-1">
+        <div className="flex items-center justify-between border-b border-[var(--rh-mon-border)] pb-0.5">
           <span className="mono text-[9px] font-semibold tracking-wider text-[var(--rh-mon-accent)]">
             ATLAS
           </span>
           <span className="h-1.5 w-8 bg-[var(--rh-mon-accent)]" />
         </div>
         <div className="grid grid-cols-2 gap-1.5">
-          <div className="h-10 border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1.5">
+          <div className="h-8 border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1">
             <svg viewBox="0 0 80 22" className="h-full w-full" aria-hidden="true">
               <path
                 d="M 2 16 L 16 14 L 30 15 L 44 9 L 58 11 L 78 6"
@@ -159,7 +159,7 @@ function ThemeMiniaturePreview({
               />
             </svg>
           </div>
-          <div className="h-10 border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1.5">
+          <div className="h-8 border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1">
             <svg viewBox="0 0 80 22" className="h-full w-full" aria-hidden="true">
               <path
                 d="M 2 14 L 18 11 L 34 12 L 50 7 L 64 10 L 78 8"
@@ -175,39 +175,39 @@ function ThemeMiniaturePreview({
   }
 
   if (skin === 'horizon') {
-    const r = 13;
+    const r = 11;
     const c = 2 * Math.PI * r;
     return (
       <div
         data-monitor-skin="horizon"
-        className="flex h-[90px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2.5"
+        className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2"
       >
         <div className="flex items-center justify-between">
-          <span className="h-2 w-12 rounded-full bg-[var(--rh-mon-accent)]" />
-          <span className="h-2 w-7 rounded-full bg-[var(--rh-mon-chip-bg)]" />
+          <span className="h-1.5 w-12 rounded-full bg-[var(--rh-mon-accent)]" />
+          <span className="h-1.5 w-7 rounded-full bg-[var(--rh-mon-chip-bg)]" />
         </div>
         <div className="grid grid-cols-3 gap-1.5">
           {[58, 42, 74].map((pct, idx) => (
             <div
               key={idx}
-              className="flex h-11 items-center justify-center rounded-[8px] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)]"
+              className="flex h-9 items-center justify-center rounded-[7px] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)]"
             >
-              <svg width="34" height="34" viewBox="0 0 34 34" className="-rotate-90" aria-hidden="true">
+              <svg width="28" height="28" viewBox="0 0 28 28" className="-rotate-90" aria-hidden="true">
                 <circle
-                  cx="17"
-                  cy="17"
+                  cx="14"
+                  cy="14"
                   r={r}
                   fill="none"
                   stroke="var(--rh-bg-muted)"
-                  strokeWidth="3.5"
+                  strokeWidth="3"
                 />
                 <circle
-                  cx="17"
-                  cy="17"
+                  cx="14"
+                  cy="14"
                   r={r}
                   fill="none"
                   stroke={idx === 2 ? 'var(--rh-mon-tx)' : 'var(--rh-mon-accent)'}
-                  strokeWidth="3.5"
+                  strokeWidth="3"
                   strokeLinecap="round"
                   strokeDasharray={c}
                   strokeDashoffset={c * (1 - pct / 100)}
@@ -223,10 +223,10 @@ function ThemeMiniaturePreview({
   return (
     <div
       data-monitor-skin="routehelm"
-      className="flex h-[90px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2.5"
+      className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2"
     >
       <div className="flex items-center justify-between">
-        <span className="h-2 w-14 rounded bg-[var(--rh-text-primary)]/70" />
+        <span className="h-1.5 w-14 rounded bg-[var(--rh-text-primary)]/70" />
         <span className="mono text-[9px] text-[var(--rh-text-muted)]">
           {entry.official ? 'OFFICIAL' : 'NATIVE'}
         </span>
@@ -235,7 +235,7 @@ function ThemeMiniaturePreview({
         {[55, 72, 38].map((w, idx) => (
           <div
             key={idx}
-            className="flex h-10 flex-col justify-between rounded-[4px] border border-[var(--rh-mon-border)] border-l-2 border-l-[var(--rh-success)] bg-[var(--rh-mon-surface)] p-1.5"
+            className="flex h-8 flex-col justify-between rounded-[4px] border border-[var(--rh-mon-border)] border-l-2 border-l-[var(--rh-success)] bg-[var(--rh-mon-surface)] p-1.5"
           >
             <span className="h-1 w-7 rounded bg-[var(--rh-text-muted)]/40" />
             <div className="h-1.5 w-full rounded bg-[var(--rh-bg-muted)]">
@@ -457,8 +457,8 @@ export function CloudThemeStoreDialog({
           <DialogDescription>{t('core.monitor.themeStore.subtitle')}</DialogDescription>
         </DialogHeader>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-3.5 text-[12px]">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-2.5 text-[12px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-[11.5px] text-[var(--rh-text-muted)]">
                 {t('core.monitor.themeStore.activeLabel')}:
@@ -469,9 +469,14 @@ export function CloudThemeStoreDialog({
               >
                 {themeState?.activeThemeName || t('core.monitor.themeStore.officialDefault')}
               </span>
-              <Badge variant="neutral" className="gap-1 px-1.5 py-0 text-[10px]">
+              <Badge
+                variant="neutral"
+                data-testid="theme-store-local-skin-badge"
+                className="gap-1 px-1.5 py-0 text-[10px]"
+              >
                 <MonitorIcon className="h-2.5 w-2.5 text-[var(--rh-brand-text)]" />
                 <span>
+                  {t('core.monitor.themeStore.localSkinPrefix')}:{' '}
                   {activeLocalTheme === 'sync'
                     ? `${t('core.monitor.skin.sync')} · ${t(activeLocalSkinDef.nameKey)}`
                     : t(activeLocalSkinDef.nameKey)}
@@ -594,7 +599,7 @@ export function CloudThemeStoreDialog({
             </div>
           ) : (
             <div
-              className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3"
+              className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3"
               data-testid="theme-store-grid"
             >
               {filteredThemes.map((entry) => {
@@ -629,7 +634,7 @@ export function CloudThemeStoreDialog({
                     )}
                   >
                     <ThemeMiniaturePreview entry={entry} skin={mappedSkin} />
-                    <div className="flex flex-1 flex-col gap-1.5 p-2.5">
+                    <div className="flex flex-1 flex-col gap-1 p-2">
                       <div className="flex items-start justify-between gap-1.5">
                         <span className="truncate text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
                           {entry.official
@@ -701,7 +706,7 @@ export function CloudThemeStoreDialog({
             </div>
           )}
 
-          <div className="flex flex-col gap-2.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55 p-3">
+          <div className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55 p-2.5">
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <label className="flex flex-col gap-1 text-[11.5px] text-[var(--rh-text-secondary)]">
                 <span>{t('core.monitor.themeStore.customUrlLabel')}</span>

@@ -1509,7 +1509,7 @@ export function MonitorDetailDialog({
                               {node.name}
                             </div>
                             <div className="mono truncate text-[10.5px] text-[var(--rh-text-muted)]">
-                              {stripCjkInMono(`${node.protocol.toUpperCase()} · ${node.server}:${node.port}`)}
+                              {stripCjkInMono(`${node.protocol.toUpperCase()} / ${node.server}:${node.port}`)}
                             </div>
                           </div>
                         </div>

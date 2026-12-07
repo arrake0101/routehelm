@@ -401,7 +401,7 @@ function MonitorDashboardImpl({
   );
 
   const regionCatalog = useMemo(
-    () => groupMonitorItemsByRegion(allItems, t('core.monitor.region.other')),
+    () => groupMonitorItemsByRegion(allItems, t('core.monitor.region.other'), locale),
     [allItems, locale],
   );
   const showRegionBar = regionCatalog.length >= 2;
@@ -430,7 +430,10 @@ function MonitorDashboardImpl({
   }, [allItems, filter, regionFilter, search, sortBy, sortDir]);
 
   const groupedVisibleItems = useMemo(
-    () => (groupByRegion ? groupMonitorItemsByRegion(visibleItems, t('core.monitor.region.other')) : []),
+    () =>
+      groupByRegion
+        ? groupMonitorItemsByRegion(visibleItems, t('core.monitor.region.other'), locale)
+        : [],
     [groupByRegion, visibleItems, locale],
   );
 
@@ -783,14 +786,14 @@ function MonitorDashboardImpl({
             <SelectTrigger
               aria-label={t('core.monitor.skin.label')}
               data-testid="monitor-skin-select"
-              className="h-7 w-[144px] text-[11px]"
+              className="h-7 w-auto min-w-[168px] max-w-[232px] gap-1.5 text-[11px]"
             >
               <SelectValue>
-                <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                <span className="inline-flex min-w-0 items-center gap-1.5 pr-1">
                   <SparklesIcon className="h-3 w-3 shrink-0 text-[var(--rh-mon-accent)]" />
                   <span className="truncate">
                     {themePref === 'sync'
-                      ? `${t('core.monitor.skin.sync')} · ${t(resolvedSkinDef.nameKey)}`
+                      ? `1:1 · ${t(resolvedSkinDef.nameKey)}`
                       : t(resolvedSkinDef.nameKey)}
                   </span>
                 </span>
@@ -1537,9 +1540,11 @@ function MonitorDashboardImpl({
                           {stripCjkInMono(group.regionCode)}
                         </span>
                       )}
-                      <span className="text-[12px] font-semibold text-[var(--rh-text-primary)]">
-                        {group.label}
-                      </span>
+                      {group.label !== group.regionCode && (
+                        <span className="text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                          {group.label}
+                        </span>
+                      )}
                     </div>
                     <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
                       {t('core.monitor.region.onlineCount', {

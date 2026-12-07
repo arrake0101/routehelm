@@ -1081,15 +1081,65 @@ export function sortMonitorItems(
   return copy;
 }
 
+const ISO_REGION_NAMES: Record<string, { zh: string; en: string }> = {
+  JP: { zh: '日本', en: 'Japan' },
+  SG: { zh: '新加坡', en: 'Singapore' },
+  HK: { zh: '中国香港', en: 'Hong Kong' },
+  TW: { zh: '中国台湾', en: 'Taiwan' },
+  KR: { zh: '韩国', en: 'South Korea' },
+  US: { zh: '美国', en: 'United States' },
+  CA: { zh: '加拿大', en: 'Canada' },
+  GB: { zh: '英国', en: 'United Kingdom' },
+  DE: { zh: '德国', en: 'Germany' },
+  NL: { zh: '荷兰', en: 'Netherlands' },
+  FR: { zh: '法国', en: 'France' },
+  RU: { zh: '俄罗斯', en: 'Russia' },
+  AU: { zh: '澳大利亚', en: 'Australia' },
+  IN: { zh: '印度', en: 'India' },
+  CN: { zh: '中国大陆', en: 'China' },
+  MY: { zh: '马来西亚', en: 'Malaysia' },
+  TH: { zh: '泰国', en: 'Thailand' },
+  VN: { zh: '越南', en: 'Vietnam' },
+  ID: { zh: '印度尼西亚', en: 'Indonesia' },
+  PH: { zh: '菲律宾', en: 'Philippines' },
+  TR: { zh: '土耳其', en: 'Turkey' },
+  BR: { zh: '巴西', en: 'Brazil' },
+  SE: { zh: '瑞典', en: 'Sweden' },
+  FI: { zh: '芬兰', en: 'Finland' },
+  PL: { zh: '波兰', en: 'Poland' },
+  CH: { zh: '瑞士', en: 'Switzerland' },
+  IE: { zh: '爱尔兰', en: 'Ireland' },
+  IT: { zh: '意大利', en: 'Italy' },
+  ES: { zh: '西班牙', en: 'Spain' },
+  AE: { zh: '阿联酋', en: 'UAE' },
+  ZA: { zh: '南非', en: 'South Africa' },
+};
+
+export function resolveCanonicalRegionLabel(
+  regionCode: string,
+  fallbackLabel: string,
+  locale = 'en-US',
+): string {
+  const iso = (regionCode || '').trim().toUpperCase();
+  const entry = ISO_REGION_NAMES[iso];
+  if (entry) {
+    return locale.toLowerCase().startsWith('zh') ? entry.zh : entry.en;
+  }
+  return fallbackLabel || iso;
+}
+
 export function groupMonitorItemsByRegion(
   items: MonitorItem[],
   unknownLabel = 'Other',
+  locale = 'en-US',
 ): MonitorRegionGroup[] {
   const map = new Map<string, MonitorRegionGroup>();
   for (const item of items) {
-    const code = item.regionCode || '';
+    const code = (item.regionCode || '').trim().toUpperCase();
     const key = code || item.regionLabel || '__other__';
-    const label = item.regionLabel || code || unknownLabel;
+    const label = code
+      ? resolveCanonicalRegionLabel(code, item.regionLabel || code, locale)
+      : item.regionLabel || unknownLabel;
     const existing = map.get(key);
     if (existing) {
       existing.items.push(item);

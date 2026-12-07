@@ -500,13 +500,16 @@ export const MonitorCardItem = memo(function MonitorCardItem({
                     {copiedIp ? (
                       <CheckIcon className="h-2.5 w-2.5 text-[var(--rh-success)]" />
                     ) : (
-                      <CopyIcon className="h-2.5 w-2.5 opacity-0 transition-opacity group-hover:opacity-70" />
+                      <CopyIcon className="h-2.5 w-2.5 opacity-55 transition-opacity group-hover:opacity-100" />
                     )}
                   </button>
                 )}
                 {item.osShort && (
-                  <span className={hasCjk(item.osShort) ? 'truncate' : 'mono truncate'}>
-                    · {hasCjk(item.osShort) ? item.osShort : stripCjkInMono(item.osShort)}
+                  <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                    <span aria-hidden="true">·</span>
+                    <span className={hasCjk(item.osShort) ? 'truncate' : 'mono truncate'}>
+                      {hasCjk(item.osShort) ? item.osShort : stripCjkInMono(item.osShort)}
+                    </span>
                   </span>
                 )}
                 {item.arch && (
@@ -515,8 +518,9 @@ export const MonitorCardItem = memo(function MonitorCardItem({
                   </span>
                 )}
                 {hardwareSpec && (
-                  <span className="mono text-[10px] text-[var(--rh-text-secondary)]">
-                    · {hardwareSpec}
+                  <span className="inline-flex items-center gap-1 text-[10px] text-[var(--rh-text-secondary)]">
+                    <span aria-hidden="true">·</span>
+                    <span className="mono">{hardwareSpec}</span>
                   </span>
                 )}
               </div>
@@ -1001,7 +1005,7 @@ const MonitorTableRowItem = memo(function MonitorTableRowItem({
               {item.name}
             </button>
             <span className="mono truncate text-[10.5px] text-[var(--rh-text-muted)]">
-              {stripCjkInMono([item.ip, item.osShort].filter(Boolean).join(' · ') || '--')}
+              {stripCjkInMono([item.ip, item.osShort].filter(Boolean).join(' / ') || '--')}
             </span>
           </div>
         </div>

@@ -1630,6 +1630,7 @@ export const enUS: Record<string, string> = {
   'core.monitor.themeStore.tag.atlas': 'Atlas Minimal',
   'core.monitor.themeStore.tag.terminal': 'CRT Terminal',
   'core.monitor.themeStore.localCompatBadge': '1:1 Match · {{skin}}',
+  'core.monitor.themeStore.localSkinPrefix': 'Local',
   'core.monitor.themeStore.syncLocalLabel': 'Sync local monitor dashboard skin 1:1 when applying a cloud theme',
   'core.monitor.themeStore.applyLocalBtn': 'Apply Locally',
   'core.monitor.themeStore.appliedLocalNotice': 'Switched local monitor dashboard skin to {{skin}}',
