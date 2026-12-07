@@ -150,10 +150,28 @@ function getThemeDisplayLabel(themeId: string, locale: string): string {
   return THEME_BY_ID.get(canonical)?.name ?? canonical;
 }
 
-function appendReloadNonce(url: string, nonce: number): string {
+export function appendReloadNonce(url: string, nonce: number): string {
   if (!url || nonce <= 0) return url;
-  const sep = url.includes('?') ? '&' : '?';
-  return `${url}${sep}_r=${nonce}`;
+  const hashIdx = url.indexOf('#');
+  const beforeHash = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const hashPart = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const sep = beforeHash.includes('?') ? '&' : '?';
+  return `${beforeHash}${sep}_r=${nonce}${hashPart}`;
+}
+
+function resolveExpectedIframeOrigin(
+  isStandalone: boolean,
+  info: LocalPanelInfoDTO | null,
+): string {
+  if (typeof window === 'undefined') return '';
+  if (isStandalone) return window.location.origin;
+  const candidate = (info?.baseUrl || info?.iframeUrl || '').trim();
+  if (!candidate) return '';
+  try {
+    return new URL(candidate, window.location.origin).origin;
+  } catch {
+    return '';
+  }
 }
 
 function MonitorDashboardImpl({
@@ -169,7 +187,6 @@ function MonitorDashboardImpl({
   onOpenProbeSettings,
   onAskAgent,
   onRefreshHosts,
-  onSaveDashboardTheme,
 }: MonitorDashboardProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isStandalone = detectRuntimeMode() === 'standalone';
@@ -211,8 +228,20 @@ function MonitorDashboardImpl({
   const lastHostsRefreshTickRef = useRef(hostsRefreshTick);
 
   const commitLocalPanelInfo = useCallback((info: LocalPanelInfoDTO) => {
+    if (
+      cachedLocalPanelInfo &&
+      cachedLocalPanelInfo.baseUrl === info.baseUrl &&
+      info.revision < cachedLocalPanelInfo.revision
+    ) {
+      return;
+    }
     cachedLocalPanelInfo = info;
-    setLocalPanelInfo(info);
+    setLocalPanelInfo((prev) => {
+      if (prev && prev.baseUrl === info.baseUrl && info.revision < prev.revision) {
+        return prev;
+      }
+      return info;
+    });
   }, []);
 
   useEffect(() => {
@@ -412,6 +441,9 @@ function MonitorDashboardImpl({
   const onOpenProbeSettingsRef = useRef(onOpenProbeSettings);
   onOpenProbeSettingsRef.current = onOpenProbeSettings;
 
+  const expectedIframeOriginRef = useRef('');
+  expectedIframeOriginRef.current = resolveExpectedIframeOrigin(isStandalone, localPanelInfo);
+
   useEffect(() => {
     const wsHub = wsHubRef.current;
     wsHub.clear();
@@ -430,6 +462,10 @@ function MonitorDashboardImpl({
     const onMessage = (ev: MessageEvent) => {
       const iframeWin = iframeRef.current?.contentWindow;
       if (!iframeWin || ev.source !== iframeWin) return;
+      const expectedOrigin = expectedIframeOriginRef.current;
+      if (expectedOrigin && expectedOrigin !== 'null' && ev.origin !== expectedOrigin) {
+        return;
+      }
       const data = ev.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object') return;
       const type = data.type;
@@ -449,9 +485,11 @@ function MonitorDashboardImpl({
 
       if (!isStandalone) return;
 
+      const targetOrigin =
+        expectedOrigin && expectedOrigin !== 'null' ? expectedOrigin : window.location.origin;
       const postToIframe = (payload: Record<string, unknown>) => {
         try {
-          iframeWin.postMessage(payload, '*');
+          iframeWin.postMessage(payload, targetOrigin);
         } catch {
           void 0;
         }
@@ -503,6 +541,14 @@ function MonitorDashboardImpl({
     };
   }, [isStandalone]);
 
+  useEffect(() => {
+    if (!noticeMsg) return;
+    const timer = setTimeout(() => {
+      setNoticeMsg('');
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [noticeMsg]);
+
   const handleSelectLocalTheme = useCallback(
     async (nextThemeId: string) => {
       if (!nextThemeId || switchingTheme) return;
@@ -510,26 +556,36 @@ function MonitorDashboardImpl({
       setErrorMsg('');
       setNoticeMsg('');
       try {
-        const entry = THEME_BY_ID.get(resolveCanonicalCFSMThemeId(nextThemeId));
+        const canonicalRequested =
+          nextThemeId === 'sync' ? 'sync' : resolveCanonicalCFSMThemeId(nextThemeId);
+        const entry =
+          canonicalRequested !== 'sync' ? THEME_BY_ID.get(canonicalRequested) : undefined;
         const res = await ProbeApi.setLocalCFSMTheme({
           themeId: nextThemeId,
-          ...(entry && nextThemeId !== 'sync' ? { themeUrl: entry.themeUrl } : {}),
+          ...(entry ? { themeUrl: entry.themeUrl } : {}),
           persist: true,
         });
         if (res.info) {
           commitLocalPanelInfo(res.info);
         }
-        if (res.message) {
+        if (nextThemeId === 'sync') {
+          setNoticeMsg(translate(locale, 'core.monitor.themeSwitcher.syncedNotice'));
+        } else if (res.info && res.info.activeThemeId === canonicalRequested) {
+          setNoticeMsg(
+            translate(locale, 'core.monitor.themeStore.appliedLocalNotice', {
+              skin: getThemeDisplayLabel(res.info.activeThemeId, locale),
+            }),
+          );
+        } else if (res.message) {
           setNoticeMsg(res.message);
         }
-        void onSaveDashboardTheme?.(nextThemeId, res.info?.activeThemeUrl);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       } finally {
         setSwitchingTheme(false);
       }
     },
-    [commitLocalPanelInfo, onSaveDashboardTheme, switchingTheme],
+    [commitLocalPanelInfo, locale, switchingTheme],
   );
 
   const handleLocalThemeAppliedFromStore = useCallback(
@@ -537,11 +593,22 @@ function MonitorDashboardImpl({
       if (res.info) {
         commitLocalPanelInfo(res.info);
       }
-      if (res.message) {
+      if (res.info?.configuredTheme === 'sync') {
+        setNoticeMsg(translate(locale, 'core.monitor.themeSwitcher.syncedNotice'));
+      } else if (
+        res.info &&
+        res.info.activeThemeId === resolveCanonicalCFSMThemeId(res.info.configuredTheme)
+      ) {
+        setNoticeMsg(
+          translate(locale, 'core.monitor.themeStore.appliedLocalNotice', {
+            skin: getThemeDisplayLabel(res.info.activeThemeId, locale),
+          }),
+        );
+      } else if (res.message) {
         setNoticeMsg(res.message);
       }
     },
-    [commitLocalPanelInfo],
+    [commitLocalPanelInfo, locale],
   );
 
   const handleInspectItem = useCallback((key: string) => {

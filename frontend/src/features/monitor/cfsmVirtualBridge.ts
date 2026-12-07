@@ -369,7 +369,7 @@ export function monitorItemToCFSMServer(
     server_group: item.provider || item.regionLabel || 'RouteHelm',
     tags: (item.tags || []).join(','),
     price: '',
-    billing_cycle: 'monthly',
+    billing_cycle: 'month',
     auto_renewal: '0',
     currency: 'USD',
     expire_date: item.expireDate || '',

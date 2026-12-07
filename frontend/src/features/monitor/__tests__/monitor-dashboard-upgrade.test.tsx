@@ -12,7 +12,11 @@ import { STANDALONE_CFSM_THEMES, resetStandaloneProbeState } from '@/lib/probe-s
 import { resetRuntimeStores } from '@/lib/runtime-stores';
 import { defaultSettings } from '@/lib/settings-schema';
 import { CloudThemeStoreDialog } from '../CloudThemeStoreDialog';
-import { MonitorDashboard, resetCachedLocalPanelInfo } from '../MonitorDashboard';
+import {
+  MonitorDashboard,
+  appendReloadNonce,
+  resetCachedLocalPanelInfo,
+} from '../MonitorDashboard';
 import { MonitorDetailDialog } from '../MonitorDetailDialog';
 import { mapCloudThemeToSkin, resolveMonitorSkin } from '../monitorSkins';
 import { buildMonitorFleet, groupMonitorItemsByRegion, sortMonitorItems } from '../monitorUtils';
@@ -318,8 +322,23 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
       value: fakeIframeWin,
     });
 
+    expect(appendReloadNonce('http://127.0.0.1:9999/?rh_tok=abc&v=1#/', 2)).toBe(
+      'http://127.0.0.1:9999/?rh_tok=abc&v=1&_r=2#/',
+    );
+    expect(appendReloadNonce('/__cfsm_preview/crt/#/', 1)).toBe('/__cfsm_preview/crt/?_r=1#/');
+
     window.dispatchEvent(
       new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-open-settings' },
+      }),
+    );
+    expect(onOpenProbeSettings).not.toHaveBeenCalled();
+
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
         source: fakeIframeWin as unknown as Window,
         data: { type: 'rh-cfsm-open-settings' },
       }),
@@ -328,6 +347,7 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
 
     window.dispatchEvent(
       new MessageEvent('message', {
+        origin: window.location.origin,
         source: fakeIframeWin as unknown as Window,
         data: { type: 'rh-cfsm-rpc', id: 'rpc_99', method: 'GET', path: '/api/servers' },
       }),
@@ -338,7 +358,7 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
         id: 'rpc_99',
         status: 200,
       }),
-      '*',
+      window.location.origin,
     );
 
     fireEvent.click(screen.getByTestId('monitor-quick-ops-btn'));
@@ -409,7 +429,7 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
   });
 
   it('lists all 19 real CFSM themes in CloudThemeStoreDialog with status/license badges and applies locally without remote Cloudflare Worker', async () => {
-    vi.spyOn(ProbeApi, 'listCFSMThemes').mockResolvedValue({
+    const listThemesSpy = vi.spyOn(ProbeApi, 'listCFSMThemes').mockResolvedValue({
       panelUrl: '',
       activeThemeUrl: '',
       activeThemeName: 'Official Default',
@@ -439,7 +459,7 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
     });
 
     const onLocalThemeApplied = vi.fn();
-    render(
+    const { rerender } = render(
       <CloudThemeStoreDialog
         open
         locale="en-US"
@@ -478,5 +498,19 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
       expect(onLocalThemeApplied).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
     });
+
+    rerender(
+      <CloudThemeStoreDialog
+        open
+        locale="en-US"
+        activeLocalTheme="crt"
+        activeLocalThemeId="crt"
+        activeLocalThemeUrl="https://github.com/huilang-me/CFSM-CRT/tree/dist"
+        onOpenChange={() => {}}
+        onLocalThemeApplied={onLocalThemeApplied}
+      />,
+    );
+    expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
+    expect(listThemesSpy).toHaveBeenCalledTimes(1);
   });
 });

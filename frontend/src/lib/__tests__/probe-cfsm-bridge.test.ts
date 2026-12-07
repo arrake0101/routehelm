@@ -242,6 +242,16 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
     expect(badLocalUrlRes.valid).toBe(false);
     expect(badLocalUrlRes.errors.join(' ')).toContain('probeHub.localThemeUrl');
 
+    const badLocalHostSettings = defaultSettings();
+    badLocalHostSettings.probeHub = {
+      ...badLocalHostSettings.probeHub,
+      mode: 'cfsm',
+      localThemeUrl: 'https://evil.example.com/theme',
+    };
+    const badLocalHostRes = validateSettingsClient(badLocalHostSettings);
+    expect(badLocalHostRes.valid).toBe(false);
+    expect(badLocalHostRes.errors.join(' ')).toContain('probeHub.localThemeUrl');
+
     expect(classifyPath('probeHub.dashboardLayout')).toBe('low');
     expect(classifyPath('probeHub.dashboardTheme')).toBe('low');
     expect(classifyPath('probeHub.localThemeUrl')).toBe('low');
@@ -264,11 +274,19 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
     expect(initialLocal.iframeUrl).toBe('/__cfsm_preview/official-default/?v=1');
     expect(initialLocal.bundledThemes).toHaveLength(15);
 
-    const switched = await ProbeApi.setLocalCFSMTheme({ themeId: 'luminaplus', persist: true });
+    const switched = await ProbeApi.setLocalCFSMTheme({
+      themeId: 'luminaplus',
+      themeOptions: { layout: 'compact' },
+      persist: true,
+    });
     expect(switched.applied).toBe(true);
     expect(switched.info.activeThemeId).toBe('luminaplus');
     expect(switched.info.themeSource).toBe('bundled');
     expect(switched.info.iframeUrl).toBe('/__cfsm_preview/luminaplus/?v=2');
+    const mirrored = JSON.parse(
+      window.localStorage.getItem('rh-cfsm-standalone-theme-options') || '{}',
+    ) as Record<string, Record<string, unknown>>;
+    expect(mirrored.luminaplus).toEqual({ layout: 'compact' });
 
     const aliased = await ProbeApi.setLocalCFSMTheme({ themeId: 'atlas', persist: true });
     expect(aliased.info.activeThemeId).toBe('emerald');

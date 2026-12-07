@@ -191,7 +191,7 @@ function unpackCfsmRhpk(bundlePath: string): Map<string, Buffer> {
   return files;
 }
 
-function buildCfsmStandaloneShim(themeId: string): string {
+export function buildCfsmStandaloneShim(themeId: string): string {
   const safeThemeId = JSON.stringify(themeId);
   return `<script data-rh-cfsm-shim="standalone">(function(){
 var THEME_ID=${safeThemeId};
@@ -207,10 +207,11 @@ function normalizePath(p){
 }
 function postToParent(payload){
   if(window.parent&&window.parent!==window){
-    window.parent.postMessage(payload,'*');
+    window.parent.postMessage(payload,ORIGIN);
   }
 }
 window.addEventListener('message',function(ev){
+  if(ev.source!==window.parent||ev.origin!==ORIGIN)return;
   var d=ev&&ev.data;
   if(!d||typeof d!=='object')return;
   if(d.type==='rh-cfsm-rpc-response'&&typeof d.id==='string'){
@@ -357,12 +358,12 @@ window.WebSocket=VirtualWebSocket;
 function isAdminTarget(href){
   if(!href)return false;
   var clean=String(href).trim();
-  if(/^#?\/?admin(\/|\?|#|$)/i.test(clean))return true;
+  if(/^#?\\/?admin(\\/|\\?|#|$)/i.test(clean))return true;
   try{
     var u=new URL(clean,window.location.href);
     var np=normalizePath(u.pathname);
-    if(/^\/admin(\/|$)/i.test(np))return true;
-    if(/^#\/?admin(\/|\?|$)/i.test(u.hash||''))return true;
+    if(/^\\/admin(\\/|$)/i.test(np))return true;
+    if(/^#\\/?admin(\\/|\\?|$)/i.test(u.hash||''))return true;
   }catch(_e){}
   return false;
 }
@@ -386,7 +387,7 @@ document.addEventListener('click',function(e){
   }catch(_e){}
 },true);
 window.addEventListener('hashchange',function(){
-  if(/^#\/?admin(\/|\?|$)/i.test(window.location.hash||'')){
+  if(/^#\\/?admin(\\/|\\?|$)/i.test(window.location.hash||'')){
     try{window.history.replaceState(null,'','#/');}catch(_e){window.location.hash='#/';}
     postToParent({type:'rh-cfsm-open-settings'});
   }
@@ -415,7 +416,7 @@ window.addEventListener('pagehide',function(){
 })();</script>`;
 }
 
-function transformCfsmPreviewHtml(rawHtml: string, themeId: string): string {
+export function transformCfsmPreviewHtml(rawHtml: string, themeId: string): string {
   const prefix = `/__cfsm_preview/${themeId}`;
   let html = rawHtml
     .replace(/<meta[^>]*http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '')
@@ -440,11 +441,18 @@ function transformCfsmPreviewHtml(rawHtml: string, themeId: string): string {
 function cfsmPreviewPlugin(): Plugin {
   const bundlePath = path.resolve(__dirname, '../internal/probe/cfsmassets/cfsm_bundle.rhpack.gz');
   let bundleCache: Map<string, Buffer> | null = null;
+  let sharedLowerIndex: Map<string, string> | null = null;
   let lastPreviewThemeId = 'official-default';
 
   const getBundle = (): Map<string, Buffer> => {
     if (!bundleCache) {
       bundleCache = unpackCfsmRhpk(bundlePath);
+      sharedLowerIndex = new Map<string, string>();
+      for (const key of bundleCache.keys()) {
+        if (key.startsWith('shared/')) {
+          sharedLowerIndex.set(key.toLowerCase(), key);
+        }
+      }
     }
     return bundleCache;
   };
@@ -454,6 +462,16 @@ function cfsmPreviewPlugin(): Plugin {
     const mapped = CFSM_PREVIEW_THEME_ALIASES[lower] ?? lower;
     if (!CFSM_SAFE_THEME_ID_RE.test(mapped)) return 'official-default';
     return mapped;
+  };
+
+  const lookupSharedCaseInsensitive = (
+    files: Map<string, Buffer>,
+    relPath: string,
+  ): Buffer | undefined => {
+    const direct = files.get(`shared/${relPath}`);
+    if (direct) return direct;
+    const mappedKey = sharedLowerIndex?.get(`shared/${relPath.toLowerCase()}`);
+    return mappedKey ? files.get(mappedKey) : undefined;
   };
 
   const lookupAsset = (
@@ -467,10 +485,28 @@ function cfsmPreviewPlugin(): Plugin {
       const themeHit = files.get(`themes/${themeId}/${clean}`);
       if (themeHit) return themeHit;
     }
-    const sharedHit = files.get(`shared/${clean}`);
+    const sharedHit = lookupSharedCaseInsensitive(files, clean);
     if (sharedHit) return sharedHit;
-    if (clean.toLowerCase() === 'flags/tw.svg') {
-      return files.get('shared/flags/cn.svg');
+
+    const lower = clean.toLowerCase();
+    if (lower.startsWith('os-icons/')) {
+      const base = clean.slice('os-icons/'.length);
+      if (!base.toLowerCase().startsWith('os-')) {
+        const prefixed = lookupSharedCaseInsensitive(files, `os-icons/os-${base}`);
+        if (prefixed) return prefixed;
+      }
+      if (lower.endsWith('.svg')) {
+        return files.get('shared/os-icons/os-unknown.svg');
+      }
+    }
+
+    if (lower.startsWith('flags/')) {
+      if (lower === 'flags/tw.svg') {
+        return files.get('shared/flags/cn.svg');
+      }
+      if (lower.endsWith('.svg')) {
+        return files.get('shared/flags/xx.svg');
+      }
     }
     return undefined;
   };
@@ -480,11 +516,31 @@ function cfsmPreviewPlugin(): Plugin {
     buf: Buffer,
     contentType: string,
     cacheControl: string,
+    isHead: boolean,
   ) => {
     res.statusCode = 200;
     res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(buf.length));
     res.setHeader('Cache-Control', cacheControl);
-    res.end(buf);
+    if (isHead) {
+      res.end();
+    } else {
+      res.end(buf);
+    }
+  };
+
+  const hasTraversalSegment = (raw: string, decoded: string): boolean => {
+    const rawLower = raw.toLowerCase();
+    if (
+      rawLower.includes('%2e%2e') ||
+      rawLower.includes('%5c') ||
+      rawLower.includes('%00') ||
+      decoded.includes('\\') ||
+      decoded.includes('\0')
+    ) {
+      return true;
+    }
+    return decoded.split('/').includes('..');
   };
 
   const handleRequest = (
@@ -496,6 +552,7 @@ function cfsmPreviewPlugin(): Plugin {
       next();
       return;
     }
+    const isHead = req.method === 'HEAD';
 
     let parsed: URL;
     try {
@@ -504,9 +561,26 @@ function cfsmPreviewPlugin(): Plugin {
       next();
       return;
     }
-    const pathname = parsed.pathname;
+    const rawPathname = parsed.pathname;
+    let decodedPathname: string;
+    try {
+      decodedPathname = decodeURIComponent(rawPathname);
+    } catch {
+      res.statusCode = 400;
+      res.end('Bad Request');
+      return;
+    }
 
-    const previewNoSlash = /^\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})$/i.exec(pathname);
+    const isCfsmPath =
+      /^\/(__cfsm_preview|static|flags|os-icons|files|mikus|assets)(\/|$)/i.test(rawPathname) ||
+      /^\/(__cfsm_preview|static|flags|os-icons|files|mikus|assets)(\/|$)/i.test(decodedPathname);
+    if (isCfsmPath && hasTraversalSegment(rawPathname, decodedPathname)) {
+      res.statusCode = 400;
+      res.end('Invalid path');
+      return;
+    }
+
+    const previewNoSlash = /^\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})$/i.exec(decodedPathname);
     if (previewNoSlash) {
       res.statusCode = 302;
       res.setHeader('Location', `/__cfsm_preview/${previewNoSlash[1]}/${parsed.search}`);
@@ -514,7 +588,9 @@ function cfsmPreviewPlugin(): Plugin {
       return;
     }
 
-    const previewMatch = /^\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})\/(.*)$/i.exec(pathname);
+    const previewMatch = /^\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})\/(.*)$/i.exec(
+      decodedPathname,
+    );
     if (previewMatch) {
       const files = getBundle();
       if (files.size === 0) {
@@ -542,7 +618,27 @@ function cfsmPreviewPlugin(): Plugin {
           Buffer.from(transformed, 'utf8'),
           'text/html; charset=utf-8',
           'no-store',
+          isHead,
         );
+        return;
+      }
+
+      if (rest === 'admin' || rest.startsWith('admin/')) {
+        const adminHtml =
+          '<!doctype html><html><head><meta charset="utf-8"><script>if(window.parent&&window.parent!==window){window.parent.postMessage({type:"rh-cfsm-open-settings"},window.location.origin);}try{history.back();}catch(_e){}</script></head><body></body></html>';
+        sendBuffer(
+          res,
+          Buffer.from(adminHtml, 'utf8'),
+          'text/html; charset=utf-8',
+          'no-store',
+          isHead,
+        );
+        return;
+      }
+
+      if (sanitizeCfsmRelPath(rest) === null) {
+        res.statusCode = 400;
+        res.end('Invalid path');
         return;
       }
 
@@ -552,7 +648,7 @@ function cfsmPreviewPlugin(): Plugin {
         res.end('Not found');
         return;
       }
-      sendBuffer(res, asset, cfsmContentTypeForPath(rest), 'public, max-age=300');
+      sendBuffer(res, asset, cfsmContentTypeForPath(rest), 'public, max-age=300', isHead);
       return;
     }
 
@@ -560,26 +656,51 @@ function cfsmPreviewPlugin(): Plugin {
     const refMatch = /\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})\//i.exec(referer);
     const refThemeId = refMatch ? resolveThemeId(refMatch[1]) : null;
 
-    if (/^\/(static|flags|os-icons|files|mikus)\//i.test(pathname)) {
+    if (refThemeId && (decodedPathname === '/admin' || decodedPathname.startsWith('/admin/'))) {
+      const adminHtml =
+        '<!doctype html><html><head><meta charset="utf-8"><script>if(window.parent&&window.parent!==window){window.parent.postMessage({type:"rh-cfsm-open-settings"},window.location.origin);}try{history.back();}catch(_e){}</script></head><body></body></html>';
+      sendBuffer(
+        res,
+        Buffer.from(adminHtml, 'utf8'),
+        'text/html; charset=utf-8',
+        'no-store',
+        isHead,
+      );
+      return;
+    }
+
+    if (/^\/(static|flags|os-icons|files|mikus)\//i.test(decodedPathname)) {
       const files = getBundle();
-      const asset = lookupAsset(files, refThemeId || lastPreviewThemeId, pathname);
+      const asset = lookupAsset(files, refThemeId || lastPreviewThemeId, decodedPathname);
       if (asset) {
-        sendBuffer(res, asset, cfsmContentTypeForPath(pathname), 'public, max-age=300');
+        sendBuffer(
+          res,
+          asset,
+          cfsmContentTypeForPath(decodedPathname),
+          'public, max-age=300',
+          isHead,
+        );
         return;
       }
     }
 
     if (
       refThemeId &&
-      (/^\/assets\//i.test(pathname) ||
-        pathname === '/favicon.ico' ||
-        pathname === '/favicon.png' ||
-        pathname === '/manifest.json')
+      (/^\/assets\//i.test(decodedPathname) ||
+        decodedPathname === '/favicon.ico' ||
+        decodedPathname === '/favicon.png' ||
+        decodedPathname === '/manifest.json')
     ) {
       const files = getBundle();
-      const asset = lookupAsset(files, refThemeId, pathname);
+      const asset = lookupAsset(files, refThemeId, decodedPathname);
       if (asset) {
-        sendBuffer(res, asset, cfsmContentTypeForPath(pathname), 'public, max-age=300');
+        sendBuffer(
+          res,
+          asset,
+          cfsmContentTypeForPath(decodedPathname),
+          'public, max-age=300',
+          isHead,
+        );
         return;
       }
     }

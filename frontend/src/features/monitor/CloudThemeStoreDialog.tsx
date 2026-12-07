@@ -299,6 +299,11 @@ export function CloudThemeStoreDialog({
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const onThemeLoadedRef = useRef(onThemeLoaded);
   onThemeLoadedRef.current = onThemeLoaded;
+  const activeLocalThemeIdRef = useRef(activeLocalThemeId);
+  activeLocalThemeIdRef.current = activeLocalThemeId;
+  const activeLocalThemeUrlRef = useRef(activeLocalThemeUrl);
+  activeLocalThemeUrlRef.current = activeLocalThemeUrl;
+  const wasOpenRef = useRef(false);
 
   const [themeState, setThemeState] = useState<CFSMThemeState | null>(null);
   const [loading, setLoading] = useState(false);
@@ -328,17 +333,18 @@ export function CloudThemeStoreDialog({
       const st = await ProbeApi.listCFSMThemes();
       setThemeState(st);
       onThemeLoadedRef.current?.(st);
-      const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeId);
+      const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeIdRef.current);
+      const preferredUrl = (activeLocalThemeUrlRef.current || '').trim();
       const localMatch =
         st.themes.find((item) => item.id === preferredId) ??
-        st.themes.find((item) => (item.themeUrl || '').trim() === (activeLocalThemeUrl || '').trim()) ??
+        st.themes.find((item) => (item.themeUrl || '').trim() === preferredUrl) ??
         st.themes.find((item) => (item.themeUrl || '').trim() === (st.activeThemeUrl || '').trim());
       if (localMatch) {
         setSelectedThemeId(localMatch.id);
         setSelectedUrl(localMatch.themeUrl || '');
       } else {
         setSelectedThemeId('custom');
-        setSelectedUrl(activeLocalThemeUrl || st.activeThemeUrl || '');
+        setSelectedUrl(preferredUrl || st.activeThemeUrl || '');
       }
       setSiteTitle(st.siteTitle || '');
       if (st.themeOptions && Object.keys(st.themeOptions).length > 0) {
@@ -352,12 +358,14 @@ export function CloudThemeStoreDialog({
     } finally {
       setLoading(false);
     }
-  }, [activeLocalThemeId, activeLocalThemeUrl]);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    setNoticeMsg('');
-    void loadThemes();
+    if (open && !wasOpenRef.current) {
+      setNoticeMsg('');
+      void loadThemes();
+    }
+    wasOpenRef.current = open;
   }, [open, loadThemes]);
 
   const parsedOptions = useMemo<{
@@ -483,15 +491,20 @@ export function CloudThemeStoreDialog({
       if (onApplyLocalSkin) {
         onApplyLocalSkin(targetThemeId as MonitorDashboardTheme);
       }
+      const matchedRequested =
+        res.info &&
+        (targetThemeId === 'custom'
+          ? Boolean(res.info.activeThemeUrl)
+          : res.info.activeThemeId === resolveCanonicalCFSMThemeId(targetThemeId));
+      const baseNotice = matchedRequested
+        ? t('core.monitor.themeStore.appliedLocalNotice', { skin: selectedThemeName })
+        : res.message ||
+          t('core.monitor.themeStore.appliedLocalNotice', { skin: selectedThemeName });
       const downloaded =
         typeof res.downloadedFiles === 'number' && res.downloadedFiles > 0
-          ? ` (${res.downloadedFiles} files cached)`
+          ? ` (${t('core.monitor.themeStore.cachedFilesCount', { count: res.downloadedFiles })})`
           : '';
-      setNoticeMsg(
-        res.message
-          ? `${res.message}${downloaded}`
-          : t('core.monitor.themeStore.appliedLocalNotice', { skin: selectedThemeName }),
-      );
+      setNoticeMsg(`${baseNotice}${downloaded}`);
       if (!selectedEntry?.bundled) {
         await loadThemes();
       }
@@ -565,8 +578,11 @@ export function CloudThemeStoreDialog({
               CFSM-Theme-Store
             </Badge>
             {themeState && (
-              <Badge variant="neutral" className="mono text-[10px]" data-testid="theme-store-count-badge">
-                {`${themeState.themes.length} themes · ${bundledCount} bundled`}
+              <Badge variant="neutral" className="text-[10px]" data-testid="theme-store-count-badge">
+                {t('core.monitor.themeStore.countSummary', {
+                  total: themeState.themes.length,
+                  bundled: bundledCount,
+                })}
               </Badge>
             )}
           </div>

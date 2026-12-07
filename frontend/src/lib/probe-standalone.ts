@@ -1016,6 +1016,26 @@ export function standaloneGetLocalPanelInfo(): LocalPanelInfoDTO {
   );
 }
 
+function mirrorStandaloneThemeOptions(
+  themeId: string,
+  options: Record<string, unknown>,
+): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    const storageKey = 'rh-cfsm-standalone-theme-options';
+    const existingRaw = window.localStorage.getItem(storageKey);
+    const parsed: unknown = existingRaw ? JSON.parse(existingRaw) : {};
+    const map =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    map[themeId] = deepClone(options);
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch {
+    void 0;
+  }
+}
+
 export function standaloneSetLocalCFSMTheme(
   req: SetLocalCFSMThemeRequest,
 ): SetLocalCFSMThemeResult {
@@ -1080,6 +1100,10 @@ export function standaloneSetLocalCFSMTheme(
   }
   if (req.themeOptions && typeof req.themeOptions === 'object' && !Array.isArray(req.themeOptions)) {
     st.themeOptions = deepClone(req.themeOptions);
+    mirrorStandaloneThemeOptions(
+      resolveStandaloneActiveLocalTheme(st).activeThemeId,
+      req.themeOptions,
+    );
   }
   if (req.persist !== false) {
     st.config = {
@@ -1145,6 +1169,10 @@ export function standaloneApplyCFSMTheme(req: ApplyCFSMThemeRequest): ApplyCFSMT
   }
   if (req.themeOptions && typeof req.themeOptions === 'object' && !Array.isArray(req.themeOptions)) {
     st.themeOptions = deepClone(req.themeOptions);
+    mirrorStandaloneThemeOptions(
+      resolveStandaloneActiveLocalTheme(st).activeThemeId,
+      req.themeOptions,
+    );
   }
   let defaultSaved = false;
   if (req.saveAsDefault) {

@@ -1060,8 +1060,13 @@ export function validateSettingsClient(raw: unknown): {
         } else if (ph.localThemeUrl.trim() !== '') {
           try {
             const u = new URL(ph.localThemeUrl.trim());
+            const host = u.hostname.toLowerCase();
             if (u.protocol !== 'https:' || !u.host) {
               errors.push('probeHub.localThemeUrl must be a valid https:// URL with host');
+            } else if (host !== 'github.com' && host !== 'raw.githubusercontent.com') {
+              errors.push(
+                'probeHub.localThemeUrl host must be github.com or raw.githubusercontent.com',
+              );
             } else if (u.username || u.password) {
               errors.push(
                 'probeHub.localThemeUrl cannot contain embedded credentials; store credentials in Vault',

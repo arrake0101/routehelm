@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CfsmVirtualWsHub,
@@ -160,6 +162,7 @@ describe('cfsmVirtualBridge — Exact Upstream CF-Server-Monitor RPC & WS Contra
     const jp = body.servers[0];
     expect(jp.id).toBe('jp-tokyo-01');
     expect(jp.region).toBe('JP');
+    expect(jp.billing_cycle).toBe('month');
     expect(jp.traffic_limit).toBe(1000);
     expect(jp.ram_total).toBe(2048);
     expect(jp.ram_used).toBe(512);
@@ -266,5 +269,31 @@ describe('cfsmVirtualBridge — Exact Upstream CF-Server-Monitor RPC & WS Contra
 
     hub.close('ws_1');
     expect(hub.size()).toBe(0);
+  });
+
+  it('emits syntactically valid standalone preview shim JS parseable via new Function and enforces parent origin', () => {
+    const viteCfgSrc = fs.readFileSync(
+      path.resolve(__dirname, '../../../../vite.config.ts'),
+      'utf8',
+    );
+    const fnStart = viteCfgSrc.indexOf('export function buildCfsmStandaloneShim(');
+    const fnEnd = viteCfgSrc.indexOf('export function transformCfsmPreviewHtml(');
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+
+    const fnJs = viteCfgSrc
+      .slice(fnStart, fnEnd)
+      .replace('export function buildCfsmStandaloneShim(themeId: string): string', 'function buildCfsmStandaloneShim(themeId)');
+    const buildShim = new Function(`${fnJs}\nreturn buildCfsmStandaloneShim;`)() as (
+      id: string,
+    ) => string;
+
+    const shimTag = buildShim('official-default');
+    const match = /<script data-rh-cfsm-shim="standalone">([\s\S]*?)<\/script>/.exec(shimTag);
+    expect(match?.[1]).toBeTruthy();
+    expect(() => new Function(match![1])).not.toThrow();
+    expect(match![1]).toContain('ev.source!==window.parent||ev.origin!==ORIGIN');
+    expect(match![1]).toContain('postMessage(payload,ORIGIN)');
+    expect(match![1]).toContain('/^#?\\/?admin(\\/|\\?|#|$)/i');
   });
 });
