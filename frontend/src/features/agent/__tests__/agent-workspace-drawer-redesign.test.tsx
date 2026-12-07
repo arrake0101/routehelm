@@ -392,6 +392,13 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     expect(screen.queryByTestId('agent-history-view')).not.toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
 
+    const composerTextarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    composerTextarea.focus();
+    expect(document.activeElement).toBe(composerTextarea);
+    fireEvent.keyDown(composerTextarea, { key: 'Escape' });
+    expect(document.activeElement).not.toBe(composerTextarea);
+    expect(onClose).not.toHaveBeenCalled();
+
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(onClose).toHaveBeenCalledTimes(1);
   });

@@ -500,6 +500,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   const handleSendNextQueuedRef = useRef<(() => void) | null>(null);
   const dispatchNextQueuedRef = useRef<((targetSessionId: string) => void) | null>(null);
   const discardPendingStreamDeltasRef = useRef<() => void>(() => {});
+  const flushPendingStreamDeltasRef = useRef<() => void>(() => {});
 
   const focusedHostRecord = useMemo(
     () =>
@@ -690,7 +691,11 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       const preserveOnError = Boolean(opts?.preserveExistingOnError || preserveRunning);
 
       if (!preserveRunning) {
-        discardPendingStreamDeltasRef.current();
+        if (!isSameSession && activeSessionIdRef.current) {
+          flushPendingStreamDeltasRef.current();
+        } else {
+          discardPendingStreamDeltasRef.current();
+        }
         sendEpochRef.current += 1;
         pendingNewChatSendRef.current = false;
         interruptingSendRef.current = false;
@@ -929,6 +934,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     migrateNewChatQueue,
   });
   discardPendingStreamDeltasRef.current = discardPendingStreamDeltas;
+  flushPendingStreamDeltasRef.current = flushPendingStreamDeltas;
 
   const handleCopyMessage = useCallback((txt: string) => {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
@@ -1163,7 +1169,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   useEffect(() => {
     if (isWorkspace || !open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       if (editingTitleRef.current) return;
       if (capsModalOpen || forkConfirmTarget) return;
       if (
@@ -1172,6 +1178,22 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           '[data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="dialog-popup"], [data-slot="select-popup"], [data-testid="agent-slash-popover"], [data-testid="agent-mention-popover"]',
         )
       ) {
+        return;
+      }
+      const activeEl =
+        e.target instanceof HTMLElement
+          ? e.target
+          : typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+      if (
+        activeEl &&
+        (activeEl.tagName === 'TEXTAREA' ||
+          activeEl.tagName === 'INPUT' ||
+          activeEl.isContentEditable)
+      ) {
+        activeEl.blur();
+        e.preventDefault();
         return;
       }
       e.preventDefault();
@@ -1742,7 +1764,11 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   };
 
   const startNewChat = useCallback(() => {
-    discardPendingStreamDeltas();
+    if (activeSessionIdRef.current) {
+      flushPendingStreamDeltas();
+    } else {
+      discardPendingStreamDeltas();
+    }
     setEditingTitle(false);
     setView('chat');
     sendEpochRef.current += 1;
@@ -1770,6 +1796,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   }, [
     applyDraftSeed,
     discardPendingStreamDeltas,
+    flushPendingStreamDeltas,
     onNewChat,
     resetBatchExcludedIds,
     setActiveSessionIdSynced,
