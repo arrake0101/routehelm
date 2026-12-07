@@ -1,6 +1,6 @@
 import {
   MONITOR_DASHBOARD_LAYOUTS,
-  MONITOR_DASHBOARD_THEMES,
+  PROBE_DASHBOARD_THEME_ID_RE,
   PROBE_HUB_MODES,
   defaultProbeHubSettings,
   type ProbeHubSettings,
@@ -571,7 +571,8 @@ export function classifyPath(path: string): RiskTier {
     p.startsWith('export.') ||
     p === 'agent.replyLanguage' ||
     p === 'probeHub.dashboardLayout' ||
-    p === 'probeHub.dashboardTheme'
+    p === 'probeHub.dashboardTheme' ||
+    p === 'probeHub.localThemeUrl'
   ) {
     return 'low';
   }
@@ -1045,14 +1046,35 @@ export function validateSettingsClient(raw: unknown): {
           errors.push('probeHub.dashboardLayout must be cards, compact, table, or atlas');
         }
       }
-      if (ph.dashboardTheme !== undefined && (ph.dashboardTheme as string) !== '') {
+      if (ph.dashboardTheme !== undefined && ph.dashboardTheme !== '') {
         if (
           typeof ph.dashboardTheme !== 'string' ||
-          !MONITOR_DASHBOARD_THEMES.includes(ph.dashboardTheme)
+          !PROBE_DASHBOARD_THEME_ID_RE.test(ph.dashboardTheme)
         ) {
-          errors.push(
-            'probeHub.dashboardTheme must be sync, routehelm, lumina, horizon, atlas, or crt',
-          );
+          errors.push('probeHub.dashboardTheme must match ^[a-z0-9][a-z0-9_-]{0,63}$');
+        }
+      }
+      if (ph.localThemeUrl !== undefined && ph.localThemeUrl !== '') {
+        if (typeof ph.localThemeUrl !== 'string') {
+          errors.push('probeHub.localThemeUrl must be a string');
+        } else if (ph.localThemeUrl.trim() !== '') {
+          try {
+            const u = new URL(ph.localThemeUrl.trim());
+            const host = u.hostname.toLowerCase();
+            if (u.protocol !== 'https:' || !u.host) {
+              errors.push('probeHub.localThemeUrl must be a valid https:// URL with host');
+            } else if (host !== 'github.com' && host !== 'raw.githubusercontent.com') {
+              errors.push(
+                'probeHub.localThemeUrl host must be github.com or raw.githubusercontent.com',
+              );
+            } else if (u.username || u.password) {
+              errors.push(
+                'probeHub.localThemeUrl cannot contain embedded credentials; store credentials in Vault',
+              );
+            }
+          } catch {
+            errors.push('probeHub.localThemeUrl must be a valid https:// URL');
+          }
         }
       }
       if (ph.fallbackPort !== undefined && ph.fallbackPort !== 0) {

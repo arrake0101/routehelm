@@ -1,4 +1,5 @@
 import {
+  CFSM_BUILTIN_THEME_CATALOG,
   DEFAULT_CFSM_WORKER_NAME,
   DEFAULT_MONTHLY_QUOTA_WARN_PCT,
   DEFAULT_PROBE_FALLBACK_PORT,
@@ -7,8 +8,10 @@ import {
   normalizeCFPanelServerDTO,
   normalizeCFSMThemeState,
   normalizeHostTelemetryFrame,
+  normalizeLocalPanelInfo,
   normalizeMonitorSnapshot,
   normalizeProbeHubStatus,
+  resolveCanonicalCFSMThemeId,
   type AdoptPanelServerRequest,
   type AdoptPanelServerResult,
   type ApplyCFSMThemeRequest,
@@ -28,12 +31,15 @@ import {
   type DeployProbeToHostsRequest,
   type DeployProbeToHostsResult,
   type HostTelemetryFrame,
+  type LocalPanelInfoDTO,
   type MonitorSnapshotDTO,
   type PreviewCFSMThemeResult,
   type ProbeActiveBackend,
   type ProbeHubSettings,
   type ProbeHubStatus,
   type RotateHubTokensResult,
+  type SetLocalCFSMThemeRequest,
+  type SetLocalCFSMThemeResult,
   type TelemetrySparklinePoint,
   type TestHubConnectionResult,
   type VerifyCloudflareTokenResult,
@@ -47,6 +53,11 @@ interface StandaloneProbeState {
   frames: Map<string, HostTelemetryFrame>;
   tokenRev: number;
   activeThemeUrl: string;
+  configuredTheme: string;
+  localThemeId: string;
+  localThemeUrl: string;
+  localRevision: number;
+  cachedThemes: Set<string>;
   siteTitle: string;
   themeOptions: Record<string, unknown>;
   serverBindings: Map<string, { hostId: string; hostName: string }>;
@@ -235,6 +246,11 @@ function createInitialState(): StandaloneProbeState {
     frames,
     tokenRev: 1,
     activeThemeUrl: '',
+    configuredTheme: 'sync',
+    localThemeId: 'official-default',
+    localThemeUrl: '',
+    localRevision: 1,
+    cachedThemes: new Set(),
     siteTitle: 'RouteHelm Status',
     themeOptions: {},
     serverBindings: new Map(),
@@ -926,68 +942,185 @@ export function standaloneListPanelServers(): CFPanelServerDTO[] {
   return [...boundList, ...externalList];
 }
 
-const STANDALONE_CFSM_THEMES: CFSMThemeEntry[] = [
-  {
-    id: 'official-default',
-    name: 'Official Default',
-    author: 'huilang-me',
-    repoUrl: 'https://github.com/huilang-me/CF-Server-Monitor',
-    branch: 'main',
-    themeUrl: '',
-    description: 'Built-in official CF-Server-Monitor Web UI (zero external theme assets).',
-    tags: ['Official', 'Builtin'],
-    official: true,
-    source: 'builtin',
-  },
-  {
-    id: 'luminaplus',
-    name: 'LuminaPlus',
-    author: 'volcano-1025',
-    repoUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus',
-    branch: 'dist',
-    themeUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist',
-    description: 'Clean card-based layout with large/compact/mini/list modes, carrier latency and traffic stats.',
-    tags: ['Cards', 'Realtime'],
-    official: false,
-    source: 'builtin',
-  },
-  {
-    id: 'atlas',
-    name: 'Atlas',
-    author: 'huilang-me',
-    repoUrl: 'https://github.com/Tokinx/cf-server-monitor-theme-emerald',
-    branch: 'build',
-    themeUrl: 'https://github.com/Tokinx/cf-server-monitor-theme-emerald/tree/build',
-    description: 'Structured fleet atlas dashboard with clean regional grouping and status overview.',
-    tags: ['Atlas', 'Cards', 'Realtime'],
-    official: false,
-    source: 'builtin',
-  },
-  {
-    id: 'crt',
-    name: 'CRT',
-    author: 'huilang-me',
-    repoUrl: 'https://github.com/huilang-me/CFSM-CRT',
-    branch: 'dist',
-    themeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
-    description: 'Terminal-style monochrome monitor inspired by tmux, htop and top with 6 color schemes.',
-    tags: ['Terminal', 'Monospace', 'Realtime'],
-    official: false,
-    source: 'builtin',
-  },
-  {
-    id: 'horizon',
-    name: 'Horizon',
-    author: 'akasls',
-    repoUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor',
-    branch: 'build',
-    themeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
-    description: 'Flat, modern precision dashboard theme for CF-Server-Monitor.',
-    tags: ['Flat', 'Clean'],
-    official: false,
-    source: 'builtin',
-  },
-];
+export const STANDALONE_CFSM_THEMES: CFSMThemeEntry[] = CFSM_BUILTIN_THEME_CATALOG;
+
+const BUNDLED_THEME_IDS: string[] = STANDALONE_CFSM_THEMES.filter((t) => t.bundled).map((t) => t.id);
+const BUNDLED_THEME_SET = new Set<string>(BUNDLED_THEME_IDS);
+
+function findStandaloneThemeByUrl(themeUrl: string): CFSMThemeEntry | undefined {
+  const clean = themeUrl.trim();
+  if (!clean) {
+    return STANDALONE_CFSM_THEMES.find((t) => t.id === 'official-default');
+  }
+  return STANDALONE_CFSM_THEMES.find((t) => t.themeUrl === clean);
+}
+
+function findStandaloneThemeById(themeId: string): CFSMThemeEntry | undefined {
+  const canonical = resolveCanonicalCFSMThemeId(themeId);
+  return STANDALONE_CFSM_THEMES.find((t) => t.id === canonical);
+}
+
+function resolveStandaloneActiveLocalTheme(st: StandaloneProbeState): {
+  activeThemeId: string;
+  activeThemeUrl: string;
+  themeSource: 'bundled' | 'cached' | 'remote' | 'official';
+} {
+  if (st.configuredTheme === 'sync' || !st.configuredTheme) {
+    const cloudEntry = findStandaloneThemeByUrl(st.activeThemeUrl);
+    if (cloudEntry && cloudEntry.bundled) {
+      return {
+        activeThemeId: cloudEntry.id,
+        activeThemeUrl: cloudEntry.themeUrl,
+        themeSource: cloudEntry.id === 'official-default' ? 'official' : 'bundled',
+      };
+    }
+    return {
+      activeThemeId: 'official-default',
+      activeThemeUrl: st.activeThemeUrl,
+      themeSource: 'official',
+    };
+  }
+  const canonical = resolveCanonicalCFSMThemeId(st.localThemeId || st.configuredTheme);
+  if (BUNDLED_THEME_SET.has(canonical)) {
+    const entry = findStandaloneThemeById(canonical);
+    return {
+      activeThemeId: canonical,
+      activeThemeUrl: st.localThemeUrl || entry?.themeUrl || '',
+      themeSource: canonical === 'official-default' ? 'official' : 'bundled',
+    };
+  }
+  return {
+    activeThemeId: 'official-default',
+    activeThemeUrl: st.localThemeUrl,
+    themeSource: 'official',
+  };
+}
+
+export function standaloneGetLocalPanelInfo(): LocalPanelInfoDTO {
+  const st = getState();
+  const resolved = resolveStandaloneActiveLocalTheme(st);
+  return deepClone(
+    normalizeLocalPanelInfo({
+      baseUrl: '',
+      token: '',
+      iframeUrl: `/__cfsm_preview/${resolved.activeThemeId}/?v=${st.localRevision}`,
+      activeThemeId: resolved.activeThemeId,
+      activeThemeUrl: resolved.activeThemeUrl,
+      configuredTheme: st.configuredTheme || 'sync',
+      siteTitle: st.siteTitle || '',
+      themeSource: resolved.themeSource,
+      bundledThemes: [...BUNDLED_THEME_IDS],
+      cachedThemes: Array.from(st.cachedThemes),
+      revision: st.localRevision,
+    }),
+  );
+}
+
+function mirrorStandaloneThemeOptions(
+  themeId: string,
+  options: Record<string, unknown>,
+): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') return;
+  try {
+    const storageKey = 'rh-cfsm-standalone-theme-options';
+    const existingRaw = window.localStorage.getItem(storageKey);
+    const parsed: unknown = existingRaw ? JSON.parse(existingRaw) : {};
+    const map =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
+    map[themeId] = deepClone(options);
+    window.localStorage.setItem(storageKey, JSON.stringify(map));
+  } catch {
+    void 0;
+  }
+}
+
+export function standaloneSetLocalCFSMTheme(
+  req: SetLocalCFSMThemeRequest,
+): SetLocalCFSMThemeResult {
+  const st = getState();
+  const rawThemeId = (req.themeId ?? '').trim().toLowerCase();
+  const rawThemeUrl = (req.themeUrl ?? '').trim();
+  let notice = '';
+
+  if (rawThemeUrl && !/^https?:\/\//i.test(rawThemeUrl)) {
+    throw new Error('themeUrl must be empty or a valid http(s):// URL');
+  }
+
+  if (rawThemeId === 'sync') {
+    st.configuredTheme = 'sync';
+    st.localThemeUrl = '';
+    const synced = findStandaloneThemeByUrl(st.activeThemeUrl);
+    st.localThemeId = synced && synced.bundled ? synced.id : 'official-default';
+    notice = 'Local probe panel set to follow cloud theme';
+  } else if (rawThemeId && rawThemeId !== 'custom') {
+    const canonical = resolveCanonicalCFSMThemeId(rawThemeId);
+    const matched = findStandaloneThemeById(canonical);
+    st.configuredTheme = canonical;
+    st.localThemeUrl = rawThemeUrl || matched?.themeUrl || '';
+    if (matched && matched.bundled) {
+      st.localThemeId = matched.id;
+      notice = `Switched local probe panel to ${matched.name}`;
+    } else if (BUNDLED_THEME_SET.has(canonical)) {
+      st.localThemeId = canonical;
+      notice = `Switched local probe panel to ${canonical}`;
+    } else {
+      st.localThemeId = 'official-default';
+      notice = matched
+        ? `${matched.name} requires Go runtime disk-cache download; showing Official Default in standalone preview`
+        : 'Theme is not bundled in standalone preview; showing Official Default';
+    }
+  } else if (req.themeUrl !== undefined) {
+    if (!rawThemeUrl) {
+      st.configuredTheme = 'official-default';
+      st.localThemeId = 'official-default';
+      st.localThemeUrl = '';
+      notice = 'Switched local probe panel to Official Default';
+    } else {
+      const matched = findStandaloneThemeByUrl(rawThemeUrl);
+      if (matched && matched.bundled) {
+        st.configuredTheme = matched.id;
+        st.localThemeId = matched.id;
+        st.localThemeUrl = matched.themeUrl;
+        notice = `Switched local probe panel to ${matched.name}`;
+      } else {
+        st.configuredTheme = matched ? matched.id : 'custom';
+        st.localThemeId = 'official-default';
+        st.localThemeUrl = rawThemeUrl;
+        notice = matched
+          ? `${matched.name} requires Go runtime disk-cache download; showing Official Default in standalone preview`
+          : 'Custom remote theme URL requires Go runtime; showing Official Default in standalone preview';
+      }
+    }
+  }
+
+  if (typeof req.siteTitle === 'string') {
+    st.siteTitle = req.siteTitle.trim();
+  }
+  if (req.themeOptions && typeof req.themeOptions === 'object' && !Array.isArray(req.themeOptions)) {
+    st.themeOptions = deepClone(req.themeOptions);
+    mirrorStandaloneThemeOptions(
+      resolveStandaloneActiveLocalTheme(st).activeThemeId,
+      req.themeOptions,
+    );
+  }
+  if (req.persist !== false) {
+    st.config = {
+      ...st.config,
+      dashboardTheme: st.configuredTheme,
+      localThemeUrl: st.localThemeUrl,
+    };
+  }
+
+  st.localRevision += 1;
+  return {
+    applied: true,
+    info: standaloneGetLocalPanelInfo(),
+    downloadedFiles: 0,
+    message: notice || 'Updated local CFSM theme',
+  };
+}
 
 function resolveThemeName(themeUrl: string): string {
   const clean = themeUrl.trim();
@@ -1030,11 +1163,16 @@ export function standaloneApplyCFSMTheme(req: ApplyCFSMThemeRequest): ApplyCFSMT
     throw new Error('themeUrl must be empty or a valid http(s):// URL');
   }
   st.activeThemeUrl = themeUrl;
+  st.localRevision += 1;
   if (typeof req.siteTitle === 'string') {
     st.siteTitle = req.siteTitle.trim();
   }
   if (req.themeOptions && typeof req.themeOptions === 'object' && !Array.isArray(req.themeOptions)) {
     st.themeOptions = deepClone(req.themeOptions);
+    mirrorStandaloneThemeOptions(
+      resolveStandaloneActiveLocalTheme(st).activeThemeId,
+      req.themeOptions,
+    );
   }
   let defaultSaved = false;
   if (req.saveAsDefault) {

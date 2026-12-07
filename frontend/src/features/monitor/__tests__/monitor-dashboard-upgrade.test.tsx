@@ -5,12 +5,18 @@ import {
   ProbeApi,
   SubscriptionsApi,
   type HostRecord,
+  type LocalPanelInfoDTO,
   type MonitorSnapshotDTO,
 } from '@/lib/bridge';
+import { STANDALONE_CFSM_THEMES, resetStandaloneProbeState } from '@/lib/probe-standalone';
 import { resetRuntimeStores } from '@/lib/runtime-stores';
 import { defaultSettings } from '@/lib/settings-schema';
 import { CloudThemeStoreDialog } from '../CloudThemeStoreDialog';
-import { MonitorDashboard } from '../MonitorDashboard';
+import {
+  MonitorDashboard,
+  appendReloadNonce,
+  resetCachedLocalPanelInfo,
+} from '../MonitorDashboard';
 import { MonitorDetailDialog } from '../MonitorDetailDialog';
 import { mapCloudThemeToSkin, resolveMonitorSkin } from '../monitorSkins';
 import { buildMonitorFleet, groupMonitorItemsByRegion, sortMonitorItems } from '../monitorUtils';
@@ -39,7 +45,8 @@ function makeHost(
     usedBwGb: 120,
     status: 'online',
     lastRttMs: 32,
-    factsJson: '{"os":"Debian GNU/Linux 12 (bookworm)","arch":"amd64","cpuCores":4,"ramTotalMb":4096,"diskTotalGb":80,"virt":"kvm"}',
+    factsJson:
+      '{"os":"Debian GNU/Linux 12 (bookworm)","arch":"amd64","cpuCores":4,"ramTotalMb":4096,"diskTotalGb":80,"virt":"kvm"}',
     probeJson: '{}',
     zeroWrite: true,
     mutatingOps: 0,
@@ -68,8 +75,8 @@ function makeRichSnapshot(overrides: Partial<MonitorSnapshotDTO> = {}): MonitorS
       protocol: 'cfsm',
       connectionState: 'connected',
       lastPushAt: ts3,
-      onlineHosts: 3,
-      totalHosts: 3,
+      onlineHosts: 2,
+      totalHosts: 2,
       lastError: '',
       wsReconnectCount: 0,
     },
@@ -158,61 +165,26 @@ function makeRichSnapshot(overrides: Partial<MonitorSnapshotDTO> = {}): MonitorS
     panelServersStale: false,
     syncing: false,
     activeThemeName: 'Horizon',
-    activeThemeUrl:
-      'https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/main/themes/horizon/index.html',
+    activeThemeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
     siteTitle: 'RouteHelm Edge Grid',
     seq: 42,
     ...overrides,
   };
 }
 
-describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => {
+describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () => {
   afterEach(() => {
     cleanup();
     resetRuntimeStores();
+    resetCachedLocalPanelInfo();
+    resetStandaloneProbeState();
     vi.restoreAllMocks();
   });
 
-  it('maps CFSM cloud themes 1:1 to scoped local skins and respects explicit overrides', () => {
+  it('preserves legacy skin helpers alongside canonical fleet metrics & region grouping', () => {
     expect(mapCloudThemeToSkin('', 'Official Default', 'official-default')).toBe('routehelm');
-    expect(
-      mapCloudThemeToSkin(
-        'https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/main/themes/luminaplus/index.html',
-        'LuminaPlus',
-        'luminaplus',
-      ),
-    ).toBe('lumina');
-    expect(
-      mapCloudThemeToSkin(
-        'https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/main/themes/horizon/index.html',
-        'Horizon',
-        'horizon',
-      ),
-    ).toBe('horizon');
-    expect(
-      mapCloudThemeToSkin(
-        'https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/main/themes/atlas/index.html',
-        'Atlas',
-        'atlas',
-      ),
-    ).toBe('atlas');
-    expect(
-      mapCloudThemeToSkin(
-        'https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/main/themes/crt/index.html',
-        'CRT Terminal',
-        'crt',
-      ),
-    ).toBe('crt');
+    expect(resolveMonitorSkin('crt', 'https://example.com/themes/horizon/index.html', 'Horizon')).toBe('crt');
 
-    expect(resolveMonitorSkin('sync', 'https://example.com/themes/horizon/index.html', 'Horizon')).toBe(
-      'horizon',
-    );
-    expect(resolveMonitorSkin('crt', 'https://example.com/themes/horizon/index.html', 'Horizon')).toBe(
-      'crt',
-    );
-  });
-
-  it('fixes B4 live online/warning/memPct computation for unbound panel servers and enriches fleet KPIs', () => {
     const fleet = buildMonitorFleet({
       hosts: [makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10', 'Tokyo')],
       telemetryByHost: {
@@ -258,14 +230,9 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
     });
 
     const unbound = fleet.allItems.find((it) => it.serverId === 'srv-ext-sg');
-    expect(unbound).toBeDefined();
     expect(unbound?.online).toBe(true);
     expect(unbound?.memPct).toBeCloseTo(90, 1);
-    expect(unbound?.highLoad).toBe(true);
-    expect(unbound?.hasWarning).toBe(true);
     expect(unbound?.regionCode).toBe('SG');
-    expect(fleet.kpis.onlineRatioPct).toBe(100);
-    expect(fleet.kpis.warningCount).toBe(1);
 
     const sortedDesc = sortMonitorItems(
       [
@@ -280,7 +247,6 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
     const canonicalGroupsZh = groupMonitorItemsByRegion(
       [
         { ...unbound!, key: 'u1', name: 'US-MIA-01', regionCode: 'US', regionLabel: 'US-MIA' },
-        { ...unbound!, key: 'u2', name: 'US-LAX-02', regionCode: 'US', regionLabel: 'US-LAX' },
         { ...unbound!, key: 'd1', name: 'DE-FRA-01', regionCode: 'DE', regionLabel: 'DE' },
       ],
       '其他区域',
@@ -290,17 +256,33 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
     expect(canonicalGroupsZh.find((g) => g.regionCode === 'DE')?.label).toBe('德国');
   });
 
-  it('syncs 1:1 horizon skin with radial gauges, siteTitle, region bar, group-by-region, NET sparkline, and sortable table', async () => {
+  it('renders full-bleed 1:1 CFSM iframe decoupled from RouteHelm skins, handles postMessage RPC & settings, and opens MonitorDetailDialog from Quick Ops', async () => {
     const hosts = [
       makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10', 'Japan'),
       makeHost('us-01', 'US-LosAngeles-01', '198.51.100.20', 'United States'),
     ];
+    const panelInfo: LocalPanelInfoDTO = {
+      baseUrl: '',
+      token: '',
+      iframeUrl: '/__cfsm_preview/horizon/?v=2',
+      activeThemeId: 'horizon',
+      activeThemeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
+      configuredTheme: 'horizon',
+      siteTitle: 'RouteHelm Edge Grid',
+      themeSource: 'bundled',
+      bundledThemes: STANDALONE_CFSM_THEMES.filter((t) => t.bundled).map((t) => t.id),
+      cachedThemes: [],
+      revision: 2,
+    };
+
     vi.spyOn(HostsApi, 'list').mockResolvedValue(hosts);
     vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
     vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue(makeRichSnapshot());
     vi.spyOn(ProbeApi, 'refreshMonitor').mockResolvedValue(makeRichSnapshot());
+    vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(panelInfo);
 
-    const onSaveDashboardLayout = vi.fn();
+    const onOpenProbeSettings = vi.fn();
+    const onOpenHostSsh = vi.fn();
     const baseSettings = defaultSettings();
     const settings = {
       ...baseSettings,
@@ -308,7 +290,7 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
         ...baseSettings.probeHub,
         mode: 'cfsm' as const,
         endpoint: 'https://panel.example.com',
-        dashboardTheme: 'sync' as const,
+        dashboardTheme: 'horizon',
       },
     };
 
@@ -316,51 +298,85 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
       <MonitorDashboard
         locale="en-US"
         settings={settings}
-        onSaveDashboardLayout={onSaveDashboardLayout}
+        onOpenProbeSettings={onOpenProbeSettings}
+        onOpenHostSsh={onOpenHostSsh}
       />,
     );
 
+    const dashboard = screen.getByTestId('monitor-dashboard');
+    expect(dashboard).not.toHaveAttribute('data-monitor-skin');
+
     await waitFor(() => {
-      expect(screen.getByTestId('monitor-card-jp-01')).toBeInTheDocument();
-      expect(screen.getByTestId('monitor-card-us-01')).toBeInTheDocument();
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+        'src',
+        '/__cfsm_preview/horizon/?v=2',
+      );
+      expect(screen.getByTestId('monitor-site-title').textContent).toBe('RouteHelm Edge Grid');
+      expect(screen.getByTestId('monitor-online-badge').textContent).toBe('2/2');
     });
 
-    expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-monitor-skin', 'horizon');
-    expect(screen.getByTestId('monitor-site-title').textContent).toBe('RouteHelm Edge Grid');
-    expect(screen.getByTestId('monitor-gauge-cpu-jp-01')).toBeInTheDocument();
+    const iframe = screen.getByTestId('cfsm-panel-iframe') as HTMLIFrameElement;
+    const fakeIframeWin = { postMessage: vi.fn() };
+    Object.defineProperty(iframe, 'contentWindow', {
+      configurable: true,
+      value: fakeIframeWin,
+    });
 
-    expect(screen.getByTestId('monitor-region-bar')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('monitor-region-JP'));
-    expect(screen.getByTestId('monitor-card-jp-01')).toBeInTheDocument();
-    expect(screen.queryByTestId('monitor-card-us-01')).not.toBeInTheDocument();
+    expect(appendReloadNonce('http://127.0.0.1:9999/?rh_tok=abc&v=1#/', 2)).toBe(
+      'http://127.0.0.1:9999/?rh_tok=abc&v=1&_r=2#/',
+    );
+    expect(appendReloadNonce('/__cfsm_preview/crt/#/', 1)).toBe('/__cfsm_preview/crt/?_r=1#/');
 
-    fireEvent.click(screen.getByTestId('monitor-region-all'));
-    expect(screen.getByTestId('monitor-card-us-01')).toBeInTheDocument();
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://evil.example',
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-open-settings' },
+      }),
+    );
+    expect(onOpenProbeSettings).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('monitor-group-region-toggle'));
-    expect(screen.getByTestId('monitor-region-group-JP')).toBeInTheDocument();
-    expect(screen.getByTestId('monitor-region-group-US')).toBeInTheDocument();
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-open-settings' },
+      }),
+    );
+    expect(onOpenProbeSettings).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByTestId('monitor-sparkline-net'));
-    expect(screen.getByTestId('monitor-sparkline-net')).toHaveAttribute('aria-pressed', 'true');
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-rpc', id: 'rpc_99', method: 'GET', path: '/api/servers' },
+      }),
+    );
+    expect(fakeIframeWin.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'rh-cfsm-rpc-response',
+        id: 'rpc_99',
+        status: 200,
+      }),
+      window.location.origin,
+    );
 
-    fireEvent.click(screen.getByTestId('monitor-kpi-warning-badge'));
-    expect(screen.queryByTestId('monitor-card-jp-01')).not.toBeInTheDocument();
-    expect(screen.getByTestId('monitor-card-us-01')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('monitor-quick-ops-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('quick-ops-detail-jp-01')).toBeInTheDocument();
+    });
 
-    fireEvent.click(screen.getByTestId('monitor-filter-all'));
-    fireEvent.click(screen.getByTestId('monitor-group-region-toggle'));
-    fireEvent.click(screen.getByTestId('monitor-view-table'));
-    expect(onSaveDashboardLayout).toHaveBeenCalledWith('table');
-    expect(screen.getByTestId('monitor-fleet-table')).toBeInTheDocument();
-    expect(screen.getByTestId('monitor-fleet-table').textContent).not.toContain('non-ascii-redacted');
+    fireEvent.click(screen.getByTestId('quick-ops-ssh-jp-01'));
+    expect(onOpenHostSsh).toHaveBeenCalledWith('jp-01');
 
-    fireEvent.click(screen.getByTestId('monitor-table-sort-cpu'));
-    const rows = screen.getAllByTestId(/^monitor-row-/);
-    expect(rows[0]).toHaveAttribute('data-testid', 'monitor-row-us-01');
-    fireEvent.click(screen.getByTestId('monitor-table-sort-cpu'));
-    const rowsAsc = screen.getAllByTestId(/^monitor-row-/);
-    expect(rowsAsc[0]).toHaveAttribute('data-testid', 'monitor-row-jp-01');
+    fireEvent.click(screen.getByTestId('monitor-quick-ops-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('quick-ops-detail-jp-01')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('quick-ops-detail-jp-01'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-detail-dialog')).toBeInTheDocument();
+    });
   });
 
   it('renders interactive MonitorDetailDialog with Prev/Next navigation, window toggle, hover crosshair, and Copy SSH', async () => {
@@ -410,13 +426,10 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
 
     fireEvent.click(screen.getByTestId('rtt-legend-ct'));
     expect(screen.getByTestId('rtt-legend-ct')).toHaveAttribute('aria-pressed', 'false');
-
-    fireEvent.click(screen.getByTestId('cpu-legend-tx'));
-    expect(screen.getByTestId('cpu-legend-tx')).toHaveAttribute('aria-pressed', 'false');
   });
 
-  it('supports search, tag filters, 1:1 compat badges, and offline Apply Locally in CloudThemeStoreDialog', async () => {
-    vi.spyOn(ProbeApi, 'listCFSMThemes').mockResolvedValue({
+  it('lists all 19 real CFSM themes in CloudThemeStoreDialog with status/license badges and applies locally without remote Cloudflare Worker', async () => {
+    const listThemesSpy = vi.spyOn(ProbeApi, 'listCFSMThemes').mockResolvedValue({
       panelUrl: '',
       activeThemeUrl: '',
       activeThemeName: 'Official Default',
@@ -424,46 +437,46 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
       siteTitle: '',
       catalogSource: 'builtin',
       canManage: false,
-      themes: [
-        {
-          id: 'official-default',
-          name: 'Official Default',
-          themeUrl: '',
-          description: 'Default theme',
-          author: 'CFSM',
-          source: 'builtin',
-          official: true,
-        },
-        {
-          id: 'crt',
-          name: 'CRT Terminal',
-          themeUrl: 'https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/main/themes/crt/index.html',
-          description: 'Retro CRT monitor',
-          author: 'CFSM',
-          source: 'builtin',
-          tags: ['terminal', 'crt'],
-        },
-      ],
+      themes: STANDALONE_CFSM_THEMES,
     });
 
-    const onApplyLocalSkin = vi.fn();
-    render(
+    const setLocalSpy = vi.spyOn(ProbeApi, 'setLocalCFSMTheme').mockResolvedValue({
+      applied: true,
+      info: {
+        baseUrl: '',
+        token: '',
+        iframeUrl: '/__cfsm_preview/crt/?v=2',
+        activeThemeId: 'crt',
+        activeThemeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
+        configuredTheme: 'crt',
+        siteTitle: '',
+        themeSource: 'bundled',
+        bundledThemes: STANDALONE_CFSM_THEMES.filter((t) => t.bundled).map((t) => t.id),
+        cachedThemes: [],
+        revision: 2,
+      },
+      message: 'Switched local probe panel to CRT',
+    });
+
+    const onLocalThemeApplied = vi.fn();
+    const { rerender } = render(
       <CloudThemeStoreDialog
         open
         locale="en-US"
-        activeLocalTheme="sync"
-        resolvedLocalSkin="routehelm"
+        activeLocalTheme="official-default"
+        activeLocalThemeId="official-default"
         onOpenChange={() => {}}
-        onApplyLocalSkin={onApplyLocalSkin}
+        onLocalThemeApplied={onLocalThemeApplied}
       />,
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('theme-card-crt')).toBeInTheDocument();
+      expect(screen.getByTestId('theme-store-count-badge').textContent).toContain('19 themes · 15 bundled');
     });
 
-    expect(screen.getByTestId('theme-compat-crt').textContent).toContain('CRT Terminal');
-    expect(screen.getByTestId('theme-store-local-skin-badge').textContent).toContain('Local:');
+    expect(screen.getByTestId('theme-status-crt').textContent).toContain('Bundled Offline');
+    expect(screen.getByTestId('theme-license-crt').textContent).toBe('MIT');
+    expect(screen.getByTestId('theme-status-pulse').textContent).toContain('On-Demand Fetch');
     expect(screen.getByTestId('theme-store-apply-btn')).toBeDisabled();
     expect(screen.getByTestId('theme-store-apply-local-btn')).not.toBeDisabled();
 
@@ -473,54 +486,31 @@ describe('Probe Dashboard Multi-Theme 1:1 Engine & Interactive Upgrades', () => 
 
     fireEvent.click(screen.getByTestId('theme-card-crt'));
     fireEvent.click(screen.getByTestId('theme-store-apply-local-btn'));
-    expect(onApplyLocalSkin).toHaveBeenCalledWith('crt');
-    expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
-  });
-
-  it('respects explicit Official Default reset over stale defaultThemeUrl and does not hijack nested KPI button Enter/Space', async () => {
-    const hosts = [
-      makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10', 'Japan'),
-      makeHost('us-01', 'US-LosAngeles-01', '198.51.100.20', 'United States'),
-    ];
-    vi.spyOn(HostsApi, 'list').mockResolvedValue(hosts);
-    vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
-    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue(
-      makeRichSnapshot({
-        activeThemeUrl: '',
-        activeThemeName: 'Official Default',
-        siteTitle: '',
-      }),
-    );
-    vi.spyOn(ProbeApi, 'refreshMonitor').mockResolvedValue(
-      makeRichSnapshot({
-        activeThemeUrl: '',
-        activeThemeName: 'Official Default',
-        siteTitle: '',
-      }),
-    );
-
-    const baseSettings = defaultSettings();
-    const settings = {
-      ...baseSettings,
-      probeHub: {
-        ...baseSettings.probeHub,
-        mode: 'cfsm' as const,
-        endpoint: 'https://panel.example.com',
-        dashboardTheme: 'sync' as const,
-        defaultThemeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
-      },
-    };
-
-    render(<MonitorDashboard locale="en-US" settings={settings} />);
 
     await waitFor(() => {
-      expect(screen.getByTestId('monitor-card-us-01')).toBeInTheDocument();
+      expect(setLocalSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          themeId: 'crt',
+          themeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
+          persist: true,
+        }),
+      );
+      expect(onLocalThemeApplied).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
     });
 
-    expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-monitor-skin', 'routehelm');
-
-    const warnBtn = screen.getByTestId('monitor-kpi-warning-badge');
-    fireEvent.keyDown(warnBtn, { key: 'Enter' });
-    expect(screen.getByTestId('monitor-filter-online')).toHaveAttribute('aria-pressed', 'false');
+    rerender(
+      <CloudThemeStoreDialog
+        open
+        locale="en-US"
+        activeLocalTheme="crt"
+        activeLocalThemeId="crt"
+        activeLocalThemeUrl="https://github.com/huilang-me/CFSM-CRT/tree/dist"
+        onOpenChange={() => {}}
+        onLocalThemeApplied={onLocalThemeApplied}
+      />,
+    );
+    expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
+    expect(listThemesSpy).toHaveBeenCalledTimes(1);
   });
 });

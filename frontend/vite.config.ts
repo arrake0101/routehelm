@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -86,6 +87,637 @@ function lucideDirectImportsPlugin(): Plugin {
 }
 
 const vitePort = Number(process.env.WAILS_VITE_PORT) || 9245;
+
+const CFSM_PREVIEW_THEME_ALIASES: Record<string, string> = {
+  routehelm: 'official-default',
+  lumina: 'luminaplus',
+  atlas: 'emerald',
+};
+
+const CFSM_SAFE_THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+function cfsmContentTypeForPath(relPath: string): string {
+  const clean = relPath.split('?')[0].toLowerCase();
+  const ext = path.posix.extname(clean);
+  switch (ext) {
+    case '.html':
+    case '.htm':
+      return 'text/html; charset=utf-8';
+    case '.js':
+    case '.mjs':
+      return 'application/javascript; charset=utf-8';
+    case '.css':
+      return 'text/css; charset=utf-8';
+    case '.json':
+    case '.map':
+    case '.webmanifest':
+      return 'application/json; charset=utf-8';
+    case '.svg':
+      return 'image/svg+xml';
+    case '.png':
+      return 'image/png';
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg';
+    case '.webp':
+      return 'image/webp';
+    case '.gif':
+      return 'image/gif';
+    case '.ico':
+      return 'image/x-icon';
+    case '.avif':
+      return 'image/avif';
+    case '.woff':
+      return 'font/woff';
+    case '.woff2':
+      return 'font/woff2';
+    case '.ttf':
+      return 'font/ttf';
+    case '.otf':
+      return 'font/otf';
+    case '.ogg':
+      return 'audio/ogg';
+    case '.mp3':
+      return 'audio/mpeg';
+    case '.wav':
+      return 'audio/wav';
+    case '.wasm':
+      return 'application/wasm';
+    case '.txt':
+      return 'text/plain; charset=utf-8';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function sanitizeCfsmRelPath(relPath: string): string | null {
+  if (relPath.includes('\\') || relPath.includes('\0')) return null;
+  const trimmed = relPath.replace(/^\/+/, '');
+  if (!trimmed || trimmed === '.') return '';
+  for (const seg of trimmed.split('/')) {
+    if (seg === '..') return null;
+  }
+  const clean = path.posix.normalize(trimmed);
+  if (clean === '.' || clean === '..' || clean.startsWith('../')) return null;
+  return clean;
+}
+
+function unpackCfsmRhpk(bundlePath: string): Map<string, Buffer> {
+  const files = new Map<string, Buffer>();
+  if (!fs.existsSync(bundlePath)) return files;
+  const gz = fs.readFileSync(bundlePath);
+  const data = zlib.gunzipSync(gz);
+  if (data.length < 4 || data.subarray(0, 4).toString('ascii') !== 'RHPK') {
+    return files;
+  }
+  let pos = 4;
+  while (pos < data.length) {
+    if (pos + 4 > data.length) break;
+    const nameLen = data.readUInt32BE(pos);
+    pos += 4;
+    if (pos + nameLen + 4 > data.length) break;
+    const name = data.subarray(pos, pos + nameLen).toString('utf8');
+    pos += nameLen;
+    const bodyLen = data.readUInt32BE(pos);
+    pos += 4;
+    if (pos + bodyLen > data.length) break;
+    const body = data.subarray(pos, pos + bodyLen);
+    pos += bodyLen;
+    const clean = sanitizeCfsmRelPath(name);
+    if (clean) {
+      files.set(clean, body);
+    }
+  }
+  return files;
+}
+
+export function buildCfsmStandaloneShim(themeId: string): string {
+  const safeThemeId = JSON.stringify(themeId);
+  return `<script data-rh-cfsm-shim="standalone">(function(){
+var THEME_ID=${safeThemeId};
+var ORIGIN=window.location.origin;
+var PREVIEW_PREFIX_RE=/^\\/__cfsm_preview\\/[^/]+/;
+var rpcSeq=1;
+var wsSeq=1;
+var pendingRpc=new Map();
+var sockets=new Map();
+function normalizePath(p){
+  var stripped=p.replace(PREVIEW_PREFIX_RE,'');
+  return stripped||'/';
+}
+function postToParent(payload){
+  if(window.parent&&window.parent!==window){
+    window.parent.postMessage(payload,ORIGIN);
+  }
+}
+window.addEventListener('message',function(ev){
+  if(ev.source!==window.parent||ev.origin!==ORIGIN)return;
+  var d=ev&&ev.data;
+  if(!d||typeof d!=='object')return;
+  if(d.type==='rh-cfsm-rpc-response'&&typeof d.id==='string'){
+    var entry=pendingRpc.get(d.id);
+    if(entry){
+      pendingRpc.delete(d.id);
+      clearTimeout(entry.timer);
+      var rawBody=typeof d.body==='string'?d.body:JSON.stringify(d.body===undefined?null:d.body);
+      var hdrs=Object.assign({'Content-Type':'application/json; charset=utf-8'},d.headers||{});
+      entry.resolve(new Response(rawBody,{status:typeof d.status==='number'?d.status:200,headers:hdrs}));
+    }
+    return;
+  }
+  if(d.type==='rh-cfsm-ws-event'&&typeof d.wsId==='string'){
+    var sock=sockets.get(d.wsId);
+    if(sock)sock._handleParentEvent(d);
+  }
+});
+var origFetch=window.fetch.bind(window);
+window.fetch=function(input,init){
+  try{
+    var rawUrl=typeof input==='string'?input:(input instanceof URL?input.href:(input&&typeof input.url==='string'?input.url:''));
+    var parsed=new URL(rawUrl,window.location.href);
+    var normPath=normalizePath(parsed.pathname);
+    if(parsed.origin===ORIGIN&&(normPath==='/theme'||normPath.indexOf('/api/')===0)){
+      var method=(init&&init.method)||(input&&typeof input==='object'&&'method' in input&&input.method)||'GET';
+      var upperMethod=String(method).toUpperCase();
+      var reqPath=normPath+(parsed.search||'');
+      var sendRpc=function(bodyStr){
+        return new Promise(function(resolve,reject){
+          if(init&&init.signal&&init.signal.aborted){
+            reject(new DOMException('The operation was aborted.','AbortError'));
+            return;
+          }
+          var id='rpc_'+(rpcSeq++);
+          var timer=setTimeout(function(){
+            pendingRpc.delete(id);
+            reject(new Error('CFSM standalone RPC timeout: '+reqPath));
+          },15000);
+          pendingRpc.set(id,{resolve:resolve,reject:reject,timer:timer});
+          if(init&&init.signal){
+            init.signal.addEventListener('abort',function(){
+              if(pendingRpc.has(id)){
+                pendingRpc.delete(id);
+                clearTimeout(timer);
+                reject(new DOMException('The operation was aborted.','AbortError'));
+              }
+            },{once:true});
+          }
+          postToParent({type:'rh-cfsm-rpc',id:id,method:upperMethod,path:reqPath,body:bodyStr,themeId:THEME_ID});
+        });
+      };
+      if(init&&init.body!==undefined&&init.body!==null){
+        return sendRpc(typeof init.body==='string'?init.body:String(init.body));
+      }
+      if(input instanceof Request&&upperMethod!=='GET'&&upperMethod!=='HEAD'){
+        return input.clone().text().then(sendRpc,function(){return sendRpc(undefined);});
+      }
+      return sendRpc(undefined);
+    }
+  }catch(_e){}
+  return origFetch(input,init);
+};
+var OrigWS=window.WebSocket;
+function VirtualWebSocket(url,protocols){
+  var parsed=new URL(String(url),window.location.href);
+  var normPath=normalizePath(parsed.pathname);
+  var sameHost=parsed.host===window.location.host;
+  if(!sameHost||normPath.indexOf('/api/ws')!==0){
+    return protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);
+  }
+  this._wsId='ws_'+(wsSeq++);
+  this.url=parsed.href;
+  this.protocol=typeof protocols==='string'?protocols:(Array.isArray(protocols)&&protocols[0]?protocols[0]:'');
+  this.extensions='';
+  this.bufferedAmount=0;
+  this.binaryType='blob';
+  this.readyState=0;
+  this.onopen=null;
+  this.onmessage=null;
+  this.onerror=null;
+  this.onclose=null;
+  this._listeners={open:[],message:[],error:[],close:[]};
+  sockets.set(this._wsId,this);
+  postToParent({type:'rh-cfsm-ws-open',wsId:this._wsId,url:normPath+(parsed.search||''),themeId:THEME_ID});
+}
+VirtualWebSocket.CONNECTING=0;
+VirtualWebSocket.OPEN=1;
+VirtualWebSocket.CLOSING=2;
+VirtualWebSocket.CLOSED=3;
+VirtualWebSocket.prototype.CONNECTING=0;
+VirtualWebSocket.prototype.OPEN=1;
+VirtualWebSocket.prototype.CLOSING=2;
+VirtualWebSocket.prototype.CLOSED=3;
+VirtualWebSocket.prototype.addEventListener=function(type,fn){
+  if(!this._listeners[type])this._listeners[type]=[];
+  if(typeof fn==='function'&&this._listeners[type].indexOf(fn)===-1)this._listeners[type].push(fn);
+};
+VirtualWebSocket.prototype.removeEventListener=function(type,fn){
+  var arr=this._listeners[type];
+  if(!arr)return;
+  var idx=arr.indexOf(fn);
+  if(idx>=0)arr.splice(idx,1);
+};
+VirtualWebSocket.prototype.dispatchEvent=function(ev){
+  var arr=this._listeners[ev.type]||[];
+  var handler=this['on'+ev.type];
+  if(typeof handler==='function'){try{handler.call(this,ev);}catch(_e){}}
+  for(var i=0;i<arr.length;i++){try{arr[i].call(this,ev);}catch(_e){}}
+  return true;
+};
+VirtualWebSocket.prototype.send=function(data){
+  if(this.readyState!==1)return;
+  postToParent({type:'rh-cfsm-ws-send',wsId:this._wsId,data:typeof data==='string'?data:String(data)});
+};
+VirtualWebSocket.prototype.close=function(code,reason){
+  if(this.readyState===3)return;
+  this.readyState=3;
+  sockets.delete(this._wsId);
+  postToParent({type:'rh-cfsm-ws-close',wsId:this._wsId,code:code||1000,reason:reason||''});
+  var ev=typeof CloseEvent==='function'?new CloseEvent('close',{code:code||1000,reason:reason||'',wasClean:true}):new Event('close');
+  this.dispatchEvent(ev);
+};
+VirtualWebSocket.prototype._handleParentEvent=function(msg){
+  if(msg.event==='open'){
+    if(this.readyState!==0)return;
+    this.readyState=1;
+    this.dispatchEvent(new Event('open'));
+  }else if(msg.event==='message'){
+    if(this.readyState!==1)return;
+    var payload=typeof msg.data==='string'?msg.data:JSON.stringify(msg.data);
+    this.dispatchEvent(new MessageEvent('message',{data:payload}));
+  }else if(msg.event==='error'){
+    this.dispatchEvent(new Event('error'));
+  }else if(msg.event==='close'){
+    if(this.readyState===3)return;
+    this.readyState=3;
+    sockets.delete(this._wsId);
+    var ev=typeof CloseEvent==='function'?new CloseEvent('close',{code:msg.code||1000,reason:msg.reason||'',wasClean:true}):new Event('close');
+    this.dispatchEvent(ev);
+  }
+};
+window.WebSocket=VirtualWebSocket;
+function isAdminTarget(href){
+  if(!href)return false;
+  var clean=String(href).trim();
+  if(/^#?\\/?admin(\\/|\\?|#|$)/i.test(clean))return true;
+  try{
+    var u=new URL(clean,window.location.href);
+    var np=normalizePath(u.pathname);
+    if(/^\\/admin(\\/|$)/i.test(np))return true;
+    if(/^#\\/?admin(\\/|\\?|$)/i.test(u.hash||''))return true;
+  }catch(_e){}
+  return false;
+}
+document.addEventListener('click',function(e){
+  var target=e.target&&e.target.closest?e.target.closest('a[href]'):null;
+  if(!target)return;
+  var rawHref=target.getAttribute('href')||'';
+  if(isAdminTarget(rawHref)||isAdminTarget(target.href)){
+    e.preventDefault();
+    e.stopPropagation();
+    postToParent({type:'rh-cfsm-open-settings'});
+    return;
+  }
+  try{
+    var u=new URL(target.href,window.location.href);
+    if((u.protocol==='http:'||u.protocol==='https:')&&(u.origin!==ORIGIN||target.getAttribute('target')==='_blank')){
+      e.preventDefault();
+      e.stopPropagation();
+      postToParent({type:'rh-cfsm-open-external',url:u.href});
+    }
+  }catch(_e){}
+},true);
+window.addEventListener('hashchange',function(){
+  if(/^#\\/?admin(\\/|\\?|$)/i.test(window.location.hash||'')){
+    try{window.history.replaceState(null,'','#/');}catch(_e){window.location.hash='#/';}
+    postToParent({type:'rh-cfsm-open-settings'});
+  }
+});
+var origOpen=window.open;
+window.open=function(url){
+  try{
+    var u=new URL(String(url||''),window.location.href);
+    if(isAdminTarget(u.href)){
+      postToParent({type:'rh-cfsm-open-settings'});
+      return null;
+    }
+    if(u.protocol==='http:'||u.protocol==='https:'){
+      postToParent({type:'rh-cfsm-open-external',url:u.href});
+      return null;
+    }
+  }catch(_e){}
+  return origOpen?origOpen.apply(window,arguments):null;
+};
+window.addEventListener('pagehide',function(){
+  sockets.forEach(function(s){
+    postToParent({type:'rh-cfsm-ws-close',wsId:s._wsId,code:1001,reason:'pagehide'});
+  });
+  sockets.clear();
+});
+})();</script>`;
+}
+
+export function transformCfsmPreviewHtml(rawHtml: string, themeId: string): string {
+  const prefix = `/__cfsm_preview/${themeId}`;
+  let html = rawHtml
+    .replace(/<meta[^>]*http-equiv=["']?Content-Security-Policy["']?[^>]*>/gi, '')
+    .replace(/<meta[^>]*name=["']?referrer["']?[^>]*>/gi, '')
+    .replace(/(src|href)=(["'])\.?\/?assets\//gi, `$1=$2${prefix}/assets/`)
+    .replace(/(src|href)=(["'])\.?\/?static\//gi, `$1=$2${prefix}/static/`)
+    .replace(/(src|href)=(["'])\.?\/?(flags|os-icons|files|mikus)\//gi, `$1=$2${prefix}/$3/`)
+    .replace(
+      /(src|href)=(["'])\/?(favicon\.ico|favicon\.png|manifest\.json)(["'])/gi,
+      `$1=$2${prefix}/$3$4`,
+    );
+
+  const injection = `<meta name="apiBase" content="">\n${buildCfsmStandaloneShim(themeId)}`;
+  if (/<head[^>]*>/i.test(html)) {
+    html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${injection}`);
+  } else {
+    html = `${injection}\n${html}`;
+  }
+  return html;
+}
+
+function cfsmPreviewPlugin(): Plugin {
+  const bundlePath = path.resolve(__dirname, '../internal/probe/cfsmassets/cfsm_bundle.rhpack.gz');
+  let bundleCache: Map<string, Buffer> | null = null;
+  let sharedLowerIndex: Map<string, string> | null = null;
+  let lastPreviewThemeId = 'official-default';
+
+  const getBundle = (): Map<string, Buffer> => {
+    if (!bundleCache) {
+      bundleCache = unpackCfsmRhpk(bundlePath);
+      sharedLowerIndex = new Map<string, string>();
+      for (const key of bundleCache.keys()) {
+        if (key.startsWith('shared/')) {
+          sharedLowerIndex.set(key.toLowerCase(), key);
+        }
+      }
+    }
+    return bundleCache;
+  };
+
+  const resolveThemeId = (rawId: string): string => {
+    const lower = rawId.trim().toLowerCase();
+    const mapped = CFSM_PREVIEW_THEME_ALIASES[lower] ?? lower;
+    if (!CFSM_SAFE_THEME_ID_RE.test(mapped)) return 'official-default';
+    return mapped;
+  };
+
+  const lookupSharedCaseInsensitive = (
+    files: Map<string, Buffer>,
+    relPath: string,
+  ): Buffer | undefined => {
+    const direct = files.get(`shared/${relPath}`);
+    if (direct) return direct;
+    const mappedKey = sharedLowerIndex?.get(`shared/${relPath.toLowerCase()}`);
+    return mappedKey ? files.get(mappedKey) : undefined;
+  };
+
+  const lookupAsset = (
+    files: Map<string, Buffer>,
+    themeId: string | null,
+    relPath: string,
+  ): Buffer | undefined => {
+    const clean = sanitizeCfsmRelPath(relPath);
+    if (!clean) return undefined;
+    if (themeId) {
+      const themeHit = files.get(`themes/${themeId}/${clean}`);
+      if (themeHit) return themeHit;
+    }
+    const sharedHit = lookupSharedCaseInsensitive(files, clean);
+    if (sharedHit) return sharedHit;
+
+    const lower = clean.toLowerCase();
+    if (lower.startsWith('os-icons/')) {
+      const base = clean.slice('os-icons/'.length);
+      if (!base.toLowerCase().startsWith('os-')) {
+        const prefixed = lookupSharedCaseInsensitive(files, `os-icons/os-${base}`);
+        if (prefixed) return prefixed;
+      }
+      if (lower.endsWith('.svg')) {
+        return files.get('shared/os-icons/os-unknown.svg');
+      }
+    }
+
+    if (lower.startsWith('flags/')) {
+      if (lower === 'flags/tw.svg') {
+        return files.get('shared/flags/cn.svg');
+      }
+      if (lower.endsWith('.svg')) {
+        return files.get('shared/flags/xx.svg');
+      }
+    }
+    return undefined;
+  };
+
+  const sendBuffer = (
+    res: ServerResponse,
+    buf: Buffer,
+    contentType: string,
+    cacheControl: string,
+    isHead: boolean,
+  ) => {
+    res.statusCode = 200;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(buf.length));
+    res.setHeader('Cache-Control', cacheControl);
+    if (isHead) {
+      res.end();
+    } else {
+      res.end(buf);
+    }
+  };
+
+  const hasTraversalSegment = (raw: string, decoded: string): boolean => {
+    const rawLower = raw.toLowerCase();
+    if (
+      rawLower.includes('%2e%2e') ||
+      rawLower.includes('%5c') ||
+      rawLower.includes('%00') ||
+      decoded.includes('\\') ||
+      decoded.includes('\0')
+    ) {
+      return true;
+    }
+    return decoded.split('/').includes('..');
+  };
+
+  const handleRequest = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    next: () => void,
+  ): void => {
+    if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) {
+      next();
+      return;
+    }
+    const isHead = req.method === 'HEAD';
+
+    let parsed: URL;
+    try {
+      parsed = new URL(req.url, 'http://127.0.0.1');
+    } catch {
+      next();
+      return;
+    }
+    const rawPathname = parsed.pathname;
+    let decodedPathname: string;
+    try {
+      decodedPathname = decodeURIComponent(rawPathname);
+    } catch {
+      res.statusCode = 400;
+      res.end('Bad Request');
+      return;
+    }
+
+    const isCfsmPath =
+      /^\/(__cfsm_preview|static|flags|os-icons|files|mikus|assets)(\/|$)/i.test(rawPathname) ||
+      /^\/(__cfsm_preview|static|flags|os-icons|files|mikus|assets)(\/|$)/i.test(decodedPathname);
+    if (isCfsmPath && hasTraversalSegment(rawPathname, decodedPathname)) {
+      res.statusCode = 400;
+      res.end('Invalid path');
+      return;
+    }
+
+    const previewNoSlash = /^\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})$/i.exec(decodedPathname);
+    if (previewNoSlash) {
+      res.statusCode = 302;
+      res.setHeader('Location', `/__cfsm_preview/${previewNoSlash[1]}/${parsed.search}`);
+      res.end();
+      return;
+    }
+
+    const previewMatch = /^\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})\/(.*)$/i.exec(
+      decodedPathname,
+    );
+    if (previewMatch) {
+      const files = getBundle();
+      if (files.size === 0) {
+        res.statusCode = 503;
+        res.end('CFSM preview bundle unavailable');
+        return;
+      }
+      const requestedId = resolveThemeId(previewMatch[1]);
+      const rest = previewMatch[2] || '';
+      const resolvedId = files.has(`themes/${requestedId}/index.html`)
+        ? requestedId
+        : 'official-default';
+
+      if (rest === '' || rest === 'index.html') {
+        lastPreviewThemeId = resolvedId;
+        const htmlBuf = files.get(`themes/${resolvedId}/index.html`);
+        if (!htmlBuf) {
+          res.statusCode = 404;
+          res.end('Theme entry not found');
+          return;
+        }
+        const transformed = transformCfsmPreviewHtml(htmlBuf.toString('utf8'), resolvedId);
+        sendBuffer(
+          res,
+          Buffer.from(transformed, 'utf8'),
+          'text/html; charset=utf-8',
+          'no-store',
+          isHead,
+        );
+        return;
+      }
+
+      if (rest === 'admin' || rest.startsWith('admin/')) {
+        const adminHtml =
+          '<!doctype html><html><head><meta charset="utf-8"><script>if(window.parent&&window.parent!==window){window.parent.postMessage({type:"rh-cfsm-open-settings"},window.location.origin);}try{history.back();}catch(_e){}</script></head><body></body></html>';
+        sendBuffer(
+          res,
+          Buffer.from(adminHtml, 'utf8'),
+          'text/html; charset=utf-8',
+          'no-store',
+          isHead,
+        );
+        return;
+      }
+
+      if (sanitizeCfsmRelPath(rest) === null) {
+        res.statusCode = 400;
+        res.end('Invalid path');
+        return;
+      }
+
+      const asset = lookupAsset(files, resolvedId, rest);
+      if (!asset) {
+        res.statusCode = 404;
+        res.end('Not found');
+        return;
+      }
+      sendBuffer(res, asset, cfsmContentTypeForPath(rest), 'public, max-age=300', isHead);
+      return;
+    }
+
+    const referer = typeof req.headers.referer === 'string' ? req.headers.referer : '';
+    const refMatch = /\/__cfsm_preview\/([a-z0-9][a-z0-9_-]{0,63})\//i.exec(referer);
+    const refThemeId = refMatch ? resolveThemeId(refMatch[1]) : null;
+
+    if (refThemeId && (decodedPathname === '/admin' || decodedPathname.startsWith('/admin/'))) {
+      const adminHtml =
+        '<!doctype html><html><head><meta charset="utf-8"><script>if(window.parent&&window.parent!==window){window.parent.postMessage({type:"rh-cfsm-open-settings"},window.location.origin);}try{history.back();}catch(_e){}</script></head><body></body></html>';
+      sendBuffer(
+        res,
+        Buffer.from(adminHtml, 'utf8'),
+        'text/html; charset=utf-8',
+        'no-store',
+        isHead,
+      );
+      return;
+    }
+
+    if (/^\/(static|flags|os-icons|files|mikus)\//i.test(decodedPathname)) {
+      const files = getBundle();
+      const asset = lookupAsset(files, refThemeId || lastPreviewThemeId, decodedPathname);
+      if (asset) {
+        sendBuffer(
+          res,
+          asset,
+          cfsmContentTypeForPath(decodedPathname),
+          'public, max-age=300',
+          isHead,
+        );
+        return;
+      }
+    }
+
+    if (
+      refThemeId &&
+      (/^\/assets\//i.test(decodedPathname) ||
+        decodedPathname === '/favicon.ico' ||
+        decodedPathname === '/favicon.png' ||
+        decodedPathname === '/manifest.json')
+    ) {
+      const files = getBundle();
+      const asset = lookupAsset(files, refThemeId, decodedPathname);
+      if (asset) {
+        sendBuffer(
+          res,
+          asset,
+          cfsmContentTypeForPath(decodedPathname),
+          'public, max-age=300',
+          isHead,
+        );
+        return;
+      }
+    }
+
+    next();
+  };
+
+  return {
+    name: 'routehelm-cfsm-preview',
+    configureServer(server) {
+      server.middlewares.use(handleRequest);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(handleRequest);
+    },
+  };
+}
 
 function emitPackedEmbedBundlePlugin(): Plugin {
   let isProd = false;
@@ -260,6 +892,7 @@ export default defineConfig({
     },
   },
   plugins: [
+    cfsmPreviewPlugin(),
     react(),
     lucideDirectImportsPlugin(),
     tailwindcss(),

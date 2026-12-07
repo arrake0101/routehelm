@@ -1,5 +1,5 @@
 import { formatHostAddress } from '../host-format';
-import { normalizeCFPanelServerDTO, normalizeCFSMThemeState, normalizeCloudflareTokenTemplate, normalizeHostTelemetryFrame, normalizeMonitorSnapshot, normalizeProbeHubStatus, normalizeVerifyCloudflareTokenResult, type AdoptPanelServerRequest, type AdoptPanelServerResult, type ApplyCFSMThemeRequest, type ApplyCFSMThemeResult, type CFPanelServerDTO, type CFSMThemeState, type ClearDeployCFTokenResult, type CloudflareTokenTemplate, type ConnectCFServerMonitorRequest, type ConnectCFServerMonitorResult, type DeployCFServerMonitorRequest, type DeployCFServerMonitorResult, type DeployHostHubRequest, type DeployHostHubResult, type DeployProbeToHostsRequest, type DeployProbeToHostsResult, type HostTelemetryFrame, type MonitorSnapshotDTO, type PreviewCFSMThemeResult, type ProbeHubSettings, type ProbeHubStatus, type RotateHubTokensResult, type TestHubConnectionResult, type VerifyCloudflareTokenResult } from '../probe-types';
+import { normalizeCFPanelServerDTO, normalizeCFSMThemeState, normalizeCloudflareTokenTemplate, normalizeHostTelemetryFrame, normalizeLocalPanelInfo, normalizeMonitorSnapshot, normalizeProbeHubStatus, normalizeSetLocalCFSMThemeResult, normalizeVerifyCloudflareTokenResult, type AdoptPanelServerRequest, type AdoptPanelServerResult, type ApplyCFSMThemeRequest, type ApplyCFSMThemeResult, type CFPanelServerDTO, type CFSMThemeState, type ClearDeployCFTokenResult, type CloudflareTokenTemplate, type ConnectCFServerMonitorRequest, type ConnectCFServerMonitorResult, type DeployCFServerMonitorRequest, type DeployCFServerMonitorResult, type DeployHostHubRequest, type DeployHostHubResult, type DeployProbeToHostsRequest, type DeployProbeToHostsResult, type HostTelemetryFrame, type LocalPanelInfoDTO, type MonitorSnapshotDTO, type PreviewCFSMThemeResult, type ProbeHubSettings, type ProbeHubStatus, type RotateHubTokensResult, type SetLocalCFSMThemeRequest, type SetLocalCFSMThemeResult, type TestHubConnectionResult, type VerifyCloudflareTokenResult } from '../probe-types';
 import { parseHostAutoTags } from '../host-tags';
 import { setHostsSnapshot } from '../runtime-stores';
 import type { PhysicalNICInfo, PhysicalDirectResult, HostRecord, ProbeSnapshot, AddHostInput, AddHostResult, UpdateHostInput, HostLogRecord, SshSessionSnapshot, ActiveSessionInfo } from './types';
@@ -826,6 +826,31 @@ export const ProbeApi = {
     }
     const rt = await loadStandaloneRuntime();
     return rt.standalonePreviewCFSMTheme(themeUrl);
+  },
+
+  async getLocalPanelInfo(): Promise<LocalPanelInfoDTO> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeLocalPanelInfo(
+        await callBackend<LocalPanelInfoDTO>('ProbeService.GetLocalPanelInfo', {}, []),
+      );
+    }
+    const rt = await import('../probe-standalone');
+    return rt.standaloneGetLocalPanelInfo();
+  },
+
+  async setLocalCFSMTheme(req: SetLocalCFSMThemeRequest): Promise<SetLocalCFSMThemeResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return normalizeSetLocalCFSMThemeResult(
+        await callBackend<SetLocalCFSMThemeResult>('ProbeService.SetLocalCFSMTheme', req, [req]),
+      );
+    }
+    const rt = await import('../probe-standalone');
+    const res = rt.standaloneSetLocalCFSMTheme(req);
+    if (req.persist !== false) {
+      standalone.settings = { ...standalone.settings, probeHub: rt.standaloneGetProbeHubConfig() };
+      emitStandalone('settings:updated', standalone.settings);
+    }
+    return res;
   },
 
   async adoptPanelServer(req: AdoptPanelServerRequest): Promise<AdoptPanelServerResult> {
