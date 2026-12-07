@@ -236,6 +236,7 @@ type Deps struct {
 	SubscriptionSvc *SubscriptionService
 	ProxySvc        *ProxyService
 	ProbeHub        *probe.HubManager
+	CFSMLocal       *probe.CFSMLocalServer
 	ProbeSvc        *ProbeService
 	SpeedtestSvc    *SpeedtestService
 	UpdaterSvc      *UpdaterService
@@ -491,6 +492,13 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		}
 	})
 	d.ProbeHub.SetCacheDir(paths.CacheDir)
+	d.CFSMLocal = probe.NewCFSMLocalServer(probe.CFSMLocalServerConfig{
+		Hub:      d.ProbeHub,
+		Config:   cfgMgr,
+		Store:    st,
+		HomeDir:  paths.HomeDir,
+		CacheDir: paths.CacheDir,
+	})
 	d.ProbeSvc = NewProbeService(d)
 	d.SpeedtestSvc = NewSpeedtestService(d)
 	d.Agent.SetSubscriptionPort(agentSubscriptionPortBridge{deps: d})
@@ -532,6 +540,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 				shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				_ = d.Proxy.Shutdown(shutCtx)
 				cancel()
+			}
+			if d.CFSMLocal != nil {
+				_ = d.CFSMLocal.Close()
 			}
 			if d.ProbeHub != nil {
 				d.ProbeHub.Close()
@@ -702,6 +713,9 @@ func (d *Deps) Close() error {
 		shutCtx, shutCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_ = d.Proxy.Shutdown(shutCtx)
 		shutCancel()
+	}
+	if d.CFSMLocal != nil {
+		_ = d.CFSMLocal.Close()
 	}
 	if d.ProbeHub != nil {
 		d.ProbeHub.Close()

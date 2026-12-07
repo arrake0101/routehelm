@@ -3,40 +3,52 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"routehelm/internal/netsec"
+	"routehelm/internal/probe/cfsmassets"
 	"routehelm/internal/store"
 )
 
 const (
 	cfsmOfficialThemeStoreRawURL = "https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/refs/heads/main/themes.json"
-	maxCFSMThemeCatalogBytes     = 2 << 20 // 2 MiB safety cap
+	maxCFSMThemeCatalogBytes     = 2 << 20
+	maxCFSMThemeFileBytes        = 16 << 20
+	maxCFSMThemePrefetchFiles    = 24
 	cfsmOfficialDefaultName      = "Official Default"
 )
 
-// CFSMThemeEntry represents a single CF-Server-Monitor Web UI template from the panel proxy,
-// upstream huilang-me/CFSM-Theme-Store catalog, or curated offline fallback.
 type CFSMThemeEntry struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Author      string   `json:"author,omitempty"`
+	Repo        string   `json:"repo,omitempty"`
 	RepoURL     string   `json:"repoUrl,omitempty"`
 	Branch      string   `json:"branch,omitempty"`
+	Commit      string   `json:"commit,omitempty"`
+	License     string   `json:"license,omitempty"`
+	Bundled     bool     `json:"bundled,omitempty"`
+	Cached      bool     `json:"cached,omitempty"`
 	ThemeURL    string   `json:"themeUrl"`
 	Description string   `json:"description,omitempty"`
 	Tags        []string `json:"tags,omitempty"`
 	Official    bool     `json:"official,omitempty"`
-	Source      string   `json:"source"` // "panel" | "github" | "builtin"
+	Source      string   `json:"source"`
 }
 
 // CFSMThemeState aggregates the active CF-Server-Monitor Web template, site title, theme_options,
@@ -142,7 +154,7 @@ func (m *HubManager) ListCFSMThemes(ctx context.Context) (CFSMThemeState, error)
 	m.mu.RUnlock()
 
 	_, cachedJWT := m.getCachedCFSMAuth(cacheEP)
-	state, obtainedJWT, err := listCFSMThemesWithJWT(ctx, m.deployDeps(), cachedJWT)
+	state, obtainedJWT, err := listCFSMThemesWithJWTAndCache(ctx, m.deployDeps(), cachedJWT, m.getCacheDir())
 	if err != nil {
 		return CFSMThemeState{}, err
 	}
@@ -281,15 +293,77 @@ func (m *HubManager) AdoptPanelServer(ctx context.Context, req AdoptPanelServerR
 
 // --- Curated Offline Catalog & URL Helpers ---
 
+func NormalizeCFSMThemeID(raw string) string {
+	id := strings.ToLower(strings.TrimSpace(raw))
+	switch id {
+	case "", "default", "official", "routehelm":
+		return "official-default"
+	case "lumina":
+		return "luminaplus"
+	case "atlas":
+		return "emerald"
+	default:
+		return id
+	}
+}
+
+func manifestEntryToCFSMTheme(t cfsmassets.ThemeManifestEntry) CFSMThemeEntry {
+	repoURL := ""
+	if strings.TrimSpace(t.Repo) != "" {
+		repoURL = "https://github.com/" + strings.TrimPrefix(strings.TrimSpace(t.Repo), "/")
+	}
+	desc := ""
+	if len(t.Description) > 0 {
+		for _, k := range []string{"zh-CN", "zh", "en", "en-US"} {
+			if s := strings.TrimSpace(t.Description[k]); s != "" {
+				desc = s
+				break
+			}
+		}
+	}
+	var tags []string
+	if len(t.Tags) > 0 {
+		tags = append([]string(nil), t.Tags...)
+	}
+	return CFSMThemeEntry{
+		ID:          strings.TrimSpace(t.ID),
+		Name:        strings.TrimSpace(t.Name),
+		Author:      strings.TrimSpace(t.Author),
+		Repo:        strings.TrimSpace(t.Repo),
+		RepoURL:     repoURL,
+		Branch:      strings.TrimSpace(t.Branch),
+		Commit:      strings.TrimSpace(t.Commit),
+		License:     strings.TrimSpace(t.License),
+		Bundled:     t.Bundled,
+		ThemeURL:    strings.TrimSpace(t.ThemeURL),
+		Description: desc,
+		Tags:        tags,
+		Official:    t.Official,
+		Source:      "builtin",
+	}
+}
+
 func officialDefaultThemeEntry() CFSMThemeEntry {
+	for _, t := range cfsmassets.ThemeList() {
+		if strings.EqualFold(t.ID, "official-default") || t.Official {
+			e := manifestEntryToCFSMTheme(t)
+			e.Official = true
+			e.Bundled = true
+			e.ThemeURL = ""
+			return e
+		}
+	}
 	return CFSMThemeEntry{
 		ID:          "official-default",
 		Name:        cfsmOfficialDefaultName,
 		Author:      "huilang-me",
+		Repo:        "huilang-me/CF-Server-Monitor",
 		RepoURL:     "https://github.com/huilang-me/CF-Server-Monitor",
 		Branch:      "main",
+		License:     "MIT",
+		Bundled:     true,
 		ThemeURL:    "",
-		Description: "Built-in official CF-Server-Monitor Web UI (zero external theme assets).",
+		Description: "Built-in official CF-Server-Monitor Web UI.",
 		Tags:        []string{"Official", "Builtin"},
 		Official:    true,
 		Source:      "builtin",
@@ -297,53 +371,115 @@ func officialDefaultThemeEntry() CFSMThemeEntry {
 }
 
 func curatedBuiltinCFSMThemes() []CFSMThemeEntry {
-	return []CFSMThemeEntry{
-		officialDefaultThemeEntry(),
-		{
-			ID:          "luminaplus",
-			Name:        "LuminaPlus",
-			Author:      "volcano-1025",
-			RepoURL:     "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus",
-			Branch:      "dist",
-			ThemeURL:    "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist",
-			Description: "Clean card-based layout with large/compact/mini/list modes, carrier latency and traffic stats.",
-			Tags:        []string{"Cards", "Realtime"},
-			Source:      "builtin",
-		},
-		{
-			ID:          "atlas",
-			Name:        "Atlas",
-			Author:      "huilang-me",
-			RepoURL:     "https://github.com/Tokinx/cf-server-monitor-theme-emerald",
-			Branch:      "build",
-			ThemeURL:    "https://github.com/Tokinx/cf-server-monitor-theme-emerald/tree/build",
-			Description: "Structured fleet atlas dashboard with clean regional grouping and status overview.",
-			Tags:        []string{"Atlas", "Cards", "Realtime"},
-			Source:      "builtin",
-		},
-		{
-			ID:          "crt",
-			Name:        "CRT",
-			Author:      "huilang-me",
-			RepoURL:     "https://github.com/huilang-me/CFSM-CRT",
-			Branch:      "dist",
-			ThemeURL:    "https://github.com/huilang-me/CFSM-CRT/tree/dist",
-			Description: "Terminal-style monochrome monitor inspired by tmux, htop and top with 6 color schemes.",
-			Tags:        []string{"Terminal", "Monospace", "Realtime"},
-			Source:      "builtin",
-		},
-		{
-			ID:          "horizon",
-			Name:        "Horizon",
-			Author:      "akasls",
-			RepoURL:     "https://github.com/akasls/Horizon-CF-Server-Monitor",
-			Branch:      "build",
-			ThemeURL:    "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build",
-			Description: "Flat, modern precision dashboard theme for CF-Server-Monitor.",
-			Tags:        []string{"Flat", "Clean"},
-			Source:      "builtin",
-		},
+	list := cfsmassets.ThemeList()
+	if len(list) == 0 {
+		return []CFSMThemeEntry{officialDefaultThemeEntry()}
 	}
+	out := make([]CFSMThemeEntry, 0, len(list))
+	hasOfficial := false
+	for _, t := range list {
+		e := manifestEntryToCFSMTheme(t)
+		if strings.EqualFold(e.ID, "official-default") || e.Official {
+			e.Official = true
+			e.Bundled = true
+			e.ThemeURL = ""
+			hasOfficial = true
+			out = append([]CFSMThemeEntry{e}, out...)
+			continue
+		}
+		out = append(out, e)
+	}
+	if !hasOfficial {
+		out = append([]CFSMThemeEntry{officialDefaultThemeEntry()}, out...)
+	}
+	return out
+}
+
+func findManifestThemeByIDOrURL(themeID, themeURL string) (cfsmassets.ThemeManifestEntry, bool) {
+	normID := ""
+	if strings.TrimSpace(themeID) != "" {
+		normID = NormalizeCFSMThemeID(themeID)
+	}
+	cleanURL := strings.TrimRight(strings.TrimSpace(themeURL), "/")
+	list := cfsmassets.ThemeList()
+	if normID != "" && normID != "sync" && normID != "custom" {
+		for _, t := range list {
+			if strings.EqualFold(strings.TrimSpace(t.ID), normID) {
+				return t, true
+			}
+		}
+	}
+	if cleanURL != "" {
+		for _, t := range list {
+			cand := strings.TrimRight(strings.TrimSpace(t.ThemeURL), "/")
+			if cand != "" && strings.EqualFold(cand, cleanURL) {
+				return t, true
+			}
+			if t.Repo != "" {
+				prefix := "https://github.com/" + strings.ToLower(strings.TrimPrefix(strings.TrimSpace(t.Repo), "/")) + "/tree/"
+				if strings.HasPrefix(strings.ToLower(cleanURL), prefix) {
+					return t, true
+				}
+			}
+		}
+	}
+	return cfsmassets.ThemeManifestEntry{}, false
+}
+
+func enrichCFSMThemesWithLocalStatus(entries []CFSMThemeEntry, cacheDir string) []CFSMThemeEntry {
+	manifestList := cfsmassets.ThemeList()
+	byID := make(map[string]cfsmassets.ThemeManifestEntry, len(manifestList))
+	byURL := make(map[string]cfsmassets.ThemeManifestEntry, len(manifestList))
+	for _, t := range manifestList {
+		byID[strings.ToLower(strings.TrimSpace(t.ID))] = t
+		if u := strings.ToLower(strings.TrimRight(strings.TrimSpace(t.ThemeURL), "/")); u != "" {
+			byURL[u] = t
+		}
+	}
+	out := make([]CFSMThemeEntry, len(entries))
+	for i, e := range entries {
+		cp := e
+		if len(e.Tags) > 0 {
+			cp.Tags = append([]string(nil), e.Tags...)
+		}
+		var m cfsmassets.ThemeManifestEntry
+		matched := false
+		if cand, ok := byID[strings.ToLower(strings.TrimSpace(cp.ID))]; ok {
+			m = cand
+			matched = true
+		} else if u := strings.ToLower(strings.TrimRight(strings.TrimSpace(cp.ThemeURL), "/")); u != "" {
+			if cand, ok := byURL[u]; ok {
+				m = cand
+				matched = true
+			}
+		}
+		if matched {
+			cp.Bundled = m.Bundled
+			if cp.License == "" {
+				cp.License = m.License
+			}
+			if cp.Commit == "" {
+				cp.Commit = m.Commit
+			}
+			if cp.Repo == "" {
+				cp.Repo = m.Repo
+			}
+			if cp.Branch == "" {
+				cp.Branch = m.Branch
+			}
+			if cp.RepoURL == "" && m.Repo != "" {
+				cp.RepoURL = "https://github.com/" + strings.TrimPrefix(m.Repo, "/")
+			}
+		}
+		if cp.Official && strings.TrimSpace(cp.ThemeURL) == "" {
+			cp.Bundled = true
+		}
+		if !cp.Bundled && strings.TrimSpace(cp.ThemeURL) != "" && cacheDir != "" {
+			cp.Cached = isThemeCachedOnDisk(cacheDir, cp.ThemeURL)
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 func validateCFSMThemeURL(raw string) (string, error) {
@@ -552,6 +688,10 @@ func ListCFSMThemes(ctx context.Context, deps *HubDeployDeps) (CFSMThemeState, e
 }
 
 func listCFSMThemesWithJWT(ctx context.Context, deps *HubDeployDeps, cachedJWT string) (CFSMThemeState, string, error) {
+	return listCFSMThemesWithJWTAndCache(ctx, deps, cachedJWT, "")
+}
+
+func listCFSMThemesWithJWTAndCache(ctx context.Context, deps *HubDeployDeps, cachedJWT, cacheDir string) (CFSMThemeState, string, error) {
 	if deps == nil || deps.Config == nil {
 		return CFSMThemeState{}, "", errors.New("probe hub dependencies unavailable")
 	}
@@ -691,7 +831,7 @@ func listCFSMThemesWithJWT(ctx context.Context, deps *HubDeployDeps, cachedJWT s
 	if len(adminThemeOpts) > 0 {
 		state.ThemeOptions = adminThemeOpts
 	}
-	state.Themes = catalogThemes
+	state.Themes = enrichCFSMThemesWithLocalStatus(catalogThemes, cacheDir)
 	state.CatalogSource = catalogSource
 	state.ActiveThemeName = resolveThemeNameByURL(state.ActiveThemeURL, state.Themes)
 
@@ -1225,4 +1365,389 @@ func generateUniqueMonitorHostID(existing []store.HostRecord, name, serverID str
 		}
 	}
 	return fmt.Sprintf("cfsm-%d", time.Now().Unix())
+}
+
+var (
+	reSafeGitHubSeg = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+	reHTMLAssetRef  = regexp.MustCompile(`(?i)(?:src|href)\s*=\s*["']((?:\.?/)?assets/[^"'#?]+)`)
+)
+
+type cachedThemeMeta struct {
+	ThemeID  string   `json:"themeId,omitempty"`
+	ThemeURL string   `json:"themeUrl"`
+	RawBase  string   `json:"rawBase"`
+	CachedAt string   `json:"cachedAt"`
+	Files    []string `json:"files,omitempty"`
+}
+
+func themeCacheRootDir(cacheDir string) string {
+	clean := strings.TrimSpace(cacheDir)
+	if clean == "" {
+		return ""
+	}
+	return filepath.Join(clean, "cfsm-themes")
+}
+
+func sanitizeThemeAssetRelPath(relPath string) (string, bool) {
+	trimmed := strings.Split(relPath, "?")[0]
+	trimmed = strings.Split(trimmed, "#")[0]
+	if strings.ContainsAny(trimmed, "\\\x00") {
+		return "", false
+	}
+	trimmed = strings.TrimPrefix(trimmed, "/")
+	if trimmed == "" || trimmed == "." {
+		return "index.html", true
+	}
+	for _, seg := range strings.Split(trimmed, "/") {
+		if seg == ".." {
+			return "", false
+		}
+	}
+	clean := path.Clean(trimmed)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+		return "", false
+	}
+	return clean, true
+}
+
+func parseRemoteCFSMThemeSource(rawThemeURL string) (cacheKey string, rawBase string, err error) {
+	cleanURL, err := validateCFSMThemeURL(rawThemeURL)
+	if err != nil {
+		return "", "", err
+	}
+	if cleanURL == "" {
+		return "", "", fmt.Errorf("%w: themeUrl is required", ErrInvalidProbeInput)
+	}
+	u, err := url.Parse(cleanURL)
+	if err != nil {
+		return "", "", fmt.Errorf("%w: invalid themeUrl", ErrInvalidProbeInput)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	parts := splitNonEmptyPath(u.Path)
+	for _, p := range parts {
+		if p == "." || p == ".." || strings.ContainsAny(p, "%\\") {
+			return "", "", fmt.Errorf("%w: themeUrl contains invalid path segment", ErrInvalidProbeInput)
+		}
+	}
+
+	switch host {
+	case "github.com":
+		if u.Scheme != "https" || len(parts) < 4 || parts[2] != "tree" {
+			return "", "", fmt.Errorf("%w: github themeUrl must match https://github.com/<owner>/<repo>/tree/<ref>", ErrInvalidProbeInput)
+		}
+		if !reSafeGitHubSeg.MatchString(parts[0]) || !reSafeGitHubSeg.MatchString(parts[1]) || !reSafeGitHubSeg.MatchString(parts[3]) {
+			return "", "", fmt.Errorf("%w: invalid github owner/repo/ref in themeUrl", ErrInvalidProbeInput)
+		}
+		encoded := make([]string, 0, len(parts)-1)
+		encoded = append(encoded, url.PathEscape(parts[0]), url.PathEscape(parts[1]), url.PathEscape(parts[3]))
+		for _, sub := range parts[4:] {
+			encoded = append(encoded, url.PathEscape(sub))
+		}
+		rawBase = "https://raw.githubusercontent.com/" + strings.Join(encoded, "/")
+	case "raw.githubusercontent.com":
+		if u.Scheme != "https" || len(parts) < 3 {
+			return "", "", fmt.Errorf("%w: raw github themeUrl must include owner/repo/ref", ErrInvalidProbeInput)
+		}
+		if !reSafeGitHubSeg.MatchString(parts[0]) || !reSafeGitHubSeg.MatchString(parts[1]) || !reSafeGitHubSeg.MatchString(parts[2]) {
+			return "", "", fmt.Errorf("%w: invalid raw github owner/repo/ref in themeUrl", ErrInvalidProbeInput)
+		}
+		encoded := make([]string, 0, len(parts))
+		for _, seg := range parts {
+			encoded = append(encoded, url.PathEscape(seg))
+		}
+		rawBase = "https://raw.githubusercontent.com/" + strings.Join(encoded, "/")
+	default:
+		if !allowLoopbackProbeHub() {
+			return "", "", fmt.Errorf("%w: remote themeUrl host must be github.com or raw.githubusercontent.com", ErrInvalidProbeInput)
+		}
+		rawBase = strings.TrimRight(cleanURL, "/")
+	}
+
+	sum := sha256.Sum256([]byte(rawBase))
+	label := slugifyMonitorID(strings.Join(parts, "-"))
+	if len(label) > 28 {
+		label = strings.TrimRight(label[:28], "-")
+	}
+	if label == "" {
+		label = "theme"
+	}
+	cacheKey = label + "-" + hex.EncodeToString(sum[:6])
+	return cacheKey, rawBase, nil
+}
+
+func themeCacheDirForURL(cacheDir, themeURL string) (string, string, error) {
+	root := themeCacheRootDir(cacheDir)
+	if root == "" {
+		return "", "", errors.New("cache directory unavailable")
+	}
+	cacheKey, rawBase, err := parseRemoteCFSMThemeSource(themeURL)
+	if err != nil {
+		return "", "", err
+	}
+	return filepath.Join(root, cacheKey), rawBase, nil
+}
+
+func resolveSafeCacheFilePath(themeDir, relPath string) (string, string, bool) {
+	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
+	if !ok {
+		return "", "", false
+	}
+	filesRoot := filepath.Join(themeDir, "files")
+	absRoot, err := filepath.Abs(filesRoot)
+	if err != nil {
+		return "", "", false
+	}
+	target := filepath.Join(absRoot, filepath.FromSlash(cleanRel))
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return "", "", false
+	}
+	if absTarget != absRoot && !strings.HasPrefix(absTarget, absRoot+string(os.PathSeparator)) {
+		return "", "", false
+	}
+	return absTarget, cleanRel, true
+}
+
+func isThemeCachedOnDisk(cacheDir, themeURL string) bool {
+	if strings.TrimSpace(cacheDir) == "" || strings.TrimSpace(themeURL) == "" {
+		return false
+	}
+	dir, _, err := themeCacheDirForURL(cacheDir, themeURL)
+	if err != nil {
+		return false
+	}
+	idxPath, _, ok := resolveSafeCacheFilePath(dir, "index.html")
+	if !ok {
+		return false
+	}
+	info, err := os.Stat(idxPath)
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func listCachedCFSMThemes(cacheDir string) []string {
+	root := themeCacheRootDir(cacheDir)
+	if root == "" {
+		return []string{}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return []string{}
+	}
+	seen := make(map[string]struct{})
+	out := make([]string, 0, len(entries))
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		dir := filepath.Join(root, ent.Name())
+		idxPath := filepath.Join(dir, "files", "index.html")
+		if st, serr := os.Stat(idxPath); serr != nil || st.IsDir() || st.Size() == 0 {
+			continue
+		}
+		id := ent.Name()
+		if raw, rerr := os.ReadFile(filepath.Join(dir, "meta.json")); rerr == nil {
+			var meta cachedThemeMeta
+			if json.Unmarshal(raw, &meta) == nil {
+				if strings.TrimSpace(meta.ThemeID) != "" {
+					id = strings.TrimSpace(meta.ThemeID)
+				} else if strings.TrimSpace(meta.ThemeURL) != "" {
+					id = strings.TrimSpace(meta.ThemeURL)
+				}
+			}
+		}
+		key := strings.ToLower(id)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func readCachedThemeFile(cacheDir, themeURL, relPath string) ([]byte, string, bool) {
+	if strings.TrimSpace(cacheDir) == "" || strings.TrimSpace(themeURL) == "" {
+		return nil, "", false
+	}
+	dir, _, err := themeCacheDirForURL(cacheDir, themeURL)
+	if err != nil {
+		return nil, "", false
+	}
+	absPath, cleanRel, ok := resolveSafeCacheFilePath(dir, relPath)
+	if !ok {
+		return nil, "", false
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, "", false
+	}
+	return data, cfsmassets.ContentTypeForPath(cleanRel), true
+}
+
+func writeAtomicCacheFile(dstPath string, data []byte) error {
+	dir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".cfsm-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(dstPath)
+		if err2 := os.Rename(tmpName, dstPath); err2 != nil {
+			_ = os.Remove(tmpName)
+			return err2
+		}
+	}
+	return nil
+}
+
+func fetchAndCacheThemeFile(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	themeID string,
+	themeURL string,
+	relPath string,
+) ([]byte, string, bool, error) {
+	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
+	if !ok {
+		return nil, "", false, fmt.Errorf("%w: invalid theme asset path", ErrInvalidProbeInput)
+	}
+	if data, ct, hit := readCachedThemeFile(cacheDir, themeURL, cleanRel); hit {
+		return data, ct, false, nil
+	}
+	_, rawBase, err := parseRemoteCFSMThemeSource(themeURL)
+	if err != nil {
+		return nil, "", false, err
+	}
+	targetURL := rawBase + "/" + cleanRel
+	if _, verr := netsec.ValidatePublicURL(targetURL, allowLoopbackProbeHub()); verr != nil {
+		return nil, "", false, verr
+	}
+	if hc == nil {
+		hc = netsec.NewSafeHTTPClient(25*time.Second, allowLoopbackProbeHub(), nil, nil)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, "", false, err
+	}
+	req.Header.Set("User-Agent", "RouteHelm-CFSM-Theme-Cache")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", false, fmt.Errorf("fetch theme asset %s returned HTTP %d", cleanRel, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCFSMThemeFileBytes+1))
+	if err != nil {
+		return nil, "", false, err
+	}
+	if len(body) > maxCFSMThemeFileBytes {
+		return nil, "", false, fmt.Errorf("theme asset %s exceeds 16 MiB limit", cleanRel)
+	}
+	if strings.TrimSpace(cacheDir) != "" {
+		if dir, _, derr := themeCacheDirForURL(cacheDir, themeURL); derr == nil {
+			if absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel); pok {
+				_ = writeAtomicCacheFile(absPath, body)
+				metaPath := filepath.Join(dir, "meta.json")
+				var meta cachedThemeMeta
+				if rawMeta, rerr := os.ReadFile(metaPath); rerr == nil {
+					_ = json.Unmarshal(rawMeta, &meta)
+				}
+				if strings.TrimSpace(themeID) != "" {
+					meta.ThemeID = strings.TrimSpace(themeID)
+				}
+				meta.ThemeURL = strings.TrimRight(strings.TrimSpace(themeURL), "/")
+				meta.RawBase = rawBase
+				meta.CachedAt = time.Now().UTC().Format(time.RFC3339)
+				hasFile := false
+				for _, f := range meta.Files {
+					if f == cleanRel {
+						hasFile = true
+						break
+					}
+				}
+				if !hasFile {
+					meta.Files = append(meta.Files, cleanRel)
+					sort.Strings(meta.Files)
+				}
+				if metaBytes, merr := json.MarshalIndent(meta, "", "  "); merr == nil {
+					_ = writeAtomicCacheFile(metaPath, metaBytes)
+				}
+			}
+		}
+	}
+	return body, cfsmassets.ContentTypeForPath(cleanRel), true, nil
+}
+
+func extractReferencedThemeAssets(html string) []string {
+	matches := reHTMLAssetRef.FindAllStringSubmatch(html, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		raw := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(m[1]), "./"), "/")
+		clean, ok := sanitizeThemeAssetRelPath(raw)
+		if !ok || !strings.HasPrefix(clean, "assets/") {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+		if len(out) >= maxCFSMThemePrefetchFiles {
+			break
+		}
+	}
+	return out
+}
+
+func prefetchRemoteTheme(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	themeID string,
+	themeURL string,
+) (int, error) {
+	idxBytes, _, downloadedIdx, err := fetchAndCacheThemeFile(ctx, hc, cacheDir, themeID, themeURL, "index.html")
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	if downloadedIdx {
+		count++
+	}
+	refs := extractReferencedThemeAssets(string(idxBytes))
+	for _, rel := range refs {
+		if ctx.Err() != nil {
+			break
+		}
+		if _, _, downloaded, aerr := fetchAndCacheThemeFile(ctx, hc, cacheDir, themeID, themeURL, rel); aerr == nil && downloaded {
+			count++
+		}
+	}
+	return count, nil
 }

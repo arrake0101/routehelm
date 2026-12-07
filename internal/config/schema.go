@@ -43,6 +43,7 @@ var (
 	reConnectorID        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	reConnectorSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
 	reCFWorkerName       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	reDashboardThemeSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
 func ParseAndValidateJSON(raw []byte) (Settings, error) {
@@ -525,10 +526,20 @@ func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 		}
 	}
 	if theme := strings.ToLower(strings.TrimSpace(p.DashboardTheme)); theme != "" {
-		switch theme {
-		case "sync", "routehelm", "lumina", "horizon", "atlas", "crt":
-		default:
-			return &ValidationError{Path: "probeHub.dashboardTheme", Code: "invalid_enum", Message: "dashboardTheme must be one of sync, routehelm, lumina, horizon, atlas, crt"}
+		if !reDashboardThemeSlug.MatchString(theme) {
+			return &ValidationError{Path: "probeHub.dashboardTheme", Code: "invalid_enum", Message: "dashboardTheme must be empty or match ^[a-z0-9][a-z0-9_-]{0,63}$"}
+		}
+	}
+	if localThemeURL := strings.TrimSpace(p.LocalThemeURL); localThemeURL != "" {
+		u, err := parseProbeHubBaseURL(localThemeURL)
+		if err != nil {
+			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: err.Error()}
+		}
+		if !strings.EqualFold(u.Scheme, "https") && !(allowLoop && strings.EqualFold(u.Scheme, "http")) {
+			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl must use https"}
+		}
+		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "ssrf_blocked", Message: err.Error()}
 		}
 	}
 	if ref := strings.TrimSpace(p.CFTokenSecretRef); ref != "" {

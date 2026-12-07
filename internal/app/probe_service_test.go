@@ -385,3 +385,115 @@ func TestWave21_AgentHostUpdatePreservesMetadata_And_ProbeHubBridgeKeyParity(t *
 		t.Fatalf("expected DeployCloudflareHub to decode accountId/tokenSecretRef and fail on missing vault ref, got %v", cfErr)
 	}
 }
+
+func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ROUTEHELM_HOME", home)
+	paths, err := config.ResolveHomePathsAt(home)
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	srv, tok := newTestBridgeServer(t, deps, nil)
+
+	// 1. Direct Wails RPCs on ProbeService
+	info, err := deps.ProbeSvc.GetLocalPanelInfo()
+	if err != nil {
+		t.Fatalf("GetLocalPanelInfo: %v", err)
+	}
+	if !strings.HasPrefix(info.BaseURL, "http://127.0.0.1:") || info.ActiveThemeID != "official-default" || len(info.BundledThemes) != 15 {
+		t.Fatalf("unexpected LocalPanelInfo: %+v", info)
+	}
+
+	// 2. HTTP Bridge RPC: ProbeService.GetLocalPanelInfo & ProbeService.SetLocalCFSMTheme (with X-RouteHelm-Settings-Rev)
+	rpcInfo := callRPC(t, srv.URL, "ProbeService.GetLocalPanelInfo", map[string]any{}, http.StatusOK)
+	rpcInfoMap, _ := rpcInfo["result"].(map[string]any)
+	if rpcInfoMap["baseUrl"] != info.BaseURL || rpcInfoMap["activeThemeId"] != "official-default" {
+		t.Fatalf("unexpected RPC GetLocalPanelInfo: %+v", rpcInfoMap)
+	}
+
+	reqBody, _ := json.Marshal(map[string]any{"themeId": "luminaplus"})
+	rpcReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/rpc/ProbeService.SetLocalCFSMTheme", bytes.NewReader(reqBody))
+	rpcReq.Header.Set("Content-Type", "application/json")
+	rpcReq.Header.Set("Authorization", "Bearer "+tok)
+	rpcResp, err := http.DefaultClient.Do(rpcReq)
+	if err != nil {
+		t.Fatalf("RPC SetLocalCFSMTheme: %v", err)
+	}
+	defer rpcResp.Body.Close()
+	if rpcResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on SetLocalCFSMTheme RPC, got %d", rpcResp.StatusCode)
+	}
+	if rpcResp.Header.Get("X-RouteHelm-Settings-Rev") == "" {
+		t.Fatalf("expected X-RouteHelm-Settings-Rev header on SetLocalCFSMTheme RPC")
+	}
+	var rpcSetDoc struct {
+		Result probe.SetLocalCFSMThemeResult `json:"result"`
+	}
+	if err := json.NewDecoder(rpcResp.Body).Decode(&rpcSetDoc); err != nil {
+		t.Fatalf("decode SetLocalCFSMTheme RPC: %v", err)
+	}
+	if !rpcSetDoc.Result.Applied || rpcSetDoc.Result.Info.ActiveThemeID != "luminaplus" || rpcSetDoc.Result.Info.ThemeSource != "bundled" {
+		t.Fatalf("unexpected SetLocalCFSMTheme RPC result: %+v", rpcSetDoc.Result)
+	}
+
+	// 3. Direct REST routes require auth and return matching envelope + settings rev
+	unauthResp, err := http.Get(srv.URL + "/api/probe/local-panel")
+	if err != nil {
+		t.Fatalf("GET unauth local-panel: %v", err)
+	}
+	_ = unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bridge token, got %d", unauthResp.StatusCode)
+	}
+
+	getReq, _ := http.NewRequest(http.MethodGet, srv.URL+"/api/probe/local-panel", nil)
+	getReq.Header.Set("Authorization", "Bearer "+tok)
+	getResp, err := http.DefaultClient.Do(getReq)
+	if err != nil {
+		t.Fatalf("GET /api/probe/local-panel: %v", err)
+	}
+	defer getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on GET /api/probe/local-panel, got %d", getResp.StatusCode)
+	}
+	var restInfoDoc struct {
+		Result probe.LocalPanelInfoDTO `json:"result"`
+	}
+	if err := json.NewDecoder(getResp.Body).Decode(&restInfoDoc); err != nil {
+		t.Fatalf("decode GET /api/probe/local-panel: %v", err)
+	}
+	if restInfoDoc.Result.ActiveThemeID != "luminaplus" {
+		t.Fatalf("expected activeThemeId=luminaplus, got %+v", restInfoDoc.Result)
+	}
+
+	postBody, _ := json.Marshal(map[string]any{"themeId": "crt"})
+	postReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/probe/local-panel/theme", bytes.NewReader(postBody))
+	postReq.Header.Set("Content-Type", "application/json")
+	postReq.Header.Set("Authorization", "Bearer "+tok)
+	postResp, err := http.DefaultClient.Do(postReq)
+	if err != nil {
+		t.Fatalf("POST /api/probe/local-panel/theme: %v", err)
+	}
+	defer postResp.Body.Close()
+	if postResp.StatusCode != http.StatusOK || postResp.Header.Get("X-RouteHelm-Settings-Rev") == "" {
+		t.Fatalf("expected 200 + X-RouteHelm-Settings-Rev on POST /api/probe/local-panel/theme, got status=%d rev=%q", postResp.StatusCode, postResp.Header.Get("X-RouteHelm-Settings-Rev"))
+	}
+	var restSetDoc struct {
+		Result probe.SetLocalCFSMThemeResult `json:"result"`
+	}
+	if err := json.NewDecoder(postResp.Body).Decode(&restSetDoc); err != nil {
+		t.Fatalf("decode POST /api/probe/local-panel/theme: %v", err)
+	}
+	if !restSetDoc.Result.Applied || restSetDoc.Result.Info.ActiveThemeID != "crt" {
+		t.Fatalf("unexpected REST SetLocalCFSMTheme result: %+v", restSetDoc.Result)
+	}
+	if got := deps.Config.Get().ProbeHub.DashboardTheme; got != "crt" {
+		t.Fatalf("expected persisted probeHub.dashboardTheme=crt, got %q", got)
+	}
+}

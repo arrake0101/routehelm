@@ -151,6 +151,30 @@ func (p *ProbeService) AdoptPanelServer(req probe.AdoptPanelServerRequest) (prob
 	return res, p.deps.scrubErr(err)
 }
 
+func (p *ProbeService) GetLocalPanelInfo() (probe.LocalPanelInfoDTO, error) {
+	if p == nil || p.deps == nil || p.deps.CFSMLocal == nil {
+		return probe.LocalPanelInfoDTO{}, ErrInvalidInput
+	}
+	res, err := p.deps.CFSMLocal.GetLocalPanelInfo()
+	return res, p.deps.scrubErr(err)
+}
+
+func (p *ProbeService) SetLocalCFSMTheme(req probe.SetLocalCFSMThemeRequest) (probe.SetLocalCFSMThemeResult, error) {
+	res, _, err := p.setLocalCFSMThemeWithRev(req)
+	return res, err
+}
+
+func (p *ProbeService) setLocalCFSMThemeWithRev(req probe.SetLocalCFSMThemeRequest) (probe.SetLocalCFSMThemeResult, uint64, error) {
+	if p == nil || p.deps == nil || p.deps.CFSMLocal == nil {
+		return probe.SetLocalCFSMThemeResult{}, 0, ErrInvalidInput
+	}
+	res, rev, err := p.deps.CFSMLocal.SetLocalCFSMTheme(context.Background(), req)
+	if err == nil && rev > 0 && p.deps.Config != nil {
+		p.deps.emitSettingsUpdated(rev, p.deps.Config.Get())
+	}
+	return res, rev, p.deps.scrubErr(err)
+}
+
 // ============================================================
 // Wave 21 Agent Port Adapters (4 Ports -> internal/agent)
 // ============================================================

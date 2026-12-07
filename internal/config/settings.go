@@ -103,6 +103,7 @@ type ProbeHubSettings struct {
 	DefaultThemeURL       string `json:"defaultThemeUrl,omitempty"`
 	DashboardLayout       string `json:"dashboardLayout,omitempty"`
 	DashboardTheme        string `json:"dashboardTheme,omitempty"`
+	LocalThemeURL         string `json:"localThemeUrl,omitempty"`
 }
 
 func DefaultProbeHubSettings() ProbeHubSettings {
@@ -714,6 +715,7 @@ func (m *Manager) UpdateProbeHubWithRev(cfg ProbeHubSettings) (Settings, uint64,
 	}
 	cfg.DashboardLayout = strings.ToLower(strings.TrimSpace(cfg.DashboardLayout))
 	cfg.DashboardTheme = strings.ToLower(strings.TrimSpace(cfg.DashboardTheme))
+	cfg.LocalThemeURL = strings.TrimRight(strings.TrimSpace(cfg.LocalThemeURL), "/")
 	next.ProbeHub = cfg
 	if err := m.persistLocked(next); err != nil {
 		return cloneSettings(m.current), m.rev, err

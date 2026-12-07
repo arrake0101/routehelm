@@ -938,6 +938,33 @@ func ListPanelServers(ctx context.Context, deps *HubDeployDeps) ([]CFPanelServer
 type cfsmLiveServer struct {
 	DTO         CFPanelServerDTO
 	PingHistory []TelemetrySparkPoint
+	Raw         map[string]any
+}
+
+func cloneAnyValue(v any) any {
+	switch tv := v.(type) {
+	case map[string]any:
+		return cloneAnyMap(tv)
+	case []any:
+		cp := make([]any, len(tv))
+		for i, it := range tv {
+			cp[i] = cloneAnyValue(it)
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func cloneAnyMap(in map[string]any) map[string]any {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]any, len(in))
+	for k, v := range in {
+		out[k] = cloneAnyValue(v)
+	}
+	return out
 }
 
 func fetchCFSMServersLive(
@@ -978,9 +1005,24 @@ func fetchCFSMServersLiveDetailedWithAuthHint(
 	authModeHint string,
 	cachedJWT string,
 ) ([]cfsmLiveServer, string, string, bool, error) {
+	out, _, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveFullWithAuthHint(
+		ctx, hc, baseURL, apiSecret, appPassword, authModeHint, cachedJWT,
+	)
+	return out, authMode, jwtTok, authInvalidated, err
+}
+
+func fetchCFSMServersLiveFullWithAuthHint(
+	ctx context.Context,
+	hc *http.Client,
+	baseURL string,
+	apiSecret string,
+	appPassword string,
+	authModeHint string,
+	cachedJWT string,
+) ([]cfsmLiveServer, map[string]any, string, string, bool, error) {
 	cleanBase := normalizeCFSMPanelBaseURL(baseURL)
 	if _, err := netsec.ValidatePublicURL(cleanBase+"/api/servers", allowLoopbackProbeHub()); err != nil {
-		return nil, "", "", false, err
+		return nil, nil, "", "", false, err
 	}
 
 	doGetServers := func(authMode, jwtTok string) ([]byte, int, error) {
@@ -1013,8 +1055,6 @@ func fetchCFSMServersLiveDetailedWithAuthHint(
 	var err error
 	authInvalidated := false
 
-	// 1. Reuse cached admin JWT on private panels to skip wasted 401 + login RTTs;
-	// otherwise try X-App-Password if explicitly configured, else public GET /api/servers.
 	if appPassword != "" {
 		authMode = "app_password"
 		body, status, err = doGetServers("app_password", "")
@@ -1030,32 +1070,37 @@ func fetchCFSMServersLiveDetailedWithAuthHint(
 		body, status, err = doGetServers("public", "")
 	}
 	if err != nil {
-		return nil, "", "", authInvalidated, err
+		return nil, nil, "", "", authInvalidated, err
 	}
 
-	// 2. If private panel returned 401/403 and API_SECRET is present, log in via POST /admin/api -> HS256 JWT
 	if (status == http.StatusUnauthorized || (authInvalidated && status == http.StatusForbidden)) && apiSecret != "" {
 		tok, lerr := loginCFSMAdminJWT(ctx, hc, cleanBase, apiSecret)
 		if lerr != nil {
-			return nil, "", "", true, fmt.Errorf("panel requires auth and admin login failed: %w", lerr)
+			return nil, nil, "", "", true, fmt.Errorf("panel requires auth and admin login failed: %w", lerr)
 		}
 		jwtTok = tok
 		authMode = "admin_jwt"
 		body, status, err = doGetServers("admin_jwt", jwtTok)
 		if err != nil {
-			return nil, "", "", authInvalidated, err
+			return nil, nil, "", "", authInvalidated, err
 		}
 	}
 	if status < 200 || status >= 300 {
 		if status == http.StatusUnauthorized || status == http.StatusForbidden {
 			authInvalidated = true
 		}
-		return nil, "", "", authInvalidated, fmt.Errorf("/api/servers returned HTTP %d", status)
+		return nil, nil, "", "", authInvalidated, fmt.Errorf("/api/servers returned HTTP %d", status)
 	}
 
 	var parsed any
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return nil, "", "", authInvalidated, fmt.Errorf("invalid JSON from /api/servers: %w", err)
+		return nil, nil, "", "", authInvalidated, fmt.Errorf("invalid JSON from /api/servers: %w", err)
+	}
+	var sysConfig map[string]any
+	if rootMap, ok := parsed.(map[string]any); ok {
+		if sc, ok2 := rootMap["sysConfig"].(map[string]any); ok2 {
+			sysConfig = cloneAnyMap(sc)
+		}
 	}
 	rawList := extractCFSMServerList(parsed)
 	out := make([]cfsmLiveServer, 0, len(rawList))
@@ -1063,9 +1108,10 @@ func fetchCFSMServersLiveDetailedWithAuthHint(
 		out = append(out, cfsmLiveServer{
 			DTO:         cfsmMapToPanelServerDTO(item),
 			PingHistory: extractCFSMPingHistorySparkline(item),
+			Raw:         cloneAnyMap(item),
 		})
 	}
-	return out, authMode, jwtTok, authInvalidated, nil
+	return out, sysConfig, authMode, jwtTok, authInvalidated, nil
 }
 
 // extractCFSMPingHistorySparkline maps upstream CF-Server-Monitor's native `ping[]` array
@@ -1157,29 +1203,30 @@ const (
 	maxCFSMHistoryPoints    = 120
 )
 
-// fetchCFSMServerHistory fetches recent historical CPU / Net / RTT samples from upstream
-// CF-Server-Monitor (`GET /api/history/all?id=<serverId>&hours=0.5`) so initial Monitor Dashboard
-// charts immediately display real historical curves before live 2s WSS deltas accumulate.
-func fetchCFSMServerHistory(
+func fetchCFSMServerHistoryRaw(
 	ctx context.Context,
 	hc *http.Client,
 	cleanBase string,
 	serverID string,
+	hours float64,
 	apiSecret string,
 	appPass string,
 	jwtTok string,
-) ([]TelemetrySparkPoint, error) {
+) ([]map[string]any, error) {
 	sid := strings.TrimSpace(serverID)
 	if cleanBase == "" || sid == "" {
 		return nil, nil
 	}
-	histURL := fmt.Sprintf("%s/api/history/all?id=%s&hours=0.5", strings.TrimRight(cleanBase, "/"), url.QueryEscape(sid))
+	if hours <= 0 {
+		hours = 24
+	}
+	histURL := fmt.Sprintf("%s/api/history/all?id=%s&hours=%g", strings.TrimRight(cleanBase, "/"), url.QueryEscape(sid), hours)
 	if _, err := netsec.ValidatePublicURL(histURL, allowLoopbackProbeHub()); err != nil {
 		return nil, err
 	}
 
 	doFetch := func(tok string) ([]byte, int, error) {
-		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, histURL, nil)
 		if err != nil {
@@ -1226,8 +1273,21 @@ func fetchCFSMServerHistory(
 		}
 		rawItems = env.Data
 	}
-	if len(rawItems) == 0 {
-		return nil, nil
+	return rawItems, nil
+}
+
+func fetchCFSMServerHistory(
+	ctx context.Context,
+	hc *http.Client,
+	cleanBase string,
+	serverID string,
+	apiSecret string,
+	appPass string,
+	jwtTok string,
+) ([]TelemetrySparkPoint, error) {
+	rawItems, err := fetchCFSMServerHistoryRaw(ctx, hc, cleanBase, serverID, 0.5, apiSecret, appPass, jwtTok)
+	if err != nil || len(rawItems) == 0 {
+		return nil, err
 	}
 
 	byTS := make(map[string]TelemetrySparkPoint, len(rawItems))

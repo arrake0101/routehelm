@@ -389,6 +389,57 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 		_, _ = w.Write(data)
 	})
 
+	mux.HandleFunc("/api/probe/local-panel", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		res, err := deps.ProbeSvc.GetLocalPanelInfo()
+		wrapped, code, rErr := wrapRes(deps, res, err)
+		if rErr != nil {
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: wrapped})
+	})
+
+	mux.HandleFunc("/api/probe/local-panel/theme", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeRPCError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST", nil)
+			return
+		}
+		if !requireAuth(w, r, false) {
+			return
+		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+			return
+		}
+		trimmed := strings.TrimSpace(string(body))
+		if trimmed == "" {
+			trimmed = "{}"
+		}
+		var in probe.SetLocalCFSMThemeRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			writeRPCError(w, http.StatusBadRequest, "bad_json", err.Error(), nil)
+			return
+		}
+		res, rev, err := deps.ProbeSvc.setLocalCFSMThemeWithRev(in)
+		if rev > 0 {
+			w.Header().Set("X-RouteHelm-Settings-Rev", strconv.FormatUint(rev, 10))
+		}
+		wrapped, code, rErr := wrapRes(deps, res, err)
+		if rErr != nil {
+			writeRPCError(w, code, rErr.Code, rErr.Message, rErr.Details)
+			return
+		}
+		writeJSON(w, http.StatusOK, rpcResponse{Result: wrapped})
+	})
+
 	if assets != nil {
 		subFS := assets
 		if sub, err := fs.Sub(assets, "frontend/dist"); err == nil {
@@ -715,6 +766,15 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, rev, err := deps.ProbeSvc.saveHubConfigWithRev(in)
+		return wrapWithRev(res, rev, err)
+	case "ProbeService.SetLocalCFSMTheme":
+		var in probe.SetLocalCFSMThemeRequest
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, rev, err := deps.ProbeSvc.setLocalCFSMThemeWithRev(in)
 		return wrapWithRev(res, rev, err)
 	case "ProxyService.Start":
 		var in ProxyStartRequest
@@ -1978,6 +2038,9 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, err := deps.ProbeSvc.AdoptPanelServer(in)
+		return wrapRes(res, err)
+	case "ProbeService.GetLocalPanelInfo":
+		res, err := deps.ProbeSvc.GetLocalPanelInfo()
 		return wrapRes(res, err)
 
 	// UpdaterService

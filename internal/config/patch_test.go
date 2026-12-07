@@ -118,6 +118,9 @@ func TestProbeHubDisplayPrefsLowRiskAndValidation(t *testing.T) {
 	if ClassifyPath("probeHub.dashboardTheme") != RiskLow {
 		t.Fatalf("expected probeHub.dashboardTheme to be RiskLow")
 	}
+	if ClassifyPath("probeHub.localThemeUrl") != RiskLow {
+		t.Fatalf("expected probeHub.localThemeUrl to be RiskLow")
+	}
 	if ClassifyPath("probeHub.endpoint") != RiskHigh {
 		t.Fatalf("expected probeHub.endpoint to remain RiskHigh")
 	}
@@ -132,21 +135,28 @@ func TestProbeHubDisplayPrefsLowRiskAndValidation(t *testing.T) {
 		Caller: "user",
 		Ops: []PatchOp{
 			{Path: "probeHub.dashboardLayout", Value: "table"},
-			{Path: "probeHub.dashboardTheme", Value: "horizon"},
+			{Path: "probeHub.dashboardTheme", Value: "luminaplus"},
+			{Path: "probeHub.localThemeUrl", Value: "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist"},
 		},
 	})
 	if err != nil || !out.Applied {
 		t.Fatalf("expected low-risk monitor prefs patch to succeed without HITL: out=%+v err=%v", out, err)
 	}
-	if out.Settings.ProbeHub.DashboardLayout != "table" || out.Settings.ProbeHub.DashboardTheme != "horizon" {
+	if out.Settings.ProbeHub.DashboardLayout != "table" || out.Settings.ProbeHub.DashboardTheme != "luminaplus" || out.Settings.ProbeHub.LocalThemeURL != "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist" {
 		t.Fatalf("unexpected persisted probeHub display prefs: %+v", out.Settings.ProbeHub)
 	}
 
 	if _, err := mgr.Patch(PatchRequest{
 		Caller: "user",
-		Ops:    []PatchOp{{Path: "probeHub.dashboardTheme", Value: "invalid_skin"}},
+		Ops:    []PatchOp{{Path: "probeHub.dashboardTheme", Value: "../bad theme!"}},
 	}); err == nil {
 		t.Fatalf("expected invalid probeHub.dashboardTheme to fail validation")
+	}
+	if _, err := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops:    []PatchOp{{Path: "probeHub.localThemeUrl", Value: "http://github.com/example/theme/tree/dist"}},
+	}); err == nil {
+		t.Fatalf("expected non-https probeHub.localThemeUrl to fail validation")
 	}
 
 	highOut, highErr := mgr.Patch(PatchRequest{
