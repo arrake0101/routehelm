@@ -548,3 +548,72 @@ func TestGetMonitorSnapshotIncludesThemeURLAndSiteTitle(t *testing.T) {
 		t.Fatalf("expected empty activeThemeUrl and siteTitle fields serialized to clear stale client meta, got %s", string(rawJSON))
 	}
 }
+
+func TestCuratedCFSMThemesManifestAndAliases(t *testing.T) {
+	themes := curatedBuiltinCFSMThemes()
+	if len(themes) != 19 {
+		t.Fatalf("expected 19 real CFSM themes from cfsmassets manifest, got %d", len(themes))
+	}
+	bundledCount := 0
+	unbundledCount := 0
+	for _, th := range themes {
+		if th.Bundled {
+			bundledCount++
+		} else {
+			unbundledCount++
+		}
+	}
+	if bundledCount != 15 || unbundledCount != 4 {
+		t.Fatalf("expected 15 bundled + 4 on-demand themes, got bundled=%d unbundled=%d", bundledCount, unbundledCount)
+	}
+
+	aliasCases := map[string]string{
+		"":                 "official-default",
+		"routehelm":        "official-default",
+		"default":          "official-default",
+		"lumina":           "luminaplus",
+		"atlas":            "emerald",
+		"sync":             "sync",
+		"custom":           "custom",
+		"LuminaPlus":       "luminaplus",
+		"stardew-monitor":  "stardew-monitor",
+	}
+	for in, want := range aliasCases {
+		if got := NormalizeCFSMThemeID(in); got != want {
+			t.Fatalf("NormalizeCFSMThemeID(%q) = %q, want %q", in, got, want)
+		}
+	}
+
+	cacheDir := t.TempDir()
+	pulseURL := ""
+	for _, th := range themes {
+		if th.ID == "pulse" {
+			pulseURL = th.ThemeURL
+			break
+		}
+	}
+	if pulseURL == "" {
+		t.Fatalf("expected pulse themeUrl in manifest")
+	}
+	themeDir, _, err := themeCacheDirForURL(cacheDir, pulseURL)
+	if err != nil {
+		t.Fatalf("themeCacheDirForURL: %v", err)
+	}
+	targetFile, _, ok := resolveSafeCacheFilePath(themeDir, "index.html")
+	if !ok {
+		t.Fatalf("resolveSafeCacheFilePath failed")
+	}
+	if err := writeAtomicCacheFile(targetFile, []byte("<html>pulse</html>")); err != nil {
+		t.Fatalf("writeAtomicCacheFile: %v", err)
+	}
+	enriched := enrichCFSMThemesWithLocalStatus(themes, cacheDir)
+	var pulseCached bool
+	for _, th := range enriched {
+		if th.ID == "pulse" {
+			pulseCached = th.Cached
+		}
+	}
+	if !pulseCached {
+		t.Fatalf("expected pulse theme to report Cached=true once index.html is present in disk cache")
+	}
+}

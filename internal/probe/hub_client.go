@@ -55,9 +55,15 @@ type syncedSubEntry struct {
 	at     time.Time
 }
 
+type cachedCFSMHistoryEntry struct {
+	rows []map[string]any
+	at   time.Time
+}
+
 const (
 	probeAutoTagCacheTTL = 30 * time.Second
 	subHealthCacheTTL    = 60 * time.Second
+	cfsmHistoryCacheTTL  = 30 * time.Second
 )
 
 // HubManager manages the desktop passive WebSocket receiver, SQLite telemetry cache,
@@ -112,6 +118,12 @@ type HubManager struct {
 	cachedThemes       *CFSMThemeState
 	cachedThemesAt     time.Time
 	cachedThemesEP     string
+	rawPanelServers    map[string]map[string]any
+	rawPanelSysConfig  map[string]any
+	rawPanelEP         string
+	historyCache       map[string]cachedCFSMHistoryEntry
+	telemetrySubs      map[uint64]func(ProbeTelemetryEvent)
+	nextTelemetrySub   uint64
 
 	loopCtx    context.Context
 	loopCancel context.CancelFunc
@@ -141,6 +153,9 @@ func NewHubManager(
 		syncedSubHealth:   make(map[string]syncedSubEntry),
 		cachedHostBw:      make(map[string]cachedHostBwEntry),
 		serverToHost:      make(map[string]string),
+		rawPanelServers:   make(map[string]map[string]any),
+		historyCache:      make(map[string]cachedCFSMHistoryEntry),
+		telemetrySubs:     make(map[uint64]func(ProbeTelemetryEvent)),
 		connectionState:   "disabled",
 		reconnect:         make(chan struct{}, 1),
 	}
@@ -386,9 +401,148 @@ func (m *HubManager) SetTestOverrides(httpClient *http.Client, cfAPIBase string)
 	m.mu.Unlock()
 }
 
+func (m *HubManager) getCacheDir() string {
+	if m == nil {
+		return ""
+	}
+	m.mu.RLock()
+	dir := m.cacheDir
+	m.mu.RUnlock()
+	return dir
+}
+
+func (m *HubManager) SubscribeTelemetry(fn func(ProbeTelemetryEvent)) func() {
+	if m == nil || fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.telemetrySubs == nil {
+		m.telemetrySubs = make(map[uint64]func(ProbeTelemetryEvent))
+	}
+	m.nextTelemetrySub++
+	id := m.nextTelemetrySub
+	m.telemetrySubs[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.telemetrySubs, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *HubManager) GetRawCFSMState() (map[string]map[string]any, map[string]any, map[string]string, string) {
+	if m == nil {
+		return nil, nil, nil, ""
+	}
+	_, backend, _, cacheEP := m.activePanelCacheEndpoint()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if backend == "none" || cacheEP == "" || m.rawPanelEP != cacheEP {
+		return map[string]map[string]any{}, map[string]any{}, map[string]string{}, ""
+	}
+	rawServers := make(map[string]map[string]any, len(m.rawPanelServers))
+	for k, v := range m.rawPanelServers {
+		rawServers[k] = cloneAnyMap(v)
+	}
+	sysCfg := cloneAnyMap(m.rawPanelSysConfig)
+	srvMap := make(map[string]string, len(m.serverToHost))
+	for k, v := range m.serverToHost {
+		srvMap[k] = v
+	}
+	return rawServers, sysCfg, srvMap, m.rawPanelEP
+}
+
+func (m *HubManager) FetchCFSMHistoryRaw(ctx context.Context, serverID string, hours float64) ([]map[string]any, bool) {
+	if m == nil || strings.TrimSpace(serverID) == "" {
+		return nil, false
+	}
+	cfg, backend, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	if backend == "none" || rawEndpoint == "" || !IsNativeCFSMHub(cfg) {
+		return nil, false
+	}
+	cleanBase := normalizeCFSMPanelBaseURL(rawEndpoint)
+	if cleanBase == "" {
+		return nil, false
+	}
+
+	upstreamID := strings.TrimSpace(serverID)
+	m.mu.RLock()
+	matchedUpstream := false
+	if m.rawPanelEP == cacheEP {
+		if _, ok := m.rawPanelServers[strings.ToLower(upstreamID)]; ok {
+			matchedUpstream = true
+		} else {
+			for sidLower, mappedHost := range m.serverToHost {
+				if strings.EqualFold(mappedHost, upstreamID) {
+					if raw, ok := m.rawPanelServers[sidLower]; ok {
+						if origID := firstCFSMString(raw, "id", "server_id", "serverId"); origID != "" {
+							upstreamID = origID
+						} else {
+							upstreamID = sidLower
+						}
+						matchedUpstream = true
+					}
+					break
+				}
+			}
+		}
+	}
+	cacheKey := fmt.Sprintf("%s|%s|%g", cacheEP, strings.ToLower(upstreamID), hours)
+	if entry, ok := m.historyCache[cacheKey]; ok && time.Since(entry.at) < cfsmHistoryCacheTTL {
+		cp := make([]map[string]any, len(entry.rows))
+		for i, r := range entry.rows {
+			cp[i] = cloneAnyMap(r)
+		}
+		m.mu.RUnlock()
+		return cp, true
+	}
+	m.mu.RUnlock()
+	if !matchedUpstream {
+		return nil, false
+	}
+
+	apiSecret, appPass := m.resolveCFSMSecrets(ctx, cfg)
+	defer func() { apiSecret = ""; appPass = "" }()
+	_, cachedJWT := m.getCachedCFSMAuth(cacheEP)
+	rows, err := fetchCFSMServerHistoryRaw(ctx, m.deployDeps().httpClient(), cleanBase, upstreamID, hours, apiSecret, appPass, cachedJWT)
+	if err != nil {
+		return nil, false
+	}
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	cp := make([]map[string]any, len(rows))
+	for i, r := range rows {
+		cp[i] = cloneAnyMap(r)
+	}
+	m.mu.Lock()
+	if m.historyCache == nil {
+		m.historyCache = make(map[string]cachedCFSMHistoryEntry)
+	}
+	if len(m.historyCache) > 64 {
+		clear(m.historyCache)
+	}
+	m.historyCache[cacheKey] = cachedCFSMHistoryEntry{rows: cp, at: time.Now()}
+	m.mu.Unlock()
+	return rows, true
+}
+
 func (m *HubManager) emit(event string, data any) {
 	if m.emitFn != nil {
 		m.emitFn(event, data)
+	}
+	if event == "probe:telemetry" {
+		if ev, ok := data.(ProbeTelemetryEvent); ok {
+			m.mu.RLock()
+			subs := make([]func(ProbeTelemetryEvent), 0, len(m.telemetrySubs))
+			for _, fn := range m.telemetrySubs {
+				subs = append(subs, fn)
+			}
+			m.mu.RUnlock()
+			for _, fn := range subs {
+				fn(ev)
+			}
+		}
 	}
 }
 
@@ -889,6 +1043,10 @@ func (m *HubManager) Reconnect() ProbeHubStatus {
 	m.cachedHealthEP = ""
 	m.connectedEndpoint = ""
 	m.cachedHostCountAt = time.Time{}
+	m.rawPanelServers = make(map[string]map[string]any)
+	m.rawPanelSysConfig = nil
+	m.rawPanelEP = ""
+	m.historyCache = make(map[string]cachedCFSMHistoryEntry)
 	m.clearCFSMAuthStateLocked()
 	m.invalidateThemeCacheLocked()
 	m.mu.Unlock()

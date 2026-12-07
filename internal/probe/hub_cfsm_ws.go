@@ -159,7 +159,7 @@ func (m *HubManager) ListPanelServers(ctx context.Context) ([]CFPanelServerDTO, 
 	apiSecret, appPass := m.resolveCFSMSecrets(ctx, cfg)
 	defer func() { apiSecret = ""; appPass = "" }()
 	authHint, cachedJWT := m.getCachedCFSMAuth(cacheEP)
-	liveItems, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveDetailedWithAuthHint(
+	liveItems, sysCfg, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveFullWithAuthHint(
 		ctx, m.deployDeps().httpClient(), rawEndpoint, apiSecret, appPass, authHint, cachedJWT,
 	)
 	if err != nil {
@@ -171,8 +171,12 @@ func (m *HubManager) ListPanelServers(ctx context.Context) ([]CFPanelServerDTO, 
 	m.updateCachedCFSMAuth(cacheEP, authMode, jwtTok, authInvalidated)
 
 	rawDTOs := make([]CFPanelServerDTO, 0, len(liveItems))
+	rawMap := make(map[string]map[string]any, len(liveItems))
 	for _, it := range liveItems {
 		rawDTOs = append(rawDTOs, it.DTO)
+		if sid := strings.ToLower(strings.TrimSpace(it.DTO.ServerID)); sid != "" && it.Raw != nil {
+			rawMap[sid] = it.Raw
+		}
 	}
 	if cacheEP != "" {
 		m.mu.Lock()
@@ -180,6 +184,11 @@ func (m *HubManager) ListPanelServers(ctx context.Context) ([]CFPanelServerDTO, 
 		m.panelServersAt = time.Now().UTC()
 		m.panelServersEP = cacheEP
 		m.panelServersSynced = true
+		m.rawPanelServers = rawMap
+		if sysCfg != nil {
+			m.rawPanelSysConfig = cloneAnyMap(sysCfg)
+		}
+		m.rawPanelEP = cacheEP
 		m.mu.Unlock()
 		m.persistPanelServersCache(ctx, cacheEP, rawDTOs)
 	}
@@ -246,7 +255,7 @@ func (m *HubManager) fetchCFSMSnapshotFrames(
 ) ([]HostTelemetryFrame, map[string]string, []string, string, error) {
 	cacheEP := RedactEndpointForDisplay(normalizeCFSMPanelBaseURL(endpoint))
 	authHint, cachedJWT := m.getCachedCFSMAuth(cacheEP)
-	liveItems, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveDetailedWithAuthHint(
+	liveItems, sysCfg, authMode, jwtTok, authInvalidated, err := fetchCFSMServersLiveFullWithAuthHint(
 		ctx, client, endpoint, apiSecret, appPass, authHint, cachedJWT,
 	)
 	if err != nil {
@@ -258,8 +267,12 @@ func (m *HubManager) fetchCFSMSnapshotFrames(
 	m.updateCachedCFSMAuth(cacheEP, authMode, jwtTok, authInvalidated)
 
 	rawDTOs := make([]CFPanelServerDTO, 0, len(liveItems))
+	rawMap := make(map[string]map[string]any, len(liveItems))
 	for _, item := range liveItems {
 		rawDTOs = append(rawDTOs, item.DTO)
+		if sid := strings.ToLower(strings.TrimSpace(item.DTO.ServerID)); sid != "" && item.Raw != nil {
+			rawMap[sid] = item.Raw
+		}
 	}
 	if cacheEP != "" {
 		m.mu.Lock()
@@ -267,6 +280,11 @@ func (m *HubManager) fetchCFSMSnapshotFrames(
 		m.panelServersAt = time.Now().UTC()
 		m.panelServersEP = cacheEP
 		m.panelServersSynced = true
+		m.rawPanelServers = rawMap
+		if sysCfg != nil {
+			m.rawPanelSysConfig = cloneAnyMap(sysCfg)
+		}
+		m.rawPanelEP = cacheEP
 		m.mu.Unlock()
 		m.persistPanelServersCache(ctx, cacheEP, rawDTOs)
 	}
@@ -626,6 +644,22 @@ func (m *HubManager) mergeCFSMBatchUpdateIntoFrame(hostID string, upd map[string
 
 	if mergedData == nil {
 		return HostTelemetryFrame{}, false
+	}
+
+	if sid := strings.ToLower(strings.TrimSpace(firstCFSMString(upd, "serverId", "server_id", "id"))); sid != "" {
+		m.mu.Lock()
+		if raw, ok := m.rawPanelServers[sid]; ok && raw != nil {
+			for k, v := range mergedData {
+				raw[k] = cloneAnyValue(v)
+			}
+			nowMs := time.Now().UTC().UnixMilli()
+			if !bestTS.IsZero() {
+				nowMs = bestTS.UTC().UnixMilli()
+			}
+			raw["last_updated"] = nowMs
+			raw["timestamp"] = nowMs
+		}
+		m.mu.Unlock()
 	}
 
 	m.mu.RLock()

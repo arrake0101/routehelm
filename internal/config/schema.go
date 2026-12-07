@@ -43,6 +43,7 @@ var (
 	reConnectorID        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 	reConnectorSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
 	reCFWorkerName       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	reDashboardThemeSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 )
 
 func ParseAndValidateJSON(raw []byte) (Settings, error) {
@@ -525,10 +526,47 @@ func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 		}
 	}
 	if theme := strings.ToLower(strings.TrimSpace(p.DashboardTheme)); theme != "" {
-		switch theme {
-		case "sync", "routehelm", "lumina", "horizon", "atlas", "crt":
+		if !reDashboardThemeSlug.MatchString(theme) {
+			return &ValidationError{Path: "probeHub.dashboardTheme", Code: "invalid_enum", Message: "dashboardTheme must be empty or match ^[a-z0-9][a-z0-9_-]{0,63}$"}
+		}
+	}
+	if localThemeURL := strings.TrimSpace(p.LocalThemeURL); localThemeURL != "" {
+		u, err := parseProbeHubBaseURL(localThemeURL)
+		if err != nil {
+			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: err.Error()}
+		}
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+		isLoop := host == "127.0.0.1" || host == "localhost" || host == "::1"
+		if !strings.EqualFold(u.Scheme, "https") && !(allowLoop && isLoop && strings.EqualFold(u.Scheme, "http")) {
+			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl must use https"}
+		}
+		rawSegs := strings.Split(strings.Trim(u.Path, "/"), "/")
+		segs := make([]string, 0, len(rawSegs))
+		for _, seg := range rawSegs {
+			if seg == "" {
+				continue
+			}
+			if seg == "." || seg == ".." || strings.ContainsAny(seg, "%\\") {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl contains invalid path segment"}
+			}
+			segs = append(segs, seg)
+		}
+		switch host {
+		case "github.com":
+			if len(segs) < 4 || segs[2] != "tree" {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "github localThemeUrl must match https://github.com/<owner>/<repo>/tree/<ref>"}
+			}
+		case "raw.githubusercontent.com":
+			if len(segs) < 3 {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "raw github localThemeUrl must include owner/repo/ref"}
+			}
 		default:
-			return &ValidationError{Path: "probeHub.dashboardTheme", Code: "invalid_enum", Message: "dashboardTheme must be one of sync, routehelm, lumina, horizon, atlas, crt"}
+			if !(allowLoop && isLoop) {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl host must be github.com or raw.githubusercontent.com"}
+			}
+		}
+		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
+			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "ssrf_blocked", Message: err.Error()}
 		}
 	}
 	if ref := strings.TrimSpace(p.CFTokenSecretRef); ref != "" {
