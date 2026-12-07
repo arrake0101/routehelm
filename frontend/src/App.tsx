@@ -58,6 +58,7 @@ import {
   type TerminalSnippet,
 } from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
+import { AgentSessionStoreProvider } from '@/features/agent/agentSessionStore';
 import {
   applyMonitorSnapshot,
   applyTelemetryEventsBatch,
@@ -678,6 +679,23 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   const handleOpenSetupSession = useCallback(
     (req: ConfigDrawerOpenRequest) => {
+      if (req.mode === 'use') {
+        setAgentMounted(true);
+        setAgentSeed({
+          nonce: nextAgentSeedNonce(),
+          hostIds: [],
+          contextRefs: [],
+          prompt: req.actionPrompt || '',
+          startNewChat: false,
+          suppressSeedCard: true,
+        });
+        if (activeRouteRef.current !== 'agent') {
+          setAgentOpen(true);
+        } else {
+          setAgentWorkspaceFocusTick((v) => v + 1);
+        }
+        return;
+      }
       const targetKind: 'connector' | 'probe_panel' =
         req.targetKind ?? (req.targetId === 'probe_panel' ? 'probe_panel' : 'connector');
       const normalizedMode: 'setup' | 'rotate' | 'migrate' =
@@ -2256,6 +2274,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Alert>
               </div>
             )}
+            <AgentSessionStoreProvider>
             <div className="rh-workspace">
               {activeRoute === 'hosts' && (
                 <HostWorkbench
@@ -2612,6 +2631,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Suspense>
               )}
             </div>
+            </AgentSessionStoreProvider>
 
             <LiveLogBar
               expanded={logExpanded}

@@ -343,6 +343,12 @@ export const AgentApi = {
     }
     const cat = filter.category && filter.category !== 'all' ? filter.category : '';
     const q = (filter.query ?? '').trim().toLowerCase();
+    const activeBySession = new Map<string, string>();
+    for (const [rid, meta] of standalone.activeRunMeta.entries()) {
+      if (standalone.activeRuns.has(rid)) {
+        activeBySession.set(meta.sessionId, rid);
+      }
+    }
     return standalone.agentSessions
       .filter((s) => {
         if (filter.onlyArchived && !s.archived) return false;
@@ -355,6 +361,10 @@ export const AgentApi = {
           if (!hitTitle && !hitBody) return false;
         }
         return true;
+      })
+      .map((s) => {
+        const activeRunId = activeBySession.get(s.id);
+        return activeRunId ? { ...s, activeRunId } : { ...s, activeRunId: undefined };
       })
       .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
   },
@@ -570,7 +580,11 @@ export const AgentApi = {
       }
     }
     return {
-      session: { ...sess, messageCount: msgs.length },
+      session: {
+        ...sess,
+        messageCount: msgs.length,
+        ...(activeRunId ? { activeRunId } : {}),
+      },
       messages: msgs.map((m) => ({ ...m, parts: [...m.parts] })),
       ...(activeRunId ? { activeRunId } : {}),
     };

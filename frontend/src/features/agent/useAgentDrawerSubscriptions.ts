@@ -30,12 +30,15 @@ import {
   mergeStreamPart,
   queueKeyForSession,
 } from './agentDrawerHelpers';
+import type { AgentSessionStore, TruncatedNoticeState } from './agentSessionStore';
 
 export interface UseAgentDrawerSubscriptionsParams {
+  store: AgentSessionStore;
   activeSessionIdRef: React.MutableRefObject<string>;
+  viewRef: React.MutableRefObject<'chat' | 'history'>;
   messagesRef: React.MutableRefObject<UIMessage[]>;
   queuesBySessionRef: React.MutableRefObject<Record<string, AgentQueuedPrompt[]>>;
-  sessionsRef: React.MutableRefObject<AgentSession[]>;
+  allSessionsRef: React.MutableRefObject<AgentSession[]>;
   editingTitleRef: React.MutableRefObject<boolean>;
   streamingRunIdRef: React.MutableRefObject<string>;
   sendingRef: React.MutableRefObject<boolean>;
@@ -54,33 +57,39 @@ export interface UseAgentDrawerSubscriptionsParams {
   refreshUnreadRef: React.MutableRefObject<() => Promise<void>>;
   refreshSessionsRef: React.MutableRefObject<() => Promise<void>>;
   loadSessionRef: React.MutableRefObject<
-    (sid: string, opts?: { preserveRunningOnSameSession?: boolean }) => Promise<AgentSessionDetail | null>
+    (
+      sid: string,
+      opts?: { preserveRunningOnSameSession?: boolean; preserveExistingOnError?: boolean },
+    ) => Promise<AgentSessionDetail | null>
   >;
   onHostsLoadedRef: React.MutableRefObject<((hosts: HostRecord[]) => void) | undefined>;
   dispatchNextQueuedRef: React.MutableRefObject<((targetSessionId: string) => void) | null>;
-  setMessages: React.Dispatch<React.SetStateAction<UIMessage[]>>;
-  setSessions: React.Dispatch<React.SetStateAction<AgentSession[]>>;
-  setHosts: React.Dispatch<React.SetStateAction<HostRecord[]>>;
+  setMessages: (updater: UIMessage[] | ((prev: UIMessage[]) => UIMessage[])) => void;
+  setHosts: (hosts: HostRecord[]) => void;
   setLocalCredentials: React.Dispatch<React.SetStateAction<CredentialMeta[]>>;
   setWorkflows: React.Dispatch<React.SetStateAction<Array<{ id: string; name: string }>>>;
   setMagpie: React.Dispatch<React.SetStateAction<MagpieStatus | null>>;
   setCatalog: React.Dispatch<React.SetStateAction<ModelsDevCatalog | null>>;
   setStreamingRunId: React.Dispatch<React.SetStateAction<string>>;
   setSending: React.Dispatch<React.SetStateAction<boolean>>;
-  setStreamError: React.Dispatch<React.SetStateAction<string>>;
-  setTruncatedNotice: React.Dispatch<
-    React.SetStateAction<{ sessionId: string; stopReason: string } | null>
-  >;
-  setPausedQueueSessions: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
+  setStreamError: (err: string, targetSessionId?: string) => void;
+  setTruncatedNotice: (notice: TruncatedNoticeState | null, targetSessionId?: string) => void;
+  setPausedQueueSessions: (
+    updater:
+      | Record<string, boolean>
+      | ((prev: Record<string, boolean>) => Record<string, boolean>),
+  ) => void;
   setActiveSessionIdSynced: (nextId: string) => void;
   migrateNewChatQueue: (realSessionId: string) => void;
 }
 
 export function useAgentDrawerSubscriptions({
+  store,
   activeSessionIdRef,
+  viewRef,
   messagesRef,
   queuesBySessionRef,
-  sessionsRef,
+  allSessionsRef,
   editingTitleRef,
   streamingRunIdRef,
   sendingRef,
@@ -102,7 +111,6 @@ export function useAgentDrawerSubscriptions({
   onHostsLoadedRef,
   dispatchNextQueuedRef,
   setMessages,
-  setSessions,
   setHosts,
   setLocalCredentials,
   setWorkflows,
@@ -152,7 +160,10 @@ export function useAgentDrawerSubscriptions({
         if (ev === 'sse:reconnected') {
           const sid = activeSessionIdRef.current;
           if (sid) {
-            void loadSessionRef.current(sid, { preserveRunningOnSameSession: true });
+            void loadSessionRef.current(sid, {
+              preserveRunningOnSameSession: true,
+              preserveExistingOnError: true,
+            });
           }
           return;
         }
@@ -163,16 +174,74 @@ export function useAgentDrawerSubscriptions({
           const matchesSession = curSid !== '' && se.sessionId === curSid;
           const matchesRun = curRun !== '' && se.runId === curRun;
           const matchesPendingNewSend = curSid === '' && pendingNewChatSendRef.current;
+          const wasAlreadyFinished = Boolean(se.runId && finishedRunsRef.current.has(se.runId));
+
+          if (se.sessionId) {
+            if (
+              (se.eventType === 'start' || se.eventType === 'part') &&
+              se.runId &&
+              !wasAlreadyFinished
+            ) {
+              store.setSessionRunningRun(se.sessionId, se.runId);
+            } else if (
+              se.eventType === 'finish' ||
+              se.eventType === 'aborted' ||
+              se.eventType === 'error'
+            ) {
+              if (se.runId) {
+                finishedRunsRef.current.add(se.runId);
+              }
+              const curTracked = store.getSnapshot().runningRunsBySession[se.sessionId];
+              if (!se.runId || !curTracked || curTracked === se.runId) {
+                store.setSessionRunningRun(se.sessionId, '');
+              }
+            }
+          }
+
           if (!matchesSession && !matchesRun && !matchesPendingNewSend) {
+            if (wasAlreadyFinished) {
+              return;
+            }
+            if (se.sessionId) {
+              if (se.eventType === 'part' && se.part) {
+                const snap = store.getSnapshot();
+                if (se.sessionId in snap.messagesBySession) {
+                  store.setSessionMessages(se.sessionId, (prev) =>
+                    applyStreamEventsToMessages(prev, [se]),
+                  );
+                }
+              } else if (
+                se.eventType === 'finish' ||
+                se.eventType === 'aborted' ||
+                se.eventType === 'error'
+              ) {
+                const bgKey = queueKeyForSession(se.sessionId);
+                if ((queuesBySessionRef.current[bgKey]?.length ?? 0) > 0) {
+                  setPausedQueueSessions((prev) => ({ ...prev, [bgKey]: true }));
+                }
+                if (se.eventType === 'error') {
+                  store.setStreamError(
+                    se.sessionId,
+                    se.error || translate(localeRef.current, 'core.agent.drawer.execFailed'),
+                  );
+                }
+                if (openRef.current) {
+                  void refreshSessionsRef.current();
+                } else {
+                  dirtySessionsRef.current = true;
+                }
+              }
+            }
             return;
           }
+
           const isStaleRun = Boolean(
-            se.runId &&
-              ((curRun !== '' && se.runId !== curRun) || finishedRunsRef.current.has(se.runId)),
+            se.runId && ((curRun !== '' && se.runId !== curRun) || wasAlreadyFinished),
           );
           const awaitingInterruptedNewRun = interruptingSendRef.current && curRun === '';
+
           if (se.eventType === 'start') {
-            if (se.runId && finishedRunsRef.current.has(se.runId)) {
+            if (se.runId && wasAlreadyFinished) {
               return;
             }
             interruptingSendRef.current = false;
@@ -181,6 +250,10 @@ export function useAgentDrawerSubscriptions({
             setTruncatedNotice(null);
             if (se.sessionId && curSid === '' && pendingNewChatSendRef.current) {
               pendingNewChatSendRef.current = false;
+              const pendingMsgs = store.getSnapshot().messagesBySession[queueKeyForSession('')] ?? [];
+              if (pendingMsgs.length > 0 && !(se.sessionId in store.getSnapshot().messagesBySession)) {
+                store.setSessionMessages(se.sessionId, pendingMsgs);
+              }
               setActiveSessionIdSynced(se.sessionId);
               migrateNewChatQueue(se.sessionId);
             }
@@ -242,17 +315,19 @@ export function useAgentDrawerSubscriptions({
             const qKey = queueKeyForSession(targetSid);
 
             if (isTruncated && targetSid) {
-              setTruncatedNotice({ sessionId: targetSid, stopReason });
-            } else {
-              setTruncatedNotice((prev) => (prev && prev.sessionId === targetSid ? null : prev));
+              setTruncatedNotice({ sessionId: targetSid, stopReason }, targetSid);
+            } else if (targetSid) {
+              setTruncatedNotice(null, targetSid);
             }
 
+            const isSurfaceInteractive = openRef.current && viewRef.current === 'chat';
             const shouldAutoDispatch =
               se.eventType === 'finish' &&
               !isTruncated &&
               !isAwaitingUserAction &&
               stopReason !== 'aborted' &&
-              stopReason !== 'error';
+              stopReason !== 'error' &&
+              isSurfaceInteractive;
 
             if (!shouldAutoDispatch && (queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
               setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
@@ -261,12 +336,20 @@ export function useAgentDrawerSubscriptions({
             const reloadPromise: Promise<AgentSessionDetail | null> = se.sessionId
               ? (() => {
                   setActiveSessionIdSynced(se.sessionId);
-                  return loadSessionRef.current(se.sessionId);
+                  return loadSessionRef.current(se.sessionId, {
+                    preserveExistingOnError: true,
+                  });
                 })()
               : Promise.resolve(null);
 
             if (shouldAutoDispatch && targetSid) {
               void reloadPromise.then((detail) => {
+                if (!openRef.current || viewRef.current !== 'chat') {
+                  if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
+                    setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
+                  }
+                  return;
+                }
                 if (activeSessionIdRef.current !== targetSid) return;
                 if (streamingRunIdRef.current || sendingRef.current) return;
                 if (detail?.activeRunId && !finishedRunsRef.current.has(detail.activeRunId)) return;
@@ -303,15 +386,20 @@ export function useAgentDrawerSubscriptions({
             setStreamingRunId('');
             sendingRef.current = false;
             setSending(false);
-            setStreamError(se.error || translate(localeRef.current, 'core.agent.drawer.execFailed'));
             const targetSid = se.sessionId || curSid;
+            setStreamError(
+              se.error || translate(localeRef.current, 'core.agent.drawer.execFailed'),
+              targetSid,
+            );
             const qKey = queueKeyForSession(targetSid);
             if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
               setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
             }
             if (se.sessionId) {
               setActiveSessionIdSynced(se.sessionId);
-              void loadSessionRef.current(se.sessionId);
+              void loadSessionRef.current(se.sessionId, {
+                preserveExistingOnError: true,
+              });
             }
             if (openRef.current) {
               void refreshSessionsRef.current();
@@ -435,6 +523,14 @@ export function useAgentDrawerSubscriptions({
             .then((flowList) => setWorkflows(flowList.map((f) => ({ id: f.slug, name: f.name }))))
             .catch(() => {});
         } else if (ev === 'agent:session') {
+          if (data && typeof data === 'object') {
+            const payload = data as { action?: string; sessionId?: string; session?: AgentSession };
+            if (payload.action === 'deleted' && payload.sessionId) {
+              store.removeSessionMeta(payload.sessionId);
+            } else if (payload.session && payload.session.id) {
+              store.upsertSessionMeta(payload.session);
+            }
+          }
           if (!openRef.current) {
             dirtySessionsRef.current = true;
             dirtyUnreadRef.current = true;
@@ -445,18 +541,18 @@ export function useAgentDrawerSubscriptions({
         } else if (ev === 'agent:session_updated' && data && typeof data === 'object') {
           const upd = data as Partial<AgentSessionUpdatedPayload>;
           if (upd.sessionId) {
+            const existing = allSessionsRef.current.find((s) => s.id === upd.sessionId);
+            const isTitleChange =
+              typeof upd.title === 'string' &&
+              existing !== undefined &&
+              upd.title.trim() !== existing.title.trim();
             if (typeof upd.title === 'string') {
-              const nextTitle = upd.title;
-              const exists = sessionsRef.current.some((s) => s.id === upd.sessionId);
-              setSessions((prev) =>
-                prev.map((s) =>
-                  s.id === upd.sessionId
-                    ? { ...s, title: nextTitle, updatedAt: upd.updatedAt || s.updatedAt }
-                    : s,
-                ),
-              );
+              store.patchSessionMeta(upd.sessionId, {
+                title: upd.title,
+                ...(upd.updatedAt ? { updatedAt: upd.updatedAt } : {}),
+              });
               if (
-                !exists &&
+                !existing &&
                 (!editingTitleRef.current || activeSessionIdRef.current !== upd.sessionId)
               ) {
                 if (openRef.current) {
@@ -467,12 +563,17 @@ export function useAgentDrawerSubscriptions({
               }
             }
             if (
+              upd.source === 'agent' &&
+              !isTitleChange &&
               upd.sessionId === activeSessionIdRef.current &&
               openRef.current &&
               !streamingRunIdRef.current &&
               !sendingRef.current
             ) {
-              void loadSessionRef.current(upd.sessionId, { preserveRunningOnSameSession: true });
+              void loadSessionRef.current(upd.sessionId, {
+                preserveRunningOnSameSession: true,
+                preserveExistingOnError: true,
+              });
             }
           }
         } else if (ev === 'agent:providers' && data && typeof data === 'object') {
@@ -492,6 +593,7 @@ export function useAgentDrawerSubscriptions({
     };
   }, [
     activeSessionIdRef,
+    allSessionsRef,
     applyStreamEventsBatch,
     dirtySessionsRef,
     dirtyUnreadRef,
@@ -517,7 +619,6 @@ export function useAgentDrawerSubscriptions({
     refreshSessionsRef,
     refreshUnreadRef,
     sendingRef,
-    sessionsRef,
     setActiveSessionIdSynced,
     setCatalog,
     setHosts,
@@ -526,12 +627,13 @@ export function useAgentDrawerSubscriptions({
     setMessages,
     setPausedQueueSessions,
     setSending,
-    setSessions,
     setStreamError,
     setStreamingRunId,
     setTruncatedNotice,
     setWorkflows,
+    store,
     streamingRunIdRef,
+    viewRef,
   ]);
 
   return {

@@ -34,7 +34,9 @@ export interface AgentDrawerProps {
   focusedHostId?: string;
   sidebarHost?: HostRecord | null;
   hideDesktopNewChat?: boolean;
+  hideDesktopHistoryToggle?: boolean;
   mobileHeaderLeft?: React.ReactNode;
+  desktopHeaderLeft?: React.ReactNode;
   activeWorkflow?: { id: string; name: string } | null;
   activeFlow?: { slug: string; name: string } | null;
   contextSeed?: AgentContextSeed | null;
@@ -45,6 +47,9 @@ export interface AgentDrawerProps {
   sharedContextRefs?: AgentContextRef[];
   externalFocusTick?: number;
   hostsRefreshTick?: number;
+  drawerWidthPx?: number;
+  onResizeDrawerWidth?: (widthPx: number) => void;
+  onResetDrawerWidth?: () => void;
   onClose: () => void;
   onNewChat?: () => void;
   onClearSidebarHost?: () => void;

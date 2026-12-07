@@ -1,17 +1,22 @@
 import type * as React from 'react';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
 import type { AgentContextRef } from '@/lib/agent-types';
 import { previewPromptAirlockStandalone } from '@/lib/bridge';
 import type { AgentComposerSendOptions, AgentQueuedPrompt } from './AgentComposer';
 import { NEW_CHAT_QUEUE_KEY, queueKeyForSession } from './agentDrawerHelpers';
+import { useAgentStoreSelector, type AgentSessionStore } from './agentSessionStore';
 
 export interface UseAgentPromptQueueParams {
+  store: AgentSessionStore;
   activeSessionIdRef: React.MutableRefObject<string>;
   streamingRunIdRef: React.MutableRefObject<string>;
   sendingRef: React.MutableRefObject<boolean>;
   onDraftChangeRef: React.MutableRefObject<((draft: string) => void) | undefined>;
-  contextRefs: AgentContextRef[];
-  setContextRefs: React.Dispatch<React.SetStateAction<AgentContextRef[]>>;
+  getCurrentDraft: () => string;
+  getEffectiveContextRefs: () => AgentContextRef[];
+  setContextRefs: (
+    updater: AgentContextRef[] | ((prev: AgentContextRef[]) => AgentContextRef[]),
+  ) => void;
   setPendingSeedCard: React.Dispatch<React.SetStateAction<string>>;
   setComposerFocusTick: React.Dispatch<React.SetStateAction<number>>;
   applyDraftSeed: (text: string) => void;
@@ -27,19 +32,21 @@ export interface UseAgentPromptQueueParams {
 }
 
 export function useAgentPromptQueue({
+  store,
   activeSessionIdRef,
   streamingRunIdRef,
   sendingRef,
   onDraftChangeRef,
-  contextRefs,
+  getCurrentDraft,
+  getEffectiveContextRefs,
   setContextRefs,
   setPendingSeedCard,
   setComposerFocusTick,
   applyDraftSeed,
   onTriggerSend,
 }: UseAgentPromptQueueParams) {
-  const [queuesBySession, setQueuesBySession] = useState<Record<string, AgentQueuedPrompt[]>>({});
-  const [pausedQueueSessions, setPausedQueueSessions] = useState<Record<string, boolean>>({});
+  const queuesBySession = useAgentStoreSelector(store, (s) => s.queuesBySession);
+  const pausedQueueSessions = useAgentStoreSelector(store, (s) => s.pausedQueueSessions);
   const queuesBySessionRef = useRef(queuesBySession);
   queuesBySessionRef.current = queuesBySession;
 
@@ -49,12 +56,24 @@ export function useAgentPromptQueue({
         prev: Record<string, AgentQueuedPrompt[]>,
       ) => Record<string, AgentQueuedPrompt[]>,
     ) => {
-      const next = updater(queuesBySessionRef.current);
-      if (next === queuesBySessionRef.current) return;
+      const cur = store.getSnapshot().queuesBySession;
+      const next = updater(cur);
+      if (next === cur) return;
       queuesBySessionRef.current = next;
-      setQueuesBySession(next);
+      store.setQueuesBySession(next);
     },
-    [],
+    [store],
+  );
+
+  const setPausedQueueSessions = useCallback(
+    (
+      updater:
+        | Record<string, boolean>
+        | ((prev: Record<string, boolean>) => Record<string, boolean>),
+    ) => {
+      store.setPausedQueueSessions(updater);
+    },
+    [store],
   );
 
   const migrateNewChatQueue = useCallback(
@@ -72,35 +91,43 @@ export function useAgentPromptQueue({
     [updateQueues],
   );
 
+  const buildQueueEntry = useCallback(
+    (draftText: string, refs: AgentContextRef[], opts?: AgentComposerSendOptions): AgentQueuedPrompt => {
+      const trimmed = draftText.trim();
+      const baseForMask =
+        opts?.previewDisplayText && opts.previewDisplayText !== trimmed
+          ? opts.previewDisplayText
+          : trimmed;
+      const airlock = previewPromptAirlockStandalone(baseForMask, {
+        promoteSuspicious: Boolean(opts?.sealSuspicious),
+      });
+      const maskedDisplay =
+        airlock.hasSecrets || baseForMask !== trimmed ? airlock.displayText : undefined;
+      const highHits = [
+        ...(opts?.previewAirlockHits ?? []),
+        ...airlock.hits.filter((h) => h.confidence === 'high'),
+      ];
+      return {
+        id: `q-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        text: trimmed,
+        displayText: maskedDisplay,
+        sealSuspicious: opts?.sealSuspicious,
+        airlockHits: highHits.length > 0 ? highHits : undefined,
+        contextRefs: [...refs],
+        createdAt: Date.now(),
+      };
+    },
+    [],
+  );
+
   const handleQueuePrompt = (draftText: string, opts?: AgentComposerSendOptions) => {
     const trimmed = draftText.trim();
     if (!trimmed) return;
     setPendingSeedCard('');
     onDraftChangeRef.current?.('');
-    const baseForMask =
-      opts?.previewDisplayText && opts.previewDisplayText !== trimmed
-        ? opts.previewDisplayText
-        : trimmed;
-    const airlock = previewPromptAirlockStandalone(baseForMask, {
-      promoteSuspicious: Boolean(opts?.sealSuspicious),
-    });
-    const maskedDisplay =
-      airlock.hasSecrets || baseForMask !== trimmed ? airlock.displayText : undefined;
-    const highHits = [
-      ...(opts?.previewAirlockHits ?? []),
-      ...airlock.hits.filter((h) => h.confidence === 'high'),
-    ];
     const qKey = queueKeyForSession(activeSessionIdRef.current);
-    const snapshotRefs = [...contextRefs];
-    const entry: AgentQueuedPrompt = {
-      id: `q-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-      text: trimmed,
-      displayText: maskedDisplay,
-      sealSuspicious: opts?.sealSuspicious,
-      airlockHits: highHits.length > 0 ? highHits : undefined,
-      contextRefs: snapshotRefs,
-      createdAt: Date.now(),
-    };
+    const snapshotRefs = getEffectiveContextRefs();
+    const entry = buildQueueEntry(trimmed, snapshotRefs, opts);
     updateQueues((prev) => ({
       ...prev,
       [qKey]: [...(prev[qKey] ?? []), entry],
@@ -116,7 +143,7 @@ export function useAgentPromptQueue({
 
   const handleSendQueuedNow = (queueId: string) => {
     const qKey = queueKeyForSession(activeSessionIdRef.current);
-    const list = queuesBySessionRef.current[qKey] ?? [];
+    const list = store.getSnapshot().queuesBySession[qKey] ?? [];
     const target = list.find((item) => item.id === queueId);
     if (!target) return;
     let becameEmpty = false;
@@ -136,7 +163,7 @@ export function useAgentPromptQueue({
     }
     const isCurrentlyRunning = Boolean(streamingRunIdRef.current || sendingRef.current);
     onTriggerSend(target.text, {
-      contextRefsOverride: target.contextRefs.length > 0 ? target.contextRefs : undefined,
+      contextRefsOverride: [...target.contextRefs],
       interrupt: isCurrentlyRunning,
       sealSuspicious: target.sealSuspicious,
       previewDisplayText: target.displayText,
@@ -146,13 +173,22 @@ export function useAgentPromptQueue({
 
   const handleEditQueued = (queueId: string) => {
     const qKey = queueKeyForSession(activeSessionIdRef.current);
-    const list = queuesBySessionRef.current[qKey] ?? [];
-    const target = list.find((item) => item.id === queueId);
-    if (!target) return;
+    const list = store.getSnapshot().queuesBySession[qKey] ?? [];
+    const targetIdx = list.findIndex((item) => item.id === queueId);
+    if (targetIdx < 0) return;
+    const target = list[targetIdx];
+    const currentDraft = getCurrentDraft().trim();
+    const currentRefs = getEffectiveContextRefs();
     let becameEmpty = false;
     updateQueues((prev) => {
       const cur = prev[qKey] ?? [];
-      const next = cur.filter((item) => item.id !== queueId);
+      const idx = cur.findIndex((item) => item.id === queueId);
+      if (idx < 0) return prev;
+      const next = [...cur.slice(0, idx), ...cur.slice(idx + 1)];
+      if (currentDraft && currentDraft !== target.text) {
+        const preserved = buildQueueEntry(currentDraft, currentRefs);
+        next.splice(idx, 0, preserved);
+      }
       if (next.length === 0) {
         becameEmpty = true;
         const copy = { ...prev };
@@ -165,10 +201,23 @@ export function useAgentPromptQueue({
       setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
     }
     applyDraftSeed(target.text);
-    if (target.contextRefs.length > 0) {
-      setContextRefs([...target.contextRefs]);
-    }
+    setContextRefs([...target.contextRefs]);
     setComposerFocusTick((v) => v + 1);
+  };
+
+  const handleMoveQueued = (queueId: string, direction: 'up' | 'down') => {
+    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    updateQueues((prev) => {
+      const cur = prev[qKey] ?? [];
+      const idx = cur.findIndex((item) => item.id === queueId);
+      if (idx < 0) return prev;
+      const swapIdx = direction === 'up' ? idx - 1 : idx + 1;
+      if (swapIdx < 0 || swapIdx >= cur.length) return prev;
+      const next = [...cur];
+      const [moved] = next.splice(idx, 1);
+      next.splice(swapIdx, 0, moved);
+      return { ...prev, [qKey]: next };
+    });
   };
 
   const handleRemoveQueued = (queueId: string) => {
@@ -203,7 +252,7 @@ export function useAgentPromptQueue({
 
   const dispatchNextQueuedForSession = (targetSessionId: string) => {
     const qKey = queueKeyForSession(targetSessionId);
-    const list = queuesBySessionRef.current[qKey] ?? [];
+    const list = store.getSnapshot().queuesBySession[qKey] ?? [];
     if (list.length === 0) return;
     const [head, ...rest] = list;
     updateQueues((prev) => {
@@ -216,7 +265,7 @@ export function useAgentPromptQueue({
     });
     setPausedQueueSessions((prev) => (prev[qKey] ? { ...prev, [qKey]: false } : prev));
     onTriggerSend(head.text, {
-      contextRefsOverride: head.contextRefs.length > 0 ? head.contextRefs : undefined,
+      contextRefsOverride: [...head.contextRefs],
       sealSuspicious: head.sealSuspicious,
       previewDisplayText: head.displayText,
       previewAirlockHits: head.airlockHits,
@@ -239,6 +288,7 @@ export function useAgentPromptQueue({
     handleSteerNow,
     handleSendQueuedNow,
     handleEditQueued,
+    handleMoveQueued,
     handleRemoveQueued,
     handleClearQueue,
     dispatchNextQueuedForSession,

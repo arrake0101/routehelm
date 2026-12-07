@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type {
   AgentHITLState,
   ChatTransport,
@@ -14,19 +14,29 @@ import {
 
 export interface UseAgentHitlActionsParams {
   transport: ChatTransport;
+  activeSessionId: string;
   activeSessionIdRef: React.MutableRefObject<string>;
-  setMessages: React.Dispatch<React.SetStateAction<UIMessage[]>>;
-  setStreamError: React.Dispatch<React.SetStateAction<string>>;
+  setMessages: (updater: UIMessage[] | ((prev: UIMessage[]) => UIMessage[])) => void;
+  setStreamError: (err: string) => void;
 }
 
 export function useAgentHitlActions({
   transport,
+  activeSessionId,
   activeSessionIdRef,
   setMessages,
   setStreamError,
 }: UseAgentHitlActionsParams) {
   const [batchExcludedIds, setBatchExcludedIds] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+
+  const resetBatchExcludedIds = useCallback(() => {
+    setBatchExcludedIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
+
+  useEffect(() => {
+    resetBatchExcludedIds();
+  }, [activeSessionId, resetBatchExcludedIds]);
 
   const applyHitlStatesToMessages = useCallback(
     (states: AgentHITLState[]) => {
@@ -227,6 +237,7 @@ export function useAgentHitlActions({
   return {
     batchExcludedIds,
     batchBusy,
+    resetBatchExcludedIds,
     toggleBatchItem,
     handleResolveSecretInput,
     handleApproveHitl,

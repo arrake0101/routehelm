@@ -1,5 +1,16 @@
 import type * as React from 'react';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  forwardRef,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createRouteHelmChatTransport } from '@/lib/agent-transport';
 import type {
   AgentContextRef,
@@ -44,12 +55,18 @@ import {
   buildOptimisticUserMessage,
   computeCanDistillSession,
   computePendingBatchApprovals,
-  NEW_CHAT_QUEUE_KEY,
   queueKeyForSession,
   type AgentDrawerProps,
   type AgentUiNavDirective,
   type ForkConfirmTarget,
 } from './agentDrawerHelpers';
+import {
+  clampDrawerWidth,
+  DEFAULT_DRAWER_WIDTH_PX,
+  useAgentSessionStore,
+  useAgentStoreSelector,
+  type TruncatedNoticeState,
+} from './agentSessionStore';
 import { AgentHitlActionContext } from './HitlApprovalCard';
 import { findPendingRunbookChoice, parseRunbookChoiceReply } from './RunbookSheetCard';
 import { AgentWorkflowCardContext } from './ToolTraceCollapsible';
@@ -60,48 +77,116 @@ import { useAgentPromptQueue } from './useAgentPromptQueue';
 
 export type { AgentDrawerProps, AgentUiNavDirective };
 
-function AgentDrawerImpl({
-  open,
-  mode = 'drawer',
-  settings,
-  locale,
-  credentials,
-  focusedHostId = '',
-  sidebarHost,
-  hideDesktopNewChat = false,
-  mobileHeaderLeft,
-  activeWorkflow = null,
-  activeFlow = null,
-  contextSeed,
-  legacyPromptSeed,
-  sharedSessionId = '',
-  sharedSessionSyncNonce = 0,
-  initialDraft = '',
-  sharedContextRefs,
-  externalFocusTick = 0,
-  hostsRefreshTick = 0,
-  onClose,
-  onNewChat,
-  onClearSidebarHost,
-  onExpandToWorkspace,
-  onOpenAgentSettings,
-  onJumpToHost,
-  onOpenSubscriptions,
-  onOpenProxy,
-  onJumpToWorkflow,
-  onJumpToFlow,
-  onOpenWorkflowRun,
-  onOpenFlowRun,
-  onUiNav,
-  onUnreadCronChange,
-  onSettingsHitlRequired,
-  onActiveSessionChange,
-  onDraftChange,
-  onContextRefsChange,
-  onConsumeSeed,
-  onHostsLoaded,
-}: AgentDrawerProps): React.ReactElement {
+export interface AgentDrawerHandle {
+  startNewChat: () => void;
+  selectSession: (sessionId: string) => void;
+  togglePinSession: (session: AgentSession) => Promise<void>;
+  renameSession: (sessionId: string, title: string) => Promise<void>;
+  toggleArchiveSession: (session: AgentSession) => Promise<void>;
+  deleteSession: (sessionId: string) => Promise<void>;
+  exportSession: (sessionId: string, format: 'md' | 'json') => Promise<void>;
+  compactActiveSession: () => Promise<void>;
+  refreshHistorySessions: (override?: {
+    category?: 'all' | AgentSessionCategory;
+    query?: string;
+    showArchived?: boolean;
+  }) => Promise<void>;
+}
+
+const EMPTY_MESSAGES: UIMessage[] = [];
+
+function messageContentWeight(msg: UIMessage): number {
+  let weight = msg.plainText ? msg.plainText.length : 0;
+  for (const part of msg.parts) {
+    weight += 1;
+    if (part.text) weight += part.text.length;
+    if (part.command) weight += part.command.length;
+    if (part.summary) weight += part.summary.length;
+    if (part.result !== undefined) weight += 16;
+  }
+  return weight;
+}
+
+function mergeDetailMessagesWithLiveCache(
+  detailMsgs: UIMessage[],
+  cachedMsgs: UIMessage[],
+): UIMessage[] {
+  if (cachedMsgs.length === 0) return detailMsgs;
+  const cachedTail = cachedMsgs[cachedMsgs.length - 1];
+  if (!cachedTail || cachedTail.role !== 'assistant') return detailMsgs;
+  const cachedWeight = messageContentWeight(cachedTail);
+  const existingIdx = detailMsgs.findIndex((m) => m.id === cachedTail.id);
+  if (existingIdx >= 0) {
+    if (cachedWeight > messageContentWeight(detailMsgs[existingIdx])) {
+      const next = [...detailMsgs];
+      next[existingIdx] = cachedTail;
+      return next;
+    }
+    return detailMsgs;
+  }
+  const detailTail = detailMsgs[detailMsgs.length - 1];
+  if (!detailTail || detailTail.role === 'user') {
+    return [...detailMsgs, cachedTail];
+  }
+  if (detailTail.role === 'assistant' && cachedWeight > messageContentWeight(detailTail)) {
+    const next = [...detailMsgs];
+    next[next.length - 1] = cachedTail;
+    return next;
+  }
+  return detailMsgs;
+}
+
+const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function AgentDrawerImpl(
+  {
+    open,
+    mode = 'drawer',
+    settings,
+    locale,
+    credentials,
+    focusedHostId = '',
+    sidebarHost,
+    hideDesktopNewChat = false,
+    hideDesktopHistoryToggle = false,
+    mobileHeaderLeft,
+    desktopHeaderLeft,
+    activeWorkflow = null,
+    activeFlow = null,
+    contextSeed,
+    legacyPromptSeed,
+    sharedSessionId = '',
+    sharedSessionSyncNonce = 0,
+    initialDraft = '',
+    sharedContextRefs,
+    externalFocusTick = 0,
+    hostsRefreshTick = 0,
+    drawerWidthPx: propDrawerWidthPx,
+    onResizeDrawerWidth,
+    onResetDrawerWidth,
+    onClose,
+    onNewChat,
+    onClearSidebarHost,
+    onExpandToWorkspace,
+    onOpenAgentSettings,
+    onJumpToHost,
+    onOpenSubscriptions,
+    onOpenProxy,
+    onJumpToWorkflow,
+    onJumpToFlow,
+    onOpenWorkflowRun,
+    onOpenFlowRun,
+    onUiNav,
+    onUnreadCronChange,
+    onSettingsHitlRequired,
+    onActiveSessionChange,
+    onDraftChange,
+    onContextRefsChange,
+    onConsumeSeed,
+    onHostsLoaded,
+  },
+  ref,
+): React.ReactElement {
   const isWorkspace = mode === 'workspace';
+  const store = useAgentSessionStore();
   const resolvedActiveFlow = useMemo(
     () =>
       activeFlow
@@ -113,7 +198,7 @@ function AgentDrawerImpl({
   );
   const jumpToFlowFn = onJumpToFlow ?? onJumpToWorkflow;
   const openFlowRunFn = onOpenFlowRun ?? onOpenWorkflowRun;
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const transport = useMemo(() => createRouteHelmChatTransport(), []);
 
   const initialPrimary = settings.agent.routing.primary || 'magpie-local';
@@ -121,24 +206,55 @@ function AgentDrawerImpl({
     settings.agent.providers[initialPrimary]?.models?.[0] ||
     (initialPrimary === 'magpie-local' ? 'magpie-default' : '');
 
+  const activeSessionId = useAgentStoreSelector(store, (s) => s.activeSessionId);
+  const allSessions = useAgentStoreSelector(store, (s) => s.allSessions);
+  const historySessions = useAgentStoreSelector(store, (s) => s.historySessions);
+  const runningRunsBySession = useAgentStoreSelector(store, (s) => s.runningRunsBySession);
+  const hosts = useAgentStoreSelector(store, (s) => s.hosts);
+  const contextRefs = useAgentStoreSelector(store, (s) => s.contextRefs);
+  const dismissedFocusedHostIdsArr = useAgentStoreSelector(store, (s) => s.dismissedFocusedHostIds);
+  const rescueContext = useAgentStoreSelector(store, (s) => s.rescueContext);
+  const storeSelectedProviderId = useAgentStoreSelector(store, (s) => s.selectedProviderId);
+  const storeSelectedModelId = useAgentStoreSelector(store, (s) => s.selectedModelId);
+  const hasManualModelOverride = useAgentStoreSelector(store, (s) => s.hasManualModelOverride);
+  const unreadCron = useAgentStoreSelector(store, (s) => s.unreadCronCount);
+  const storeDrawerWidthPx = useAgentStoreSelector(store, (s) => s.drawerWidthPx);
+  const activeKey = queueKeyForSession(activeSessionId);
+  const messages = useAgentStoreSelector(store, (s) => s.messagesBySession[activeKey] ?? EMPTY_MESSAGES);
+  const truncatedNotice = useAgentStoreSelector(
+    store,
+    (s) => s.truncatedNoticeBySession[activeKey] ?? null,
+  );
+  const streamError = useAgentStoreSelector(store, (s) => s.streamErrorBySession[activeKey] ?? '');
+
+  const selectedProviderId = storeSelectedProviderId || initialPrimary;
+  const selectedModelId = storeSelectedModelId || initialModel;
+  const effectiveDrawerWidthPx = propDrawerWidthPx ?? storeDrawerWidthPx;
+
+  const hasEverOpenedRef = useRef(open);
+  if (open) {
+    hasEverOpenedRef.current = true;
+  }
+  const prevOpenRef = useRef(open);
+  const [restoreScrollNonce, setRestoreScrollNonce] = useState(0);
+  const [resizingDrawer, setResizingDrawer] = useState(false);
+
   const [view, setView] = useState<'chat' | 'history'>('chat');
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const [capsModalOpen, setCapsModalOpen] = useState(false);
   const [capsModalMounted, setCapsModalMounted] = useState(false);
 
   useEffect(() => {
     if (capsModalOpen) setCapsModalMounted(true);
   }, [capsModalOpen]);
+
   const [composerFocusTick, setComposerFocusTick] = useState(0);
-  const [sessions, setSessions] = useState<AgentSession[]>([]);
-  const [activeSessionId, setActiveSessionId] = useState<string>('');
-  const [messages, setMessages] = useState<UIMessage[]>([]);
+  const initialBootDraft = legacyPromptSeed || store.getSnapshot().draft || initialDraft || '';
   const [draftSeed, setDraftSeed] = useState<{ nonce: number; text: string } | null>(() =>
-    legacyPromptSeed
-      ? { nonce: 1, text: legacyPromptSeed }
-      : initialDraft
-        ? { nonce: 1, text: initialDraft }
-        : null,
+    initialBootDraft ? { nonce: 1, text: initialBootDraft } : null,
   );
+  const liveDraftRef = useRef(initialBootDraft);
   const draftSeedNonceRef = useRef(1);
   const onDraftChangeRef = useRef(onDraftChange);
   onDraftChangeRef.current = onDraftChange;
@@ -154,36 +270,58 @@ function AgentDrawerImpl({
   onClearSidebarHostRef.current = onClearSidebarHost;
   const sharedSessionIdRef = useRef(sharedSessionId);
   sharedSessionIdRef.current = sharedSessionId;
-  const applyDraftSeed = useCallback((text: string) => {
-    draftSeedNonceRef.current += 1;
-    setDraftSeed({ nonce: draftSeedNonceRef.current, text });
-    onDraftChangeRef.current?.(text);
-  }, []);
-  const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
-  const [rescueContext, setRescueContext] = useState<{
-    flowSlug: string;
-    flowRunId?: string;
-    flowStepId?: string;
-  } | null>(null);
-  const [contextRefs, setContextRefs] = useState<AgentContextRef[]>(() =>
-    sharedContextRefs ? [...sharedContextRefs] : [],
+
+  const prevInitialDraftPropRef = useRef(initialDraft);
+  useEffect(() => {
+    if (initialDraft !== prevInitialDraftPropRef.current) {
+      prevInitialDraftPropRef.current = initialDraft;
+      if (initialDraft !== liveDraftRef.current) {
+        liveDraftRef.current = initialDraft;
+        store.setDraft(initialDraft);
+        draftSeedNonceRef.current += 1;
+        setDraftSeed({ nonce: draftSeedNonceRef.current, text: initialDraft });
+      }
+    }
+  }, [initialDraft, store]);
+
+  const hydratedInitialRefsRef = useRef(false);
+  useEffect(() => {
+    if (hydratedInitialRefsRef.current) return;
+    hydratedInitialRefsRef.current = true;
+    if (
+      sharedContextRefs &&
+      sharedContextRefs.length > 0 &&
+      store.getSnapshot().contextRefs.length === 0
+    ) {
+      store.setContextRefs([...sharedContextRefs]);
+    }
+  }, [sharedContextRefs, store]);
+
+  const applyDraftSeed = useCallback(
+    (text: string) => {
+      liveDraftRef.current = text;
+      store.setDraft(text);
+      draftSeedNonceRef.current += 1;
+      setDraftSeed({ nonce: draftSeedNonceRef.current, text });
+      onDraftChangeRef.current?.(text);
+    },
+    [store],
   );
-  const [dismissedFocusedHostIds, setDismissedFocusedHostIds] = useState<Set<string>>(() => new Set());
-  const [hosts, setHosts] = useState<HostRecord[]>([]);
+
+  const [pendingSeedCard, setPendingSeedCard] = useState(legacyPromptSeed || '');
   const [localCredentials, setLocalCredentials] = useState<CredentialMeta[]>([]);
   const [workflows, setWorkflows] = useState<Array<{ id: string; name: string }>>([]);
   const [magpie, setMagpie] = useState<MagpieStatus | null>(null);
   const [catalog, setCatalog] = useState<ModelsDevCatalog | null>(null);
-  const [selectedProviderId, setSelectedProviderId] = useState(initialPrimary);
-  const [selectedModelId, setSelectedModelId] = useState(initialModel);
-  const [hasManualModelOverride, setHasManualModelOverride] = useState(false);
-  const [streamingRunId, setStreamingRunId] = useState<string>('');
+  const [streamingRunId, setStreamingRunId] = useState<string>(
+    () => (activeSessionId ? runningRunsBySession[activeSessionId] || '' : ''),
+  );
   const [sending, setSending] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [busyHistorySessionId, setBusyHistorySessionId] = useState('');
-  const [streamError, setStreamError] = useState<string>('');
+  const [historyError, setHistoryError] = useState('');
   const [exportBanner, setExportBanner] = useState<string>('');
-  const [unreadCron, setUnreadCron] = useState(0);
+  const exportBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [historyCategory, setHistoryCategory] = useState<'all' | AgentSessionCategory>('all');
   const [historyQuery, setHistoryQuery] = useState('');
   const [historyShowArchived, setHistoryShowArchived] = useState(false);
@@ -194,17 +332,13 @@ function AgentDrawerImpl({
   const [forkConfirmTarget, setForkConfirmTarget] = useState<ForkConfirmTarget | null>(null);
   const [forkBusy, setForkBusy] = useState(false);
   const [forkError, setForkError] = useState('');
-  const [truncatedNotice, setTruncatedNotice] = useState<{
-    sessionId: string;
-    stopReason: string;
-  } | null>(null);
 
   const activeSessionIdRef = useRef(activeSessionId);
   activeSessionIdRef.current = activeSessionId;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const sessionsRef = useRef(sessions);
-  sessionsRef.current = sessions;
+  const allSessionsRef = useRef(allSessions);
+  allSessionsRef.current = allSessions;
   const editingTitleRef = useRef(editingTitle);
   editingTitleRef.current = editingTitle;
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -217,24 +351,123 @@ function AgentDrawerImpl({
   const compactingRef = useRef(false);
   const pendingNewChatSendRef = useRef(false);
   const sendEpochRef = useRef(0);
+  const abortedEpochsRef = useRef<Set<number>>(new Set());
   const finishedRunsRef = useRef<Set<string>>(new Set());
+  const sessionsFetchSeqRef = useRef(0);
+  const externalFilterRef = useRef<{
+    category: 'all' | AgentSessionCategory;
+    query: string;
+    showArchived: boolean;
+  } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
   const sidebarInjectedHostRefIdRef = useRef<string | null>(null);
-  const hasLoadedHostsRef = useRef(false);
+  const hasLoadedHostsRef = useRef(store.getSnapshot().hostsLoaded);
   const lastHydratedSharedSessionIdRef = useRef<string>('');
   const lastHydratedSharedSyncNonceRef = useRef<number>(0);
-  const lastSyncedContextRefsRef = useRef<AgentContextRef[]>(sharedContextRefs ?? []);
+  const lastSyncedContextRefsRef = useRef<AgentContextRef[]>(sharedContextRefs ?? contextRefs);
   const localeRef = useRef(locale);
   localeRef.current = locale;
-  const setActiveSessionIdSynced = useCallback((nextId: string) => {
-    activeSessionIdRef.current = nextId;
-    setActiveSessionId(nextId);
-    onActiveSessionChangeRef.current?.(nextId);
+
+  const showTransientBanner = useCallback((msg: string) => {
+    if (exportBannerTimerRef.current !== null) {
+      clearTimeout(exportBannerTimerRef.current);
+      exportBannerTimerRef.current = null;
+    }
+    setExportBanner(msg);
+    if (msg) {
+      exportBannerTimerRef.current = setTimeout(() => {
+        setExportBanner('');
+        exportBannerTimerRef.current = null;
+      }, 3200);
+    }
   }, []);
-  const handleComposerDraftChange = useCallback((val: string) => {
-    onDraftChangeRef.current?.(val);
-    setPendingSeedCard((prev) => (prev ? '' : prev));
+
+  useEffect(() => {
+    return () => {
+      if (exportBannerTimerRef.current !== null) {
+        clearTimeout(exportBannerTimerRef.current);
+        exportBannerTimerRef.current = null;
+      }
+    };
   }, []);
+
+  useEffect(() => {
+    if (!isWorkspace && open && !prevOpenRef.current) {
+      setRestoreScrollNonce((n) => n + 1);
+    }
+    prevOpenRef.current = open;
+  }, [isWorkspace, open]);
+
+  const setActiveSessionIdSynced = useCallback(
+    (nextId: string) => {
+      activeSessionIdRef.current = nextId;
+      store.setActiveSessionId(nextId);
+      onActiveSessionChangeRef.current?.(nextId);
+    },
+    [store],
+  );
+
+  const setMessages = useCallback(
+    (updater: UIMessage[] | ((prev: UIMessage[]) => UIMessage[])) => {
+      store.setSessionMessages(activeSessionIdRef.current, updater);
+    },
+    [store],
+  );
+
+  const setHosts = useCallback(
+    (list: HostRecord[]) => {
+      store.setHosts(list);
+    },
+    [store],
+  );
+
+  const setContextRefs = useCallback(
+    (updater: AgentContextRef[] | ((prev: AgentContextRef[]) => AgentContextRef[])) => {
+      store.setContextRefs(updater);
+    },
+    [store],
+  );
+
+  const setDismissedFocusedHostIds = useCallback(
+    (updater: string[] | ((prev: string[]) => string[])) => {
+      store.setDismissedFocusedHostIds(updater);
+    },
+    [store],
+  );
+
+  const setRescueContext = useCallback(
+    (ctx: { flowSlug: string; flowRunId?: string; flowStepId?: string } | null) => {
+      store.setRescueContext(ctx);
+    },
+    [store],
+  );
+
+  const setTruncatedNotice = useCallback(
+    (notice: TruncatedNoticeState | null, targetSessionId?: string) => {
+      const sid = targetSessionId !== undefined ? targetSessionId : activeSessionIdRef.current;
+      store.setTruncatedNotice(sid, notice);
+    },
+    [store],
+  );
+
+  const setStreamError = useCallback(
+    (err: string, targetSessionId?: string) => {
+      const sid = targetSessionId !== undefined ? targetSessionId : activeSessionIdRef.current;
+      store.setStreamError(sid, err);
+    },
+    [store],
+  );
+
+  const handleComposerDraftChange = useCallback(
+    (val: string) => {
+      liveDraftRef.current = val;
+      store.setDraft(val);
+      onDraftChangeRef.current?.(val);
+      setPendingSeedCard((prev) => (prev ? '' : prev));
+    },
+    [store],
+  );
 
   const handleSendRef = useRef<
     | ((
@@ -245,12 +478,13 @@ function AgentDrawerImpl({
           contextRefsOverride?: AgentContextRef[];
           interrupt?: boolean;
         },
-      ) => Promise<void>)
+      ) => Promise<boolean>)
     | null
   >(null);
   const handleStopRef = useRef<(() => Promise<void>) | null>(null);
   const handleChangeAutonomyRef = useRef<((next: CanonicalAutonomyMode) => void) | null>(null);
   const handleRewindMessageRef = useRef<((msg: UIMessage) => Promise<void>) | null>(null);
+  const handleRegenerateMessageRef = useRef<((msg: UIMessage) => Promise<void>) | null>(null);
   const handleForkRef = useRef<((messageId: string) => void) | null>(null);
   const handleQueuePromptRef = useRef<
     ((draftText: string, opts?: AgentComposerSendOptions) => void) | null
@@ -260,11 +494,37 @@ function AgentDrawerImpl({
   >(null);
   const handleSendQueuedNowRef = useRef<((queueId: string) => void) | null>(null);
   const handleEditQueuedRef = useRef<((queueId: string) => void) | null>(null);
+  const handleMoveQueuedRef = useRef<((queueId: string, dir: 'up' | 'down') => void) | null>(null);
   const handleRemoveQueuedRef = useRef<((queueId: string) => void) | null>(null);
   const handleClearQueueRef = useRef<(() => void) | null>(null);
   const handleSendNextQueuedRef = useRef<(() => void) | null>(null);
   const dispatchNextQueuedRef = useRef<((targetSessionId: string) => void) | null>(null);
   const discardPendingStreamDeltasRef = useRef<() => void>(() => {});
+
+  const focusedHostRecord = useMemo(
+    () =>
+      focusedHostId && !dismissedFocusedHostIdsArr.includes(focusedHostId)
+        ? hosts.find((h) => h.id === focusedHostId) ?? null
+        : null,
+    [dismissedFocusedHostIdsArr, focusedHostId, hosts],
+  );
+
+  const focusedHostRecordRef = useRef(focusedHostRecord);
+  focusedHostRecordRef.current = focusedHostRecord;
+  const resolvedActiveFlowRef = useRef(resolvedActiveFlow);
+  resolvedActiveFlowRef.current = resolvedActiveFlow;
+
+  const getCurrentDraft = useCallback(() => liveDraftRef.current, []);
+  const getEffectiveContextRefs = useCallback(
+    () =>
+      buildEffectiveSendContextRefs(
+        store.getSnapshot().contextRefs,
+        false,
+        resolvedActiveFlowRef.current,
+        focusedHostRecordRef.current,
+      ),
+    [store],
+  );
 
   const triggerSendFromQueue = useCallback(
     (
@@ -286,22 +546,24 @@ function AgentDrawerImpl({
     queuesBySessionRef,
     pausedQueueSessions,
     setPausedQueueSessions,
-    updateQueues,
     migrateNewChatQueue,
     handleQueuePrompt,
     handleSteerNow,
     handleSendQueuedNow,
     handleEditQueued,
+    handleMoveQueued,
     handleRemoveQueued,
     handleClearQueue,
     dispatchNextQueuedForSession,
     handleSendNextQueued,
   } = useAgentPromptQueue({
+    store,
     activeSessionIdRef,
     streamingRunIdRef,
     sendingRef,
     onDraftChangeRef,
-    contextRefs,
+    getCurrentDraft,
+    getEffectiveContextRefs,
     setContextRefs,
     setPendingSeedCard,
     setComposerFocusTick,
@@ -310,7 +572,23 @@ function AgentDrawerImpl({
   });
 
   useEffect(() => {
-    if (hasManualModelOverride) return;
+    if (hasManualModelOverride) {
+      const curProv = settings.agent.providers[selectedProviderId];
+      const isMagpie = selectedProviderId === 'magpie-local' || curProv?.kind === 'magpie';
+      if (!isMagpie && (!curProv || !curProv.enabled)) {
+        const fallbackPid = settings.agent.routing.primary || 'magpie-local';
+        const fallbackFirst = settings.agent.providers[fallbackPid]?.models?.[0] || '';
+        const fallbackMid =
+          fallbackPid === 'magpie-local' &&
+          magpie?.detected &&
+          magpie.models.length > 0 &&
+          (!fallbackFirst || fallbackFirst === 'magpie-default')
+            ? magpie.models[0]
+            : fallbackFirst || (fallbackPid === 'magpie-local' ? 'magpie-default' : '');
+        store.setModelSelection(fallbackPid, fallbackMid, false);
+      }
+      return;
+    }
     const pid = settings.agent.routing.primary || 'magpie-local';
     const configuredFirst = settings.agent.providers[pid]?.models?.[0] || '';
     const mid =
@@ -320,9 +598,15 @@ function AgentDrawerImpl({
       (!configuredFirst || configuredFirst === 'magpie-default')
         ? magpie.models[0]
         : configuredFirst || (pid === 'magpie-local' ? 'magpie-default' : '');
-    setSelectedProviderId(pid);
-    setSelectedModelId(mid);
-  }, [hasManualModelOverride, settings.agent.routing.primary, settings.agent.providers, magpie]);
+    store.setModelSelection(pid, mid, false);
+  }, [
+    hasManualModelOverride,
+    magpie,
+    selectedProviderId,
+    settings.agent.providers,
+    settings.agent.routing.primary,
+    store,
+  ]);
 
   useEffect(() => {
     if (hasManualModelOverride) return;
@@ -332,86 +616,151 @@ function AgentDrawerImpl({
       selectedProviderId === 'magpie-local' &&
       (!selectedModelId || selectedModelId === 'magpie-default')
     ) {
-      setSelectedModelId(magpie.models[0]);
+      store.setModelSelection(selectedProviderId, magpie.models[0], false);
     }
-  }, [hasManualModelOverride, magpie, selectedProviderId, selectedModelId]);
+  }, [hasManualModelOverride, magpie, selectedProviderId, selectedModelId, store]);
 
   const refreshUnread = useCallback(async () => {
     try {
       const n = await AgentApi.unreadCronCount();
-      setUnreadCron(n);
+      store.setUnreadCronCount(n);
       onUnreadCronChange?.(n);
     } catch {
     }
-  }, [onUnreadCronChange]);
+  }, [onUnreadCronChange, store]);
+
+  const refreshSessionsWithFilter = useCallback(
+    async (override?: {
+      category?: 'all' | AgentSessionCategory;
+      query?: string;
+      showArchived?: boolean;
+    }) => {
+      if (override !== undefined) {
+        externalFilterRef.current = {
+          category: override.category ?? 'all',
+          query: override.query ?? '',
+          showArchived: Boolean(override.showArchived),
+        };
+      }
+      const activeExternal = externalFilterRef.current;
+      const cat = override?.category ?? activeExternal?.category ?? historyCategory;
+      const q = override?.query ?? activeExternal?.query ?? historyQuery;
+      const arch = override?.showArchived ?? activeExternal?.showArchived ?? historyShowArchived;
+      const seq = ++sessionsFetchSeqRef.current;
+      const isUnfiltered = cat === 'all' && !q.trim() && !arch;
+      const fetchedAtGen = store.getRunningRunGeneration();
+      try {
+        const list = await AgentApi.listSessions({
+          category: cat,
+          query: q,
+          onlyArchived: arch,
+        });
+        if (seq !== sessionsFetchSeqRef.current) return;
+        if (isUnfiltered) {
+          store.setAllSessions(list, fetchedAtGen);
+          store.setHistorySessions(list);
+        } else {
+          store.syncRunningRunsFromSessions(list, fetchedAtGen);
+          store.setHistorySessions(list);
+          if (store.getSnapshot().allSessions.length === 0) {
+            const fullGen = store.getRunningRunGeneration();
+            const full = await AgentApi.listSessions({ category: 'all', query: '', onlyArchived: false });
+            if (seq === sessionsFetchSeqRef.current) {
+              store.setAllSessions(full, fullGen);
+            }
+          }
+        }
+      } catch {
+      }
+    },
+    [historyCategory, historyQuery, historyShowArchived, store],
+  );
 
   const refreshSessions = useCallback(async () => {
-    try {
-      const list = await AgentApi.listSessions({
-        category: historyCategory,
-        query: historyQuery,
-        onlyArchived: historyShowArchived,
-      });
-      setSessions(list);
-    } catch {
-    }
-  }, [historyCategory, historyQuery, historyShowArchived]);
+    await refreshSessionsWithFilter();
+  }, [refreshSessionsWithFilter]);
 
   const loadSession = useCallback(
     async (
       sid: string,
-      opts?: { preserveRunningOnSameSession?: boolean },
+      opts?: { preserveRunningOnSameSession?: boolean; preserveExistingOnError?: boolean },
     ): Promise<AgentSessionDetail | null> => {
       const isSameSession = sid !== '' && sid === activeSessionIdRef.current;
       const preserveRunning = Boolean(opts?.preserveRunningOnSameSession && isSameSession);
+      const preserveOnError = Boolean(opts?.preserveExistingOnError || preserveRunning);
 
       if (!preserveRunning) {
         discardPendingStreamDeltasRef.current();
         sendEpochRef.current += 1;
         pendingNewChatSendRef.current = false;
         interruptingSendRef.current = false;
-        streamingRunIdRef.current = '';
-        setStreamingRunId('');
+        const knownRun = sid ? store.getSnapshot().runningRunsBySession[sid] || '' : '';
+        streamingRunIdRef.current = knownRun;
+        setStreamingRunId(knownRun);
         sendingRef.current = false;
         setSending(false);
       }
 
       const epoch = sendEpochRef.current;
       if (!sid) {
+        store.setLoadingSessionId('');
         setActiveSessionIdSynced('');
-        setMessages([]);
-        setTruncatedNotice(null);
+        store.setSessionMessages('', []);
+        store.setTruncatedNotice('', null);
         return null;
       }
+
+      if (!isSameSession) {
+        setActiveSessionIdSynced(sid);
+      }
+      store.setLoadingSessionId(sid);
+
       try {
         const detail = await AgentApi.getSession(sid);
         if (epoch !== sendEpochRef.current) return null;
+        store.setLoadingSessionId('');
         setActiveSessionIdSynced(detail.session.id);
-        setMessages(detail.messages);
+        store.upsertSessionMeta(detail.session);
         const backendActiveRun =
           typeof detail.activeRunId === 'string' ? detail.activeRunId.trim() : '';
-        if (backendActiveRun && !finishedRunsRef.current.has(backendActiveRun)) {
+        const isRunStillActive = Boolean(
+          backendActiveRun && !finishedRunsRef.current.has(backendActiveRun),
+        );
+        const nextMessages = isRunStillActive
+          ? mergeDetailMessagesWithLiveCache(
+              detail.messages,
+              store.getSnapshot().messagesBySession[detail.session.id] ?? EMPTY_MESSAGES,
+            )
+          : detail.messages;
+        store.setSessionMessages(detail.session.id, nextMessages);
+        if (isRunStillActive) {
+          store.setSessionRunningRun(detail.session.id, backendActiveRun);
           streamingRunIdRef.current = backendActiveRun;
           setStreamingRunId(backendActiveRun);
         } else if (!preserveRunning) {
+          store.setSessionRunningRun(detail.session.id, '');
           streamingRunIdRef.current = '';
           setStreamingRunId('');
         }
         if (detail.session.unread) {
+          store.patchSessionMeta(detail.session.id, { unread: false });
           await AgentApi.markSessionRead(sid);
           void refreshUnread();
         }
         return detail;
       } catch {
         if (epoch !== sendEpochRef.current) return null;
-        if (!preserveRunning) {
+        store.setLoadingSessionId('');
+        if (preserveOnError) {
+          store.setStreamError(sid, translate(localeRef.current, 'agent.drawer.loadErrorPreserved'));
+        } else {
           setActiveSessionIdSynced('');
-          setMessages([]);
+          store.setSessionMessages('', []);
         }
         return null;
       }
     },
-    [refreshUnread, setActiveSessionIdSynced],
+    [refreshUnread, setActiveSessionIdSynced, store],
   );
 
   const refreshUnreadRef = useRef(refreshUnread);
@@ -436,11 +785,32 @@ function AgentDrawerImpl({
   const dirtyUnreadRef = useRef(false);
   const dirtyVaultRef = useRef(false);
 
+  const {
+    batchExcludedIds,
+    batchBusy,
+    resetBatchExcludedIds,
+    toggleBatchItem,
+    handleResolveSecretInput,
+    handleApproveHitl,
+    handleRejectHitl,
+    handleRetryHost,
+    handleApproveHitlWithScope,
+    handleBatchApproveHitl,
+    handleBatchRejectHitl,
+  } = useAgentHitlActions({
+    transport,
+    activeSessionId,
+    activeSessionIdRef,
+    setMessages,
+    setStreamError,
+  });
+
   const discardPendingStreamDeltasSafe = useCallback(() => {
     discardPendingStreamDeltasRef.current();
   }, []);
 
   useAgentDrawerContextSync({
+    store,
     open,
     settings,
     hosts,
@@ -465,6 +835,8 @@ function AgentDrawerImpl({
     activeSessionIdRef,
     sharedSessionIdRef,
     streamingRunIdRef,
+    sendingRef,
+    interruptingSendRef,
     pendingNewChatSendRef,
     sendEpochRef,
     lastAppliedSeedNonceRef,
@@ -491,6 +863,7 @@ function AgentDrawerImpl({
     refreshSessions,
     applyDraftSeed,
     discardPendingStreamDeltas: discardPendingStreamDeltasSafe,
+    resetBatchExcludedIds,
     setActiveSessionIdSynced,
     setView,
     setCapsModalOpen,
@@ -502,7 +875,9 @@ function AgentDrawerImpl({
     setCatalog,
     setMessages,
     setStreamingRunId,
+    setSending,
     setStreamError,
+    setTruncatedNotice,
     setPendingSeedCard,
     setRescueContext,
     setContextRefs,
@@ -513,10 +888,12 @@ function AgentDrawerImpl({
   });
 
   const { flushPendingStreamDeltas, discardPendingStreamDeltas } = useAgentDrawerSubscriptions({
+    store,
     activeSessionIdRef,
+    viewRef,
     messagesRef,
     queuesBySessionRef,
-    sessionsRef,
+    allSessionsRef,
     editingTitleRef,
     streamingRunIdRef,
     sendingRef,
@@ -538,7 +915,6 @@ function AgentDrawerImpl({
     onHostsLoadedRef,
     dispatchNextQueuedRef,
     setMessages,
-    setSessions,
     setHosts,
     setLocalCredentials,
     setWorkflows,
@@ -562,6 +938,10 @@ function AgentDrawerImpl({
 
   const handleStableRewind = useCallback((msg: UIMessage) => {
     void handleRewindMessageRef.current?.(msg);
+  }, []);
+
+  const handleStableRegenerate = useCallback((msg: UIMessage) => {
+    void handleRegenerateMessageRef.current?.(msg);
   }, []);
 
   const handleStableFork = useCallback((mid: string) => {
@@ -590,6 +970,10 @@ function AgentDrawerImpl({
     handleEditQueuedRef.current?.(queueId);
   }, []);
 
+  const handleComposerMoveQueued = useCallback((queueId: string, dir: 'up' | 'down') => {
+    handleMoveQueuedRef.current?.(queueId, dir);
+  }, []);
+
   const handleComposerRemoveQueued = useCallback((queueId: string) => {
     handleRemoveQueuedRef.current?.(queueId);
   }, []);
@@ -602,27 +986,15 @@ function AgentDrawerImpl({
     handleSendNextQueuedRef.current?.();
   }, []);
 
-  const {
-    batchExcludedIds,
-    batchBusy,
-    toggleBatchItem,
-    handleResolveSecretInput,
-    handleApproveHitl,
-    handleRejectHitl,
-    handleRetryHost,
-    handleApproveHitlWithScope,
-    handleBatchApproveHitl,
-    handleBatchRejectHitl,
-  } = useAgentHitlActions({
-    transport,
-    activeSessionIdRef,
-    setMessages,
-    setStreamError,
-  });
-
-  const handleAddContextRef = useCallback((ref: AgentContextRef) => {
-    setContextRefs((prev) => (prev.some((x) => x.id === ref.id) ? prev : [...prev, ref]));
-  }, []);
+  const handleAddContextRef = useCallback(
+    (refItem: AgentContextRef) => {
+      setContextRefs((prev) => (prev.some((x) => x.id === refItem.id) ? prev : [...prev, refItem]));
+      if (refItem.type === 'host' && refItem.hostId) {
+        setDismissedFocusedHostIds((prev) => prev.filter((id) => id !== refItem.hostId));
+      }
+    },
+    [setContextRefs, setDismissedFocusedHostIds],
+  );
 
   const handleRemoveContextRef = useCallback(
     (id: string) => {
@@ -632,22 +1004,22 @@ function AgentDrawerImpl({
         onClearSidebarHost?.();
       }
     },
-    [onClearSidebarHost],
+    [onClearSidebarHost, setContextRefs],
   );
 
-  const handleDismissActiveHost = useCallback((hid: string) => {
-    setDismissedFocusedHostIds((prev) => {
-      const next = new Set(prev);
-      next.add(hid);
-      return next;
-    });
-  }, []);
+  const handleDismissActiveHost = useCallback(
+    (hid: string) => {
+      setDismissedFocusedHostIds((prev) => (prev.includes(hid) ? prev : [...prev, hid]));
+    },
+    [setDismissedFocusedHostIds],
+  );
 
-  const handleSelectModel = useCallback((pid: string, mid: string) => {
-    setHasManualModelOverride(true);
-    setSelectedProviderId(pid);
-    setSelectedModelId(mid);
-  }, []);
+  const handleSelectModel = useCallback(
+    (pid: string, mid: string) => {
+      store.setModelSelection(pid, mid, true);
+    },
+    [store],
+  );
 
   const handleOpenCapabilitiesModal = useCallback(() => {
     setCapsModalOpen(true);
@@ -690,7 +1062,7 @@ function AgentDrawerImpl({
         }),
       );
     },
-    [],
+    [setMessages],
   );
 
   const handleComposerStop = useCallback(() => {
@@ -740,18 +1112,86 @@ function AgentDrawerImpl({
     [applyDraftSeed],
   );
 
-  if (!open) return <></>;
+  const handleScrollSnapshot = useCallback(
+    (scrollTop: number, isAtBottom: boolean) => {
+      store.setScrollState(activeSessionIdRef.current, scrollTop, isAtBottom);
+    },
+    [store],
+  );
 
-  const activeSession = sessions.find((s) => s.id === activeSessionId);
+  const handleResizePointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (isWorkspace) return;
+      e.preventDefault();
+      resizeCleanupRef.current?.();
+      const startX = e.clientX;
+      const startW = effectiveDrawerWidthPx;
+      setResizingDrawer(true);
+      const onMove = (ev: PointerEvent) => {
+        const nextW = clampDrawerWidth(startW + (startX - ev.clientX));
+        store.setDrawerWidthPx(nextW);
+        onResizeDrawerWidth?.(nextW);
+      };
+      const cleanup = () => {
+        setResizingDrawer(false);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        if (resizeCleanupRef.current === cleanup) {
+          resizeCleanupRef.current = null;
+        }
+      };
+      resizeCleanupRef.current = cleanup;
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
+    },
+    [effectiveDrawerWidthPx, isWorkspace, onResizeDrawerWidth, store],
+  );
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
+
+  const handleResizeDoubleClick = useCallback(() => {
+    store.setDrawerWidthPx(DEFAULT_DRAWER_WIDTH_PX);
+    onResetDrawerWidth?.();
+  }, [onResetDrawerWidth, store]);
+
+  useEffect(() => {
+    if (isWorkspace || !open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (editingTitleRef.current) return;
+      if (capsModalOpen || forkConfirmTarget) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.querySelector(
+          '[data-slot="popover-popup"], [data-slot="menu-popup"], [data-slot="dialog-popup"], [data-slot="select-popup"], [data-testid="agent-slash-popover"], [data-testid="agent-mention-popover"]',
+        )
+      ) {
+        return;
+      }
+      e.preventDefault();
+      if (viewRef.current === 'history') {
+        setView('chat');
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [capsModalOpen, forkConfirmTarget, isWorkspace, onClose, open]);
+
+  const activeSession =
+    allSessions.find((s) => s.id === activeSessionId) ??
+    historySessions.find((s) => s.id === activeSessionId);
   const headerTitle =
     view === 'history'
       ? t('core.agent.drawer.history')
       : activeSession?.title || t('core.agent.drawer.title');
-
-  const focusedHostRecord =
-    focusedHostId && !dismissedFocusedHostIds.has(focusedHostId)
-      ? hosts.find((h) => h.id === focusedHostId) ?? null
-      : null;
 
   const hasEnabledCloudProvider = Object.values(settings.agent.providers).some(
     (p) => p.enabled && p.kind !== 'magpie',
@@ -766,10 +1206,10 @@ function AgentDrawerImpl({
       contextRefsOverride?: AgentContextRef[];
       interrupt?: boolean;
     },
-  ) => {
-    if (sendingRef.current && !opts?.interrupt) return;
+  ): Promise<boolean> => {
+    if (sendingRef.current && !opts?.interrupt) return false;
     const text = (overridePrompt ?? '').trim();
-    if (!text) return;
+    if (!text) return false;
 
     if (!opts?.skipUserBubble && !opts?.retryFromMessageId && !opts?.interrupt) {
       const pendingChoice = findPendingRunbookChoice(messagesRef.current);
@@ -779,6 +1219,8 @@ function AgentDrawerImpl({
         setSending(true);
         setStreamError('');
         setPendingSeedCard('');
+        liveDraftRef.current = '';
+        store.setDraft('');
         onDraftChangeRef.current?.('');
         const replyUserId = `choice-user-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
         const replyUserMsg: UIMessage = {
@@ -803,7 +1245,7 @@ function AgentDrawerImpl({
             messageId: pendingChoice.messageId,
             toolCallId: pendingChoice.toolCallId || undefined,
           });
-          if (epoch !== sendEpochRef.current) return;
+          if (epoch !== sendEpochRef.current) return true;
           if (resp.result) {
             handleRunbookChoiceResolved(
               pendingChoice.messageId,
@@ -814,6 +1256,7 @@ function AgentDrawerImpl({
             setMessages((prev) => prev.filter((m) => m.id !== replyUserId));
             applyDraftSeed(text);
             setStreamError(resp.error);
+            return false;
           }
         } catch (e) {
           if (epoch === sendEpochRef.current) {
@@ -821,13 +1264,14 @@ function AgentDrawerImpl({
             applyDraftSeed(text);
             setStreamError(e instanceof Error ? e.message : String(e));
           }
+          return false;
         } finally {
           if (epoch === sendEpochRef.current) {
             sendingRef.current = false;
             setSending(false);
           }
         }
-        return;
+        return true;
       }
     }
 
@@ -847,6 +1291,8 @@ function AgentDrawerImpl({
     setSending(true);
     setStreamError('');
     setPendingSeedCard('');
+    liveDraftRef.current = '';
+    store.setDraft('');
     onDraftChangeRef.current?.('');
     setRescueContext(null);
     setTruncatedNotice(null);
@@ -858,7 +1304,7 @@ function AgentDrawerImpl({
 
     const effectiveRefs = buildEffectiveSendContextRefs(
       opts?.contextRefsOverride ?? contextRefs,
-      Boolean(opts?.contextRefsOverride),
+      opts?.contextRefsOverride !== undefined,
       resolvedActiveFlow,
       focusedHostRecord,
     );
@@ -898,7 +1344,15 @@ function AgentDrawerImpl({
       };
       const ack = await transport.send(sendPayload);
       if (epoch !== sendEpochRef.current) {
-        return;
+        if (abortedEpochsRef.current.has(epoch) && ack?.runId) {
+          abortedEpochsRef.current.delete(epoch);
+          finishedRunsRef.current.add(ack.runId);
+          if (ack.sessionId) {
+            store.setSessionRunningRun(ack.sessionId, '');
+          }
+          void transport.abort(ack.runId).catch(() => {});
+        }
+        return true;
       }
       interruptingSendRef.current = false;
       pendingNewChatSendRef.current = false;
@@ -906,6 +1360,12 @@ function AgentDrawerImpl({
         wasEmptySession &&
         activeSessionIdRef.current !== '' &&
         activeSessionIdRef.current !== ack.sessionId;
+      if (wasEmptySession && ack.sessionId) {
+        const pendingMsgs = store.getSnapshot().messagesBySession[queueKeyForSession('')] ?? [];
+        if (pendingMsgs.length > 0 && !(ack.sessionId in store.getSnapshot().messagesBySession)) {
+          store.setSessionMessages(ack.sessionId, pendingMsgs);
+        }
+      }
       setActiveSessionIdSynced(ack.sessionId);
       migrateNewChatQueue(ack.sessionId);
 
@@ -922,16 +1382,19 @@ function AgentDrawerImpl({
       }
 
       if (!finishedRunsRef.current.has(ack.runId)) {
+        store.setSessionRunningRun(ack.sessionId, ack.runId);
         streamingRunIdRef.current = ack.runId;
         setStreamingRunId(ack.runId);
       }
       if (latchedDifferent) {
-        void loadSessionRef.current(ack.sessionId);
+        void loadSessionRef.current(ack.sessionId, { preserveExistingOnError: true });
       }
       void refreshSessions();
+      return true;
     } catch (e) {
       if (epoch !== sendEpochRef.current) {
-        return;
+        abortedEpochsRef.current.delete(epoch);
+        return false;
       }
       interruptingSendRef.current = false;
       pendingNewChatSendRef.current = false;
@@ -942,6 +1405,7 @@ function AgentDrawerImpl({
       streamingRunIdRef.current = '';
       setStreamingRunId('');
       setStreamError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       if (epoch === sendEpochRef.current) {
         interruptingSendRef.current = false;
@@ -953,12 +1417,14 @@ function AgentDrawerImpl({
 
   const handleStop = async () => {
     const rid = streamingRunIdRef.current || streamingRunId;
-    const qKey = queueKeyForSession(activeSessionIdRef.current);
+    const curSid = activeSessionIdRef.current;
+    const qKey = queueKeyForSession(curSid);
     if ((queuesBySessionRef.current[qKey]?.length ?? 0) > 0) {
       setPausedQueueSessions((prev) => ({ ...prev, [qKey]: true }));
     }
     if (!rid) {
       if (sendingRef.current) {
+        abortedEpochsRef.current.add(sendEpochRef.current);
         sendEpochRef.current += 1;
         interruptingSendRef.current = false;
         pendingNewChatSendRef.current = false;
@@ -972,6 +1438,9 @@ function AgentDrawerImpl({
     } catch {
     } finally {
       finishedRunsRef.current.add(rid);
+      if (curSid) {
+        store.setSessionRunningRun(curSid, '');
+      }
       interruptingSendRef.current = false;
       streamingRunIdRef.current = '';
       setStreamingRunId('');
@@ -1021,7 +1490,15 @@ function AgentDrawerImpl({
             .map((p) => p.text)
             .join('\n');
         applyDraftSeed(restoredPrompt);
-        setContextRefs(targetUserMsg.contextRefs ? [...targetUserMsg.contextRefs] : []);
+        const nextRefs = targetUserMsg.contextRefs ? [...targetUserMsg.contextRefs] : [];
+        setContextRefs(nextRefs);
+        if (
+          sidebarInjectedHostRefIdRef.current &&
+          !nextRefs.some((r) => r.id === sidebarInjectedHostRefIdRef.current)
+        ) {
+          sidebarInjectedHostRefIdRef.current = null;
+          onClearSidebarHost?.();
+        }
         setComposerFocusTick((v) => v + 1);
       }
       void refreshSessions();
@@ -1029,6 +1506,82 @@ function AgentDrawerImpl({
       setStreamError(e instanceof Error ? e.message : String(e));
     } finally {
       rewindingRef.current = false;
+    }
+  };
+
+  const handleRegenerateMessage = async (assistantMsg: UIMessage) => {
+    const targetSid = activeSessionIdRef.current;
+    if (!targetSid || streamingRunIdRef.current || sendingRef.current) return;
+    const prevSnapshot = messagesRef.current;
+    const idx = prevSnapshot.findIndex((m) => m.id === assistantMsg.id);
+    if (idx < 0) return;
+    let prevUser: UIMessage | undefined;
+    for (let i = idx - 1; i >= 0; i -= 1) {
+      if (prevSnapshot[i].role === 'user') {
+        prevUser = prevSnapshot[i];
+        break;
+      }
+    }
+    if (!prevUser) return;
+    const prompt =
+      prevUser.plainText ||
+      prevUser.parts
+        .filter((p) => p.type === 'text' && p.text)
+        .map((p) => p.text)
+        .join('\n');
+    if (!prompt.trim()) return;
+    setMessages((prev) => prev.filter((m) => m.id !== assistantMsg.id));
+    const ok = await handleSend(prompt, {
+      skipUserBubble: true,
+      retryFromMessageId: assistantMsg.id,
+      contextRefsOverride: prevUser.contextRefs ? [...prevUser.contextRefs] : [],
+    });
+    if (!ok && activeSessionIdRef.current === targetSid) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === assistantMsg.id) ? prev : prevSnapshot,
+      );
+    }
+  };
+
+  const handleRetryLastTurn = async () => {
+    if (streamingRunIdRef.current || sendingRef.current || rewindingRef.current) return;
+    const curMsgs = messagesRef.current;
+    if (curMsgs.length === 0) return;
+    const last = curMsgs[curMsgs.length - 1];
+    if (last.role === 'assistant') {
+      await handleRegenerateMessage(last);
+      return;
+    }
+    if (last.role === 'user') {
+      const prompt =
+        last.plainText ||
+        last.parts
+          .filter((p) => p.type === 'text' && p.text)
+          .map((p) => p.text)
+          .join('\n');
+      if (!prompt.trim()) return;
+      const targetSid = activeSessionIdRef.current;
+      const refsOverride = last.contextRefs ? [...last.contextRefs] : [];
+      if (targetSid && last.id && !last.id.startsWith('optimistic-user-')) {
+        rewindingRef.current = true;
+        setStreamError('');
+        try {
+          discardPendingStreamDeltas();
+          const rewound = await AgentApi.rewindSession(targetSid, last.id);
+          if (activeSessionIdRef.current !== targetSid) return;
+          setMessages(rewound.messages);
+        } catch (e) {
+          setStreamError(e instanceof Error ? e.message : String(e));
+          return;
+        } finally {
+          rewindingRef.current = false;
+        }
+      } else {
+        setMessages((prev) => prev.filter((m) => m.id !== last.id));
+      }
+      await handleSend(prompt, {
+        contextRefsOverride: refsOverride,
+      });
     }
   };
 
@@ -1062,9 +1615,10 @@ function AgentDrawerImpl({
       setStreamingRunId('');
       sendingRef.current = false;
       setSending(false);
+      store.upsertSessionMeta(forked.session);
       setActiveSessionIdSynced(forked.session.id);
-      setMessages(forked.messages);
-      setTruncatedNotice(null);
+      store.setSessionMessages(forked.session.id, forked.messages);
+      setTruncatedNotice(null, forked.session.id);
       setForkConfirmTarget(null);
       await refreshSessions();
     } catch (e) {
@@ -1077,25 +1631,27 @@ function AgentDrawerImpl({
     }
   };
 
-  const handleCompactActive = () => {
-    if (!activeSessionId || compactingRef.current) return;
+  const handleCompactActive = useCallback(async () => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || compactingRef.current) return;
     compactingRef.current = true;
     setCompacting(true);
-    void AgentApi.compactSession(activeSessionId)
-      .then((detail) => {
-        setMessages(detail.messages);
-        void refreshSessions();
-      })
-      .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
-      .finally(() => {
-        compactingRef.current = false;
-        setCompacting(false);
-      });
-  };
+    try {
+      const detail = await AgentApi.compactSession(sid);
+      store.setSessionMessages(sid, detail.messages);
+      showTransientBanner(translate(localeRef.current, 'agent.drawer.compactSuccess'));
+      void refreshSessions();
+    } catch (e) {
+      setStreamError(e instanceof Error ? e.message : String(e));
+    } finally {
+      compactingRef.current = false;
+      setCompacting(false);
+    }
+  }, [refreshSessions, setStreamError, showTransientBanner, store]);
 
   const handleProposeHighRiskSettingsPatch = async (
     ops: Array<{ path: string; value: unknown }>,
-  ) => {
+  ): Promise<boolean> => {
     try {
       const out = await SettingsApi.patch({
         caller: 'user',
@@ -1103,14 +1659,17 @@ function AgentDrawerImpl({
       });
       if (out?.hitlCard) {
         onSettingsHitlRequired?.(out.hitlCard);
+        return true;
       }
+      return false;
     } catch (e) {
       const err = e as Error & { details?: { hitlCard?: HITLApprovalCard } };
       if (err.details?.hitlCard) {
         onSettingsHitlRequired?.(err.details.hitlCard);
-      } else {
-        setStreamError(e instanceof Error ? e.message : String(e));
+        return true;
       }
+      setStreamError(e instanceof Error ? e.message : String(e));
+      return false;
     }
   };
 
@@ -1122,18 +1681,25 @@ function AgentDrawerImpl({
   handleStopRef.current = handleStop;
   handleChangeAutonomyRef.current = handleChangeAutonomy;
   handleRewindMessageRef.current = handleRewindMessage;
+  handleRegenerateMessageRef.current = handleRegenerateMessage;
   handleForkRef.current = requestForkConfirmation;
   handleQueuePromptRef.current = handleQueuePrompt;
   handleSteerNowRef.current = handleSteerNow;
   handleSendQueuedNowRef.current = handleSendQueuedNow;
   handleEditQueuedRef.current = handleEditQueued;
+  handleMoveQueuedRef.current = handleMoveQueued;
   handleRemoveQueuedRef.current = handleRemoveQueued;
   handleClearQueueRef.current = handleClearQueue;
   handleSendNextQueuedRef.current = handleSendNextQueued;
 
   const handleToggleCapability = (key: keyof AgentCapabilities, next: boolean) => {
-    setCapsModalOpen(false);
-    void handleProposeHighRiskSettingsPatch([{ path: `agent.capabilities.${key}`, value: next }]);
+    void handleProposeHighRiskSettingsPatch([{ path: `agent.capabilities.${key}`, value: next }]).then(
+      (openedHitl) => {
+        if (openedHitl) {
+          setCapsModalOpen(false);
+        }
+      },
+    );
   };
 
   const startInlineRename = () => {
@@ -1162,13 +1728,10 @@ function AgentDrawerImpl({
     setRenamingTitle(true);
     try {
       const updated = await AgentApi.renameSession(sid, cleaned);
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === sid
-            ? { ...s, title: updated.title || cleaned, updatedAt: updated.updatedAt || s.updatedAt }
-            : s,
-        ),
-      );
+      store.patchSessionMeta(sid, {
+        title: updated.title || cleaned,
+        ...(updated.updatedAt ? { updatedAt: updated.updatedAt } : {}),
+      });
       setEditingTitle(false);
       void refreshSessions();
     } catch (e) {
@@ -1178,7 +1741,7 @@ function AgentDrawerImpl({
     }
   };
 
-  const startNewChat = () => {
+  const startNewChat = useCallback(() => {
     discardPendingStreamDeltas();
     setEditingTitle(false);
     setView('chat');
@@ -1188,30 +1751,132 @@ function AgentDrawerImpl({
     sendingRef.current = false;
     setSending(false);
     lastHydratedSharedSessionIdRef.current = '';
+    store.setLoadingSessionId('');
     setActiveSessionIdSynced('');
     streamingRunIdRef.current = '';
     setStreamingRunId('');
-    setMessages([]);
-    setStreamError('');
-    setTruncatedNotice(null);
+    store.clearNewChatTransientState();
     setPendingSeedCard('');
     setRescueContext(null);
+    setForkConfirmTarget(null);
+    setForkError('');
+    resetBatchExcludedIds();
     setContextRefs([]);
     applyDraftSeed('');
     sidebarInjectedHostRefIdRef.current = null;
-    setDismissedFocusedHostIds(new Set());
-    updateQueues((prev) => {
-      if (!(NEW_CHAT_QUEUE_KEY in prev)) return prev;
-      const copy = { ...prev };
-      delete copy[NEW_CHAT_QUEUE_KEY];
-      return copy;
-    });
-    setPausedQueueSessions((prev) =>
-      prev[NEW_CHAT_QUEUE_KEY] ? { ...prev, [NEW_CHAT_QUEUE_KEY]: false } : prev,
-    );
+    setDismissedFocusedHostIds([]);
     setComposerFocusTick((v) => v + 1);
     onNewChat?.();
-  };
+  }, [
+    applyDraftSeed,
+    discardPendingStreamDeltas,
+    onNewChat,
+    resetBatchExcludedIds,
+    setActiveSessionIdSynced,
+    setContextRefs,
+    setDismissedFocusedHostIds,
+    setRescueContext,
+    store,
+  ]);
+
+  const performPinToggle = useCallback(
+    async (s: AgentSession) => {
+      const updated = await AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned });
+      store.patchSessionMeta(s.id, { pinned: updated.pinned, updatedAt: updated.updatedAt });
+      await refreshSessions();
+    },
+    [refreshSessions, store],
+  );
+
+  const performRename = useCallback(
+    async (sid: string, title: string) => {
+      const updated = await AgentApi.renameSession(sid, title);
+      store.patchSessionMeta(sid, { title: updated.title, updatedAt: updated.updatedAt });
+      await refreshSessions();
+    },
+    [refreshSessions, store],
+  );
+
+  const performArchiveToggle = useCallback(
+    async (s: AgentSession) => {
+      const updated = await AgentApi.updateSession({ sessionId: s.id, archived: !s.archived });
+      store.patchSessionMeta(s.id, { archived: updated.archived, updatedAt: updated.updatedAt });
+      await refreshSessions();
+    },
+    [refreshSessions, store],
+  );
+
+  const performDelete = useCallback(
+    async (sid: string) => {
+      if (sid === activeSessionIdRef.current) {
+        discardPendingStreamDeltas();
+        sendEpochRef.current += 1;
+        pendingNewChatSendRef.current = false;
+        interruptingSendRef.current = false;
+        streamingRunIdRef.current = '';
+        setStreamingRunId('');
+        sendingRef.current = false;
+        setSending(false);
+      }
+      await AgentApi.deleteSession(sid);
+      store.removeSessionMeta(sid);
+      if (sid === activeSessionIdRef.current) {
+        lastHydratedSharedSessionIdRef.current = '';
+        setActiveSessionIdSynced('');
+        store.setSessionMessages('', []);
+      }
+      await refreshSessions();
+    },
+    [discardPendingStreamDeltas, refreshSessions, setActiveSessionIdSynced, store],
+  );
+
+  const performExport = useCallback(
+    async (sid: string, fmt: 'md' | 'json') => {
+      const res = await AgentApi.exportSession(sid, fmt);
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(res.content).catch(() => {});
+      }
+      showTransientBanner(
+        translate(localeRef.current, 'core.agent.drawer.exportedNotice', {
+          filename: res.filename,
+          count: res.content.length,
+        }),
+      );
+    },
+    [showTransientBanner],
+  );
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      startNewChat,
+      selectSession: (sid: string) => {
+        setView('chat');
+        void loadSession(sid, {
+          preserveRunningOnSameSession: sid === activeSessionIdRef.current,
+          preserveExistingOnError: true,
+        });
+      },
+      togglePinSession: performPinToggle,
+      renameSession: performRename,
+      toggleArchiveSession: performArchiveToggle,
+      deleteSession: performDelete,
+      exportSession: performExport,
+      compactActiveSession: handleCompactActive,
+      refreshHistorySessions: refreshSessionsWithFilter,
+    }),
+    [
+      handleCompactActive,
+      loadSession,
+      performArchiveToggle,
+      performDelete,
+      performExport,
+      performPinToggle,
+      performRename,
+      refreshSessionsWithFilter,
+      startNewChat,
+    ],
+  );
 
   const activeQueueKey = queueKeyForSession(activeSessionId);
   const activeQueuedPrompts = queuesBySession[activeQueueKey] ?? [];
@@ -1223,15 +1888,58 @@ function AgentDrawerImpl({
       !sending,
   );
   const isZhLocaleFlag = isZhLocale(locale);
+  const savedScroll = store.getSnapshot().scrollStateBySession[activeKey];
+
+  if (!isWorkspace && !open && !hasEverOpenedRef.current) {
+    return <></>;
+  }
+
+  const isHiddenDrawer = !isWorkspace && !open;
 
   return (
     <>
+      {!isWorkspace && open && (
+        <button
+          type="button"
+          aria-label={t('core.agent.drawer.close')}
+          data-testid="agent-drawer-backdrop"
+          className="rh-drawer-backdrop"
+          onClick={onClose}
+        />
+      )}
       <aside
-        className={isWorkspace ? 'rh-drawer is-primary-stage' : 'rh-drawer'}
+        className={
+          isWorkspace
+            ? 'rh-drawer is-primary-stage'
+            : isHiddenDrawer
+              ? 'rh-drawer is-hidden'
+              : 'rh-drawer'
+        }
+        style={
+          !isWorkspace
+            ? ({ '--rh-drawer-live-w': `${effectiveDrawerWidthPx}px` } as React.CSSProperties)
+            : undefined
+        }
+        hidden={isHiddenDrawer}
+        aria-hidden={isHiddenDrawer || undefined}
         aria-label={t('core.agent.drawer.title')}
-        data-testid="agent-drawer"
+        data-testid={isHiddenDrawer ? 'agent-drawer-hidden' : 'agent-drawer'}
         data-mode={mode}
       >
+        {!isWorkspace && !isHiddenDrawer && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t('agent.drawer.resizeHandle')}
+            title={t('agent.drawer.resizeHandle')}
+            data-testid="agent-drawer-resize-handle"
+            data-dragging={resizingDrawer ? 'true' : 'false'}
+            onPointerDown={handleResizePointerDown}
+            onDoubleClick={handleResizeDoubleClick}
+            className="rh-drawer-resize-handle"
+          />
+        )}
+
         <AgentDrawerHeader
           isWorkspace={isWorkspace}
           view={view}
@@ -1241,9 +1949,12 @@ function AgentDrawerImpl({
           editingTitle={editingTitle}
           titleDraft={titleDraft}
           renamingTitle={renamingTitle}
+          compacting={compacting}
           titleInputRef={titleInputRef}
           hideDesktopNewChat={hideDesktopNewChat}
+          hideDesktopHistoryToggle={hideDesktopHistoryToggle}
           mobileHeaderLeft={mobileHeaderLeft}
+          desktopHeaderLeft={desktopHeaderLeft}
           unreadCron={unreadCron}
           resolvedActiveFlow={resolvedActiveFlow}
           rescueContext={rescueContext}
@@ -1255,6 +1966,8 @@ function AgentDrawerImpl({
           onCancelInlineRename={cancelInlineRename}
           onCommitInlineRename={() => void commitInlineRename()}
           onStartNewChat={startNewChat}
+          onCompactActive={() => void handleCompactActive()}
+          onDismissExportBanner={() => showTransientBanner('')}
           onExpandToWorkspace={onExpandToWorkspace}
           onClose={onClose}
           onDismissRescueContext={() => setRescueContext(null)}
@@ -1265,104 +1978,102 @@ function AgentDrawerImpl({
           <div
             className={
               isWorkspace
-                ? 'mx-auto flex min-h-0 w-full max-w-[680px] flex-1 flex-col overflow-hidden px-5 py-3'
+                ? 'mx-auto flex min-h-0 w-full max-w-[780px] flex-1 flex-col overflow-hidden px-5 py-3'
                 : 'flex min-h-0 flex-1 flex-col overflow-hidden'
             }
           >
             <Suspense fallback={null}>
               <LazyAgentHistoryView
-                sessions={sessions}
+                sessions={historySessions}
+                runningRunsBySession={runningRunsBySession}
                 hosts={hosts}
                 activeSessionId={activeSessionId}
                 unreadCronCount={unreadCron}
                 categoryFilter={historyCategory}
                 searchQuery={historyQuery}
                 showArchived={historyShowArchived}
-                compacting={compacting}
                 busySessionId={busyHistorySessionId}
+                errorMessage={historyError}
                 locale={locale}
+                onDismissError={() => setHistoryError('')}
                 onSelectSession={(sid) => {
-                  void loadSession(sid, { preserveRunningOnSameSession: sid === activeSessionIdRef.current });
+                  setHistoryError('');
+                  void loadSession(sid, {
+                    preserveRunningOnSameSession: sid === activeSessionIdRef.current,
+                    preserveExistingOnError: true,
+                  });
                   setView('chat');
                 }}
-                onCategoryChange={setHistoryCategory}
-                onSearchChange={setHistoryQuery}
-                onShowArchivedChange={setHistoryShowArchived}
-                onCompactActive={handleCompactActive}
+                onCategoryChange={(cat) => {
+                  externalFilterRef.current = null;
+                  setHistoryCategory(cat);
+                }}
+                onSearchChange={(q) => {
+                  externalFilterRef.current = null;
+                  setHistoryQuery(q);
+                }}
+                onShowArchivedChange={(show) => {
+                  externalFilterRef.current = null;
+                  setHistoryShowArchived(show);
+                }}
                 onPinToggle={(s) => {
                   if (busyHistorySessionId) return;
                   setBusyHistorySessionId(s.id);
-                  void AgentApi.updateSession({ sessionId: s.id, pinned: !s.pinned })
-                    .then(() => refreshSessions())
-                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                  setHistoryError('');
+                  void performPinToggle(s)
+                    .catch((e) => {
+                      const msg = e instanceof Error ? e.message : String(e);
+                      setHistoryError(msg);
+                      setStreamError(msg);
+                    })
                     .finally(() => setBusyHistorySessionId(''));
                 }}
                 onRename={(sid, title) => {
                   if (busyHistorySessionId) return;
                   setBusyHistorySessionId(sid);
-                  void AgentApi.renameSession(sid, title)
-                    .then(() => refreshSessions())
-                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                  setHistoryError('');
+                  void performRename(sid, title)
+                    .catch((e) => {
+                      const msg = e instanceof Error ? e.message : String(e);
+                      setHistoryError(msg);
+                      setStreamError(msg);
+                    })
                     .finally(() => setBusyHistorySessionId(''));
                 }}
                 onArchiveToggle={(s) => {
                   if (busyHistorySessionId) return;
                   setBusyHistorySessionId(s.id);
-                  void AgentApi.updateSession({ sessionId: s.id, archived: !s.archived })
-                    .then(() => refreshSessions())
-                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
+                  setHistoryError('');
+                  void performArchiveToggle(s)
+                    .catch((e) => {
+                      const msg = e instanceof Error ? e.message : String(e);
+                      setHistoryError(msg);
+                      setStreamError(msg);
+                    })
                     .finally(() => setBusyHistorySessionId(''));
                 }}
                 onDelete={(sid) => {
                   if (busyHistorySessionId) return;
                   setBusyHistorySessionId(sid);
-                  if (sid === activeSessionIdRef.current) {
-                    discardPendingStreamDeltas();
-                    sendEpochRef.current += 1;
-                    pendingNewChatSendRef.current = false;
-                    interruptingSendRef.current = false;
-                    streamingRunIdRef.current = '';
-                    setStreamingRunId('');
-                    sendingRef.current = false;
-                    setSending(false);
-                  }
-                  void AgentApi.deleteSession(sid)
-                    .then(() => {
-                      updateQueues((prev) => {
-                        if (!(sid in prev)) return prev;
-                        const copy = { ...prev };
-                        delete copy[sid];
-                        return copy;
-                      });
-                      setPausedQueueSessions((prev) => (prev[sid] ? { ...prev, [sid]: false } : prev));
-                      if (sid === activeSessionIdRef.current) {
-                        lastHydratedSharedSessionIdRef.current = '';
-                        setActiveSessionIdSynced('');
-                        setMessages([]);
-                        setTruncatedNotice(null);
-                      }
-                      void refreshSessions();
+                  setHistoryError('');
+                  void performDelete(sid)
+                    .catch((e) => {
+                      const msg = e instanceof Error ? e.message : String(e);
+                      setHistoryError(msg);
+                      setStreamError(msg);
                     })
-                    .catch((e) => setStreamError(e instanceof Error ? e.message : String(e)))
                     .finally(() => setBusyHistorySessionId(''));
                 }}
                 onExport={async (sid, fmt) => {
                   if (busyHistorySessionId) return;
                   setBusyHistorySessionId(sid);
+                  setHistoryError('');
                   try {
-                    const res = await AgentApi.exportSession(sid, fmt);
-                    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-                      void navigator.clipboard.writeText(res.content).catch(() => {});
-                    }
-                    setExportBanner(
-                      translate(locale, 'core.agent.drawer.exportedNotice', {
-                        filename: res.filename,
-                        count: res.content.length,
-                      }),
-                    );
-                    setTimeout(() => setExportBanner(''), 3000);
+                    await performExport(sid, fmt);
                   } catch (e) {
-                    setStreamError(e instanceof Error ? e.message : String(e));
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setHistoryError(msg);
+                    setStreamError(msg);
                   } finally {
                     setBusyHistorySessionId('');
                   }
@@ -1395,10 +2106,22 @@ function AgentDrawerImpl({
                   messages={displayMessages}
                   credentials={credentials ?? localCredentials}
                   promptSeed={pendingSeedCard}
-                  streaming={Boolean(streamingRunId)}
+                  streaming={Boolean(streamingRunId) || sending}
                   streamError={streamError}
+                  restoreScrollNonce={restoreScrollNonce}
+                  initialScrollTop={savedScroll && !savedScroll.isAtBottom ? savedScroll.scrollTop : undefined}
+                  onScrollSnapshot={handleScrollSnapshot}
                   locale={locale}
                   onCopy={handleCopyMessage}
+                  onRegenerate={handleStableRegenerate}
+                  onDismissStreamError={() => setStreamError('')}
+                  onRetryLastTurn={
+                    messages.length > 0
+                      ? () => {
+                          void handleRetryLastTurn();
+                        }
+                      : undefined
+                  }
                   onRewind={handleStableRewind}
                   onFork={handleStableFork}
                   onSelectQuickPrompt={handleSelectQuickPrompt}
@@ -1474,6 +2197,7 @@ function AgentDrawerImpl({
               onSteerNow={handleComposerSteerNow}
               onSendQueuedNow={handleComposerSendQueuedNow}
               onEditQueued={handleComposerEditQueued}
+              onMoveQueued={handleComposerMoveQueued}
               onRemoveQueued={handleComposerRemoveQueued}
               onClearQueue={handleComposerClearQueue}
               onSendNextQueued={handleComposerSendNextQueued}
@@ -1508,7 +2232,7 @@ function AgentDrawerImpl({
       />
     </>
   );
-}
+});
 
 export const AgentDrawer = memo(AgentDrawerImpl);
 AgentDrawer.displayName = 'AgentDrawer';

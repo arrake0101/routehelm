@@ -243,6 +243,7 @@ export interface AgentSession {
   setupKey?: string;
   compactedSummary?: string;
   messageCount: number;
+  activeRunId?: string;
   createdAt: string;
   updatedAt: string;
 }
