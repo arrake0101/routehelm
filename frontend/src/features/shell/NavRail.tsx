@@ -2,6 +2,8 @@ import {
   ActivityIcon,
   BotIcon,
   CommandIcon,
+  GaugeIcon,
+  RouteIcon,
   SearchIcon,
   ServerIcon,
   SettingsIcon,
@@ -15,7 +17,16 @@ import { memo } from 'react';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
-export type ActiveRoute = 'hosts' | 'agent' | 'monitor' | 'workflows' | 'subscriptions' | 'proxy' | 'settings';
+export type ActiveRoute =
+  | 'hosts'
+  | 'agent'
+  | 'monitor'
+  | 'workflows'
+  | 'subscriptions'
+  | 'speedtest'
+  | 'routetrace'
+  | 'proxy'
+  | 'settings';
 
 export interface ActiveSessionItem {
   sessionId: string;
@@ -215,6 +226,26 @@ function NavRailImpl({
           onIntent={onPrefetchRoute ? () => onPrefetchRoute('subscriptions') : undefined}
           icon={<Share2Icon className="h-4 w-4 shrink-0" />}
           testId="nav-subscriptions"
+        />
+        <RailItem
+          expanded={expanded}
+          label={tFallback('core.shell.nav.speedtest', '节点测速', 'Speedtest')}
+          active={activeRoute === 'speedtest'}
+          ariaCurrent={activeRoute === 'speedtest' ? 'page' : undefined}
+          onClick={() => onSelectRoute('speedtest')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('speedtest') : undefined}
+          icon={<GaugeIcon className="h-4 w-4 shrink-0" />}
+          testId="nav-speedtest"
+        />
+        <RailItem
+          expanded={expanded}
+          label={tFallback('core.shell.nav.routetrace', '线路轨迹', 'Route Trace')}
+          active={activeRoute === 'routetrace'}
+          ariaCurrent={activeRoute === 'routetrace' ? 'page' : undefined}
+          onClick={() => onSelectRoute('routetrace')}
+          onIntent={onPrefetchRoute ? () => onPrefetchRoute('routetrace') : undefined}
+          icon={<RouteIcon className="h-4 w-4 shrink-0" />}
+          testId="nav-routetrace"
         />
         <RailItem
           expanded={expanded}

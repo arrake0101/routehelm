@@ -96,6 +96,7 @@ import {
 import { Titlebar, type TitlebarFlowDirBadge } from '@/features/shell/Titlebar';
 import type { ProxySubViewId } from '@/features/proxy/ProxyWorkbench';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
+import type { RouteTraceViewMode, SpeedtestSubTabId } from '@/lib/speedtest-types';
 import type { ActiveFlowMeta, FlowWorkspaceProps } from '@/features/flow/FlowWorkspace';
 import type { FlowAskAgentPayload, FlowWorkspaceSeed } from '@/features/flow/flowUtils';
 import type { AgentContextRef, AgentContextSeed } from '@/lib/agent-types';
@@ -130,6 +131,14 @@ const loadSubscriptionWorkbench = () =>
   import('@/features/subscription/SubscriptionWorkbench').then((m) => ({
     default: m.SubscriptionWorkbench,
   }));
+const loadSpeedtestWorkbench = () =>
+  import('@/features/speedtest/SpeedtestWorkbench').then((m) => ({
+    default: m.SpeedtestWorkbench,
+  }));
+const loadRouteTraceWorkbench = () =>
+  import('@/features/speedtest/RouteTraceWorkbench').then((m) => ({
+    default: m.RouteTraceWorkbench,
+  }));
 const loadProxyWorkbench = () =>
   import('@/features/proxy/ProxyWorkbench').then((m) => ({
     default: m.ProxyWorkbench,
@@ -154,6 +163,8 @@ const loadAntiKillGuardModal = () =>
 const LazyMonitorDashboard = lazy(loadMonitorDashboard);
 const LazyFlowWorkspace = lazy(loadFlowWorkspace);
 const LazySubscriptionWorkbench = lazy(loadSubscriptionWorkbench);
+const LazySpeedtestWorkbench = lazy(loadSpeedtestWorkbench);
+const LazyRouteTraceWorkbench = lazy(loadRouteTraceWorkbench);
 const LazyProxyWorkbench = lazy(loadProxyWorkbench);
 const LazySettingsWorkspace = lazy(loadSettingsWorkspace);
 const LazyAgentWorkspacePanel = lazy(loadAgentWorkspacePanel);
@@ -171,6 +182,10 @@ export function prefetchRouteWorkspace(route: ActiveRoute): void {
     void loadFlowWorkspace().catch(() => {});
   } else if (route === 'subscriptions') {
     void loadSubscriptionWorkbench().catch(() => {});
+  } else if (route === 'speedtest') {
+    void loadSpeedtestWorkbench().catch(() => {});
+  } else if (route === 'routetrace') {
+    void loadRouteTraceWorkbench().catch(() => {});
   } else if (route === 'proxy') {
     void loadProxyWorkbench().catch(() => {});
   } else if (route === 'settings') {
@@ -350,6 +365,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
   const [subscriptionTab, setSubscriptionTab] = useState<SubscriptionTabKey>('nodes');
   const [subscriptionTabNonce, setSubscriptionTabNonce] = useState(0);
+  const [speedtestTab, setSpeedtestTab] = useState<SpeedtestSubTabId>('live');
+  const [speedtestNodeId, setSpeedtestNodeId] = useState<string>('');
+  const [routeTraceView, setRouteTraceView] = useState<RouteTraceViewMode>('dual');
+  const [routeTraceTargetId, setRouteTraceTargetId] = useState<string>('');
   const [proxyStatus, setProxyStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [proxyView, setProxyView] = useState<ProxySubViewId>('overview');
   const [proxyViewNonce, setProxyViewNonce] = useState(0);
@@ -516,7 +535,11 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, []);
 
   useEffect(() => {
-    if (activeRoute !== 'subscriptions' && !(activeRoute === 'settings' && settingsTab === 'probeHub')) {
+    if (
+      activeRoute !== 'subscriptions' &&
+      activeRoute !== 'speedtest' &&
+      !(activeRoute === 'settings' && settingsTab === 'probeHub')
+    ) {
       return;
     }
     let active = true;
@@ -862,6 +885,22 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setSubscriptionTabNonce((v) => v + 1);
         }
         setActiveRoute('subscriptions');
+      } else if (route === 'speedtest') {
+        if (tab === 'live' || tab === 'schedules' || tab === 'logs') {
+          setSpeedtestTab(tab);
+        }
+        if (nodeId) {
+          setSpeedtestNodeId(nodeId);
+        }
+        setActiveRoute('speedtest');
+      } else if (route === 'routetrace') {
+        if (tab === 'dual' || tab === 'return' || tab === 'outbound') {
+          setRouteTraceView(tab);
+        }
+        if (hostId || nodeId) {
+          setRouteTraceTargetId(hostId || nodeId);
+        }
+        setActiveRoute('routetrace');
       } else if (route === 'proxy') {
         if (
           tab === 'overview' ||
@@ -1863,6 +1902,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setActiveRoute('hosts');
     } else if (action === 'route:workflows') setActiveRoute('workflows');
     else if (action === 'route:subscriptions') setActiveRoute('subscriptions');
+    else if (action === 'route:speedtest') setActiveRoute('speedtest');
+    else if (action === 'route:routetrace') setActiveRoute('routetrace');
     else if (action === 'route:proxy') setActiveRoute('proxy');
     else if (action.startsWith('flow:template:') || action.startsWith('workflow:template:')) {
       const rawTpl = action.startsWith('flow:template:')
@@ -2338,6 +2379,72 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     initialTab={subscriptionTab}
                     onJumpToHost={handleJumpToHost}
                     onAskAgentForProfile={handleSubscriptionAskAgent}
+                  />
+                </Suspense>
+              )}
+              {activeRoute === 'speedtest' && (
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazySpeedtestWorkbench
+                    locale={effectiveLocale}
+                    hosts={subscriptionHosts}
+                    initialTab={speedtestTab}
+                    initialNodeId={speedtestNodeId}
+                    onJumpToRouteTrace={(_targetType, targetId) => {
+                      setRouteTraceTargetId(targetId);
+                      setActiveRoute('routetrace');
+                    }}
+                    onAskAgent={({ prompt, hostIds }) => {
+                      setAgentSeed({
+                        nonce: nextAgentSeedNonce(),
+                        hostIds: hostIds ?? [],
+                        contextRefs: [],
+                        prompt,
+                      });
+                      setAgentOpen(true);
+                    }}
+                  />
+                </Suspense>
+              )}
+              {activeRoute === 'routetrace' && (
+                <Suspense
+                  fallback={
+                    <div
+                      className="flex flex-1 items-center justify-center gap-2 p-6 text-[12px] text-[var(--rh-text-muted)]"
+                      data-testid="workspace-lazy-fallback"
+                    >
+                      <Loader2 className="h-4 w-4 animate-spin text-[var(--rh-primary)]" />
+                      <span>{translate(effectiveLocale, 'core.shell.lazyLoading')}</span>
+                    </div>
+                  }
+                >
+                  <LazyRouteTraceWorkbench
+                    locale={effectiveLocale}
+                    initialView={routeTraceView}
+                    initialTargetId={routeTraceTargetId}
+                    onJumpToSpeedtest={(nodeId) => {
+                      setSpeedtestNodeId(nodeId);
+                      setSpeedtestTab('live');
+                      setActiveRoute('speedtest');
+                    }}
+                    onAskAgent={({ prompt, hostIds }) => {
+                      setAgentSeed({
+                        nonce: nextAgentSeedNonce(),
+                        hostIds: hostIds ?? [],
+                        contextRefs: [],
+                        prompt,
+                      });
+                      setAgentOpen(true);
+                    }}
                   />
                 </Suspense>
               )}

@@ -52,6 +52,9 @@ func init() {
 	application.RegisterEvent[any]("proxy:log")
 	application.RegisterEvent[any]("proxy:connections")
 	application.RegisterEvent[any]("proxy:kernel_progress")
+	application.RegisterEvent[any]("speedtest:progress")
+	application.RegisterEvent[any]("speedtest:queue")
+	application.RegisterEvent[any]("routetrace:progress")
 }
 
 type trayMenuLabels struct {
@@ -253,6 +256,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			application.NewService(deps.SubscriptionSvc),
 			application.NewService(deps.ProxySvc),
 			application.NewService(deps.ProbeSvc),
+			application.NewService(deps.SpeedtestSvc),
 			application.NewService(deps.UpdaterSvc),
 		},
 		Assets: application.AssetOptions{

@@ -1663,6 +1663,9 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 	var v *vault.Vault
 	dataDir := strings.TrimSpace(req.DataDir)
 	if a.deps != nil {
+		if a.deps.SpeedtestSvc != nil {
+			a.deps.SpeedtestSvc.WaitForNICIdle(ctx, 30*time.Second)
+		}
 		v = a.deps.Vault
 		if dataDir == "" {
 			dataDir = a.deps.Paths.DataDir
@@ -1854,6 +1857,102 @@ func (a flowProbeAdapter) VerifyCFSMMonitorHeartbeat(ctx context.Context, req fl
 		TroubleshootHints: res.TroubleshootHints,
 		Error:             res.Error,
 	}, err
+}
+
+func (a flowProbeAdapter) RunNodeSpeedtestBatch(ctx context.Context, req flow.FlowNodeSpeedtestRequest) (flow.FlowNodeSpeedtestResult, error) {
+	if a.deps == nil || a.deps.SpeedtestSvc == nil || a.deps.Store == nil {
+		return flow.FlowNodeSpeedtestResult{}, errors.New("speedtest service unavailable")
+	}
+	mode := normalizeSpeedtestMode(req.Mode)
+	targetIDs := make([]string, 0)
+	seen := make(map[string]bool)
+	addID := func(id string) {
+		c := strings.TrimSpace(id)
+		if c != "" && !seen[c] {
+			seen[c] = true
+			targetIDs = append(targetIDs, c)
+		}
+	}
+	for _, nid := range req.NodeIDs {
+		addID(nid)
+	}
+	if len(targetIDs) == 0 {
+		allNodes, err := a.deps.Store.ListProxyNodes(ctx)
+		if err != nil {
+			return flow.FlowNodeSpeedtestResult{}, err
+		}
+		hostSet := make(map[string]bool)
+		if hid := strings.TrimSpace(req.HostID); hid != "" && hid != "local" {
+			hostSet[hid] = true
+		}
+		for _, hid := range req.HostIDs {
+			if c := strings.TrimSpace(hid); c != "" && c != "local" {
+				hostSet[c] = true
+			}
+		}
+		for _, n := range allNodes {
+			if n.Status == "disabled" || n.Status == "dead" || n.Tier == "disabled" {
+				continue
+			}
+			if len(hostSet) > 0 {
+				if hostSet[n.HostID] {
+					addID(n.ID)
+				}
+				continue
+			}
+			if n.SourceType == "self_hosted" {
+				addID(n.ID)
+			}
+		}
+	}
+
+	out := flow.FlowNodeSpeedtestResult{
+		Mode:       mode,
+		TotalNodes: len(targetIDs),
+		Items:      make([]flow.FlowNodeSpeedtestItem, 0, len(targetIDs)),
+	}
+	for _, nid := range targetIDs {
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		trig := strings.TrimSpace(req.TriggerSource)
+		if trig == "" {
+			trig = "flow"
+		}
+		dto, _ := a.deps.SpeedtestSvc.RunSpeedtestContext(ctx, RunSpeedtestRequest{
+			NodeID:         nid,
+			Mode:           mode,
+			TargetGroup:    req.TargetGroup,
+			CustomProbeURL: req.CustomProbeURL,
+			UploadEnabled:  req.UploadEnabled,
+			TriggerSource:  trig,
+			QuotaBreakPct:  req.QuotaBreakPct,
+		})
+		if dto.SkippedQuota {
+			out.Skipped++
+		} else if dto.Reachable {
+			out.Reachable++
+		}
+		out.Items = append(out.Items, flow.FlowNodeSpeedtestItem{
+			NodeID:            dto.NodeID,
+			NodeName:          dto.NodeName,
+			HostID:            dto.HostID,
+			Protocol:          dto.Protocol,
+			Mode:              dto.Mode,
+			Reachable:         dto.Reachable,
+			SkippedQuota:      dto.SkippedQuota,
+			IdleRTTMs:         dto.IdleRTTMs,
+			JitterMs:          dto.JitterMs,
+			LossPct:           dto.LossPct,
+			SustainedDownMbps: dto.SustainedDownMbps,
+			BufferbloatDownMs: dto.BufferbloatDownMs,
+			SustainedUpMbps:   dto.SustainedUpMbps,
+			BytesUsed:         dto.BytesUsed,
+			Error:             dto.Error,
+		})
+	}
+	out.Summary = fmt.Sprintf("Single-flight speedtest (%s): %d/%d reachable, %d quota-skipped", strings.ToUpper(mode), out.Reachable, out.TotalNodes, out.Skipped)
+	return out, nil
 }
 
 // --- 7. flow.AgentJudgePort adapter -> internal/agent (Read-only Judge) ---

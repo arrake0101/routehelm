@@ -1,0 +1,3064 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RouteHelm — 「节点测速」与「线路轨迹」独立双面板 Demo</title>
+  <link rel="stylesheet" href="../../tokens.css" />
+  <style>
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      max-width: 100%;
+      min-height: 100vh;
+      background: var(--rh-bg-canvas);
+      color: var(--rh-text-primary);
+      font-family: var(--rh-font-sans);
+      font-size: 13px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      overflow-x: hidden;
+    }
+
+    button, select, input {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+    }
+
+    .mono {
+      font-family: var(--rh-font-mono);
+      font-variant-ligatures: none;
+      font-variant-numeric: tabular-nums;
+    }
+
+    :root, [data-theme="light"] {
+      --st-down: #0f5e59;
+      --st-down-soft: rgba(15, 94, 89, 0.10);
+      --st-up: #1f4e5f;
+      --st-up-soft: rgba(31, 78, 95, 0.10);
+    }
+
+    [data-theme="dark"] {
+      --st-down: #34d399;
+      --st-down-soft: rgba(52, 211, 153, 0.13);
+      --st-up: #7dd3fc;
+      --st-up-soft: rgba(125, 211, 252, 0.13);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      min-height: 100vh;
+      width: 100%;
+    }
+
+    .titlebar {
+      min-height: 36px;
+      padding: 4px 12px;
+      background: var(--rh-bg-subtle);
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .titlebar-left,
+    .titlebar-right {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .brand-crumb {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--rh-text-primary);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .brand-crumb span {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .panel-switcher {
+      display: inline-flex;
+      flex-wrap: wrap;
+      gap: 3px;
+      padding: 2px;
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-muted);
+      border: 1px solid var(--rh-border-default);
+      max-width: 100%;
+    }
+
+    .panel-switch-btn {
+      height: 25px;
+      padding: 0 10px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--rh-text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .panel-switch-btn.is-active {
+      background: var(--rh-bg-surface);
+      border-color: var(--rh-border-default);
+      color: var(--rh-text-primary);
+      font-weight: 600;
+      box-shadow: var(--rh-shadow-card);
+    }
+
+    .mutex-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-surface);
+      font-size: 11px;
+      color: var(--rh-text-secondary);
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .mutex-pill.is-busy {
+      border-color: var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+      font-weight: 600;
+    }
+
+    .shell-body {
+      flex: 1;
+      display: flex;
+      min-width: 0;
+      min-height: 0;
+      position: relative;
+    }
+
+    /* Left Primary NavRail: 2 Separated Orthogonal Icons (节点测速 & 线路轨迹) */
+    .nav-rail {
+      width: 52px;
+      min-width: 52px;
+      background: var(--rh-bg-subtle);
+      border-right: 1px solid var(--rh-border-subtle);
+      padding: 10px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      flex-shrink: 0;
+    }
+
+    .rail-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      align-items: center;
+    }
+
+    .rail-divider {
+      width: 24px;
+      height: 1px;
+      background: var(--rh-border-default);
+      margin: 2px 0;
+    }
+
+    .rail-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--rh-text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .rail-btn:hover {
+      background: var(--rh-bg-muted);
+      color: var(--rh-text-primary);
+    }
+
+    .rail-btn.is-active {
+      background: var(--rh-bg-surface);
+      border-color: var(--rh-border-default);
+      color: var(--rh-text-primary);
+      box-shadow: var(--rh-shadow-card);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: var(--rh-radius-sm);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      color: var(--rh-text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 18px;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .badge-ok {
+      border-color: var(--rh-success-border);
+      background: var(--rh-success-soft);
+      color: var(--rh-success);
+    }
+    .badge-warn {
+      border-color: var(--rh-warning-border);
+      background: var(--rh-warning-soft);
+      color: var(--rh-warning);
+    }
+    .badge-danger {
+      border-color: var(--rh-danger-border);
+      background: var(--rh-danger-soft);
+      color: var(--rh-danger);
+    }
+    .badge-primary {
+      border-color: var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-surface);
+      color: var(--rh-text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .btn:hover {
+      background: var(--rh-bg-subtle);
+    }
+
+    .btn-primary {
+      background: var(--rh-primary);
+      border-color: var(--rh-primary);
+      color: var(--rh-text-on-primary);
+      font-weight: 600;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.92;
+      background: var(--rh-primary);
+    }
+
+    .btn-danger {
+      background: var(--rh-danger-soft);
+      border-color: var(--rh-danger-border);
+      color: var(--rh-danger);
+      font-weight: 600;
+    }
+
+    .select-box {
+      height: 28px;
+      padding: 0 8px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid var(--rh-border-default);
+      background: var(--rh-bg-input);
+      color: var(--rh-text-primary);
+      font-size: 12px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .seg-group {
+      display: inline-flex;
+      flex-wrap: wrap;
+      padding: 2px;
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-subtle);
+      border: 1px solid var(--rh-border-subtle);
+      max-width: 100%;
+    }
+
+    .seg-btn {
+      height: 24px;
+      padding: 0 9px;
+      border-radius: var(--rh-radius-sm);
+      border: none;
+      background: transparent;
+      color: var(--rh-text-secondary);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .seg-btn.is-active {
+      background: var(--rh-bg-surface);
+      color: var(--rh-text-primary);
+      font-weight: 600;
+      box-shadow: var(--rh-shadow-card);
+    }
+
+    .switch-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 28px;
+      padding: 0 9px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-subtle);
+      font-size: 11.5px;
+      color: var(--rh-text-secondary);
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .switch-label input {
+      margin: 0;
+      accent-color: var(--st-down);
+    }
+
+    .workspace-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--rh-bg-canvas);
+      container-type: inline-size;
+    }
+
+    .pane-header {
+      padding: 10px 15px 0;
+      background: var(--rh-bg-surface);
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .pane-header-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .sub-tabs {
+      display: flex;
+      gap: 18px;
+      overflow-x: auto;
+    }
+
+    .sub-tab {
+      padding: 5px 2px 8px;
+      border: none;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--rh-text-muted);
+      font-size: 12.5px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .sub-tab.is-active {
+      color: var(--rh-text-primary);
+      border-bottom-color: var(--rh-text-primary);
+      font-weight: 600;
+    }
+
+    .content-scroll {
+      flex: 1;
+      padding: 12px 15px 24px;
+      max-width: 1080px;
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      min-width: 0;
+    }
+
+    .card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-lg);
+      padding: 11px 13px;
+      box-shadow: var(--rh-shadow-card);
+      min-width: 0;
+    }
+
+    .table-card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-lg);
+      box-shadow: var(--rh-shadow-card);
+      overflow: hidden;
+    }
+
+    .filter-toolbar {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-surface);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .table-scroll {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    .data-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      text-align: left;
+    }
+
+    .data-table th {
+      padding: 7px 8px;
+      background: var(--rh-bg-subtle);
+      color: var(--rh-text-secondary);
+      font-weight: 600;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      white-space: nowrap;
+    }
+
+    .data-table td {
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    .data-table tr:last-child td {
+      border-bottom: none;
+    }
+
+    .data-table tr.is-selected-row {
+      background: var(--rh-primary-soft);
+    }
+
+    .data-table tr.is-detour-hop {
+      background: var(--rh-danger-soft);
+    }
+
+    .data-table tr.is-premium-hop {
+      background: var(--rh-success-soft);
+    }
+
+    .queue-bar {
+      padding: 7px 11px;
+      border-radius: var(--rh-radius-md);
+      background: var(--st-down-soft);
+      border: 1px solid var(--rh-border-default);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .st-controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .st-controls-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+    }
+
+    .route-path-bar {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--rh-text-muted);
+    }
+
+    .stats-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .stat-card {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-lg);
+      padding: 9px 11px;
+      box-shadow: var(--rh-shadow-card);
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .stat-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 11px;
+      color: var(--rh-text-muted);
+      font-weight: 500;
+    }
+
+    .stat-value-row {
+      display: flex;
+      align-items: baseline;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .stat-num {
+      font-size: 20px;
+      font-weight: 600;
+      line-height: 1.05;
+      letter-spacing: -0.02em;
+      color: var(--rh-text-primary);
+    }
+
+    .stat-unit {
+      font-size: 11.5px;
+      color: var(--rh-text-muted);
+    }
+
+    .ping-strip-svg {
+      flex: 1;
+      min-width: 34px;
+      height: 16px;
+      margin-left: 4px;
+      color: var(--rh-text-muted);
+    }
+
+    .stat-sub {
+      font-size: 10.5px;
+      color: var(--rh-text-muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .directions-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .dir-col {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .dir-panel {
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-lg);
+      box-shadow: var(--rh-shadow-card);
+      padding: 12px 14px 0;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 168px;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .dir-panel.is-skipped {
+      padding-bottom: 12px;
+      border-style: dashed;
+      background: var(--rh-bg-subtle);
+      justify-content: center;
+      align-items: flex-start;
+      gap: 6px;
+    }
+
+    .dir-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .dir-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--rh-text-secondary);
+      margin: 0;
+    }
+
+    .speed-readout {
+      margin-top: 4px;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    .speed-big {
+      font-size: 31px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: -0.03em;
+      color: var(--rh-text-primary);
+    }
+
+    .speed-unit {
+      font-size: 13px;
+      color: var(--rh-text-muted);
+      font-weight: 500;
+    }
+
+    .chart-box {
+      position: relative;
+      width: calc(100% + 28px);
+      margin-left: -14px;
+      height: 78px;
+      margin-top: 6px;
+    }
+
+    .chart-box svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .marker-tag {
+      position: absolute;
+      right: 10px;
+      transform: translateY(-100%);
+      padding-bottom: 2px;
+      font-size: 10.5px;
+      font-weight: 600;
+      color: var(--rh-text-secondary);
+      pointer-events: none;
+      display: none;
+    }
+
+    .dir-substats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 9px;
+    }
+
+    /* Dedicated Panel 2: Side-by-Side Dual-Direction Route Grid */
+    .dual-route-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 10px;
+      min-width: 0;
+    }
+
+    .dual-route-col {
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-surface);
+      overflow: hidden;
+      min-width: 0;
+    }
+
+    .dual-route-head {
+      padding: 8px 10px;
+      background: var(--rh-bg-subtle);
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .rtt-bar-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .rtt-bar-track {
+      width: 48px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--rh-bg-muted);
+      overflow: hidden;
+      display: inline-block;
+      vertical-align: middle;
+    }
+
+    .rtt-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--st-down);
+    }
+
+    .rtt-bar-fill.is-warn {
+      background: var(--rh-warning);
+    }
+
+    .rtt-bar-fill.is-danger {
+      background: var(--rh-danger);
+    }
+
+    @container (max-width: 760px) {
+      .dual-route-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .stats-grid-4 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .directions-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    @container (max-width: 420px) {
+      .dir-substats {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    /* Right 376px Agent Drawer */
+    .agent-drawer {
+      width: 376px;
+      min-width: 376px;
+      background: var(--rh-bg-surface);
+      border-left: 1px solid var(--rh-border-default);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+      z-index: 30;
+    }
+
+    .agent-head {
+      height: 40px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .agent-stream {
+      flex: 1;
+      padding: 11px 12px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-height: calc(100vh - 184px);
+    }
+
+    .msg-user {
+      align-self: flex-end;
+      max-width: 90%;
+      padding: 7px 11px;
+      border-radius: 12px 12px 3px 12px;
+      background: var(--rh-bg-subtle);
+      border: 1px solid var(--rh-border-subtle);
+      font-size: 12px;
+      color: var(--rh-text-primary);
+    }
+
+    .msg-agent {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      font-size: 12px;
+      color: var(--rh-text-primary);
+      min-width: 0;
+    }
+
+    .chat-st-card {
+      border: 1px solid var(--rh-border-default);
+      border-radius: var(--rh-radius-lg);
+      background: var(--rh-bg-canvas);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .chat-st-top {
+      padding: 8px 10px;
+      background: var(--rh-bg-subtle);
+      border-bottom: 1px solid var(--rh-border-subtle);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11.5px;
+    }
+
+    .chat-st-steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 4px;
+      padding: 7px 10px 0;
+      font-size: 10.5px;
+    }
+
+    .step-pill {
+      padding: 3px 6px;
+      border-radius: var(--rh-radius-sm);
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      color: var(--rh-text-muted);
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .step-pill.is-running {
+      border-color: var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+      font-weight: 600;
+    }
+
+    .step-pill.is-done {
+      border-color: var(--rh-success-border);
+      background: var(--rh-success-soft);
+      color: var(--rh-success);
+    }
+
+    .chat-st-metrics {
+      display: grid;
+      grid-template-columns: 1.15fr 1fr;
+      gap: 7px;
+      padding: 8px 10px;
+    }
+
+    .chat-mini-box {
+      padding: 7px 9px;
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .chat-curve-box {
+      margin: 0 10px 9px;
+      padding: 8px 10px 0;
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      overflow: hidden;
+      position: relative;
+    }
+
+    .chat-svg-wrap {
+      position: relative;
+      width: calc(100% + 20px);
+      margin-left: -10px;
+      height: 54px;
+      margin-top: 4px;
+      color: var(--st-down);
+    }
+
+    .chat-svg-wrap svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .chat-hop-list {
+      padding: 7px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+    }
+
+    .chat-hop-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: var(--rh-radius-sm);
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-subtle);
+      min-width: 0;
+    }
+
+    .chat-hop-left {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .chat-verdict-box {
+      padding: 9px 10px;
+      border-radius: var(--rh-radius-md);
+      background: var(--rh-bg-surface);
+      border: 1px solid var(--rh-border-default);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      line-height: 1.5;
+      font-size: 12px;
+    }
+
+    .agent-footer {
+      padding: 9px 11px;
+      border-top: 1px solid var(--rh-border-subtle);
+      background: var(--rh-bg-surface);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .quick-prompts {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .prompt-chip {
+      padding: 5px 8px;
+      border-radius: var(--rh-radius-md);
+      border: 1px solid var(--rh-primary-border);
+      background: var(--rh-primary-soft);
+      color: var(--rh-brand-text);
+      font-size: 11.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .prompt-chip:hover {
+      background: var(--rh-bg-muted);
+    }
+
+    @media (max-width: 980px) {
+      .agent-drawer {
+        display: none;
+      }
+      .agent-drawer.is-mobile-open {
+        display: flex;
+        position: fixed;
+        top: 36px;
+        right: 0;
+        bottom: 0;
+        width: min(376px, 100vw);
+        min-width: 0;
+        box-shadow: var(--rh-shadow-drawer);
+      }
+    }
+
+    @media (max-width: 520px) {
+      .nav-rail {
+        display: none;
+      }
+      .content-scroll {
+        padding: 10px;
+      }
+      .pane-header {
+        padding: 8px 10px 0;
+      }
+      .speed-big {
+        font-size: 26px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="titlebar-left">
+        <span class="brand-crumb">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="flex-shrink:0;" aria-hidden="true">
+            <path d="M2.5 12a6.5 6.5 0 1 1 11 0"/><path d="M8 8.5l3.2-3.2"/><circle cx="8" cy="8.5" r="1.1"/>
+          </svg>
+          <span>RouteHelm · 独立双面板拆分 Demo</span>
+        </span>
+
+        <!-- Quick Top Switcher mirroring the 2 separated NavRail panels -->
+        <div class="panel-switcher" role="tablist" aria-label="两个独立面板切换">
+          <button type="button" class="panel-switch-btn is-active" id="topBtnPanelSpeed" role="tab" aria-selected="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="flex-shrink:0;"><path d="M2.5 12a6.5 6.5 0 1 1 11 0"/><path d="M8 8.5l3.2-3.2"/><circle cx="8" cy="8.5" r="1.1"/></svg>
+            <span>面板 1：节点测速</span>
+          </button>
+          <button type="button" class="panel-switch-btn" id="topBtnPanelRoute" role="tab" aria-selected="false">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" style="flex-shrink:0;"><circle cx="3" cy="12.5" r="1.8"/><circle cx="8" cy="3.5" r="1.8"/><circle cx="13" cy="11.5" r="1.8"/><path d="M4.2 11l2.7-5.8M9.3 5l2.6 4.9"/></svg>
+            <span>面板 2：线路轨迹</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="titlebar-right">
+        <span class="mutex-pill" id="globalMutexPill" title="同一时刻全局只准 1 个节点独占物理网卡测速">
+          <span>全局网卡单飞锁：空闲</span>
+        </span>
+        <button type="button" class="btn" id="btnToggleAgent" aria-label="切换右侧 AI 助手抽屉">
+          <span>AI 助手</span>
+          <span class="mono" style="font-size:10.5px;color:var(--rh-text-muted);">Ctrl+J</span>
+        </button>
+        <button type="button" class="btn" id="btnThemeToggle" aria-label="切换亮暗主题">
+          <span id="themeBtnText">暗色主题</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="shell-body">
+      <!-- Left Primary NavRail: 2 Distinct Independent Panels -->
+      <nav class="nav-rail" aria-label="主导航">
+        <div class="rail-group">
+          <button type="button" class="rail-btn" title="主机工作台" aria-label="主机工作台">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="12" height="4.5" rx="1"/><rect x="2" y="9" width="12" height="4.5" rx="1"/></svg>
+          </button>
+          <button type="button" class="rail-btn" title="流程编排" aria-label="流程编排">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9.5" y="9" width="4.5" height="4.5" rx="1"/><path d="M6.5 4.75h2.5a1.5 1.5 0 0 1 1.5 1.5V9"/></svg>
+          </button>
+          <button type="button" class="rail-btn" title="节点与订阅" aria-label="节点与订阅">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="4" cy="4" r="1.8"/><circle cx="12" cy="4" r="1.8"/><circle cx="8" cy="12" r="1.8"/><path d="M5.5 5l1.8 5.3M10.5 5L8.7 10.3"/></svg>
+          </button>
+
+          <div class="rail-divider" aria-hidden="true"></div>
+
+          <!-- Independent Panel 1: 节点测速 -->
+          <button type="button" class="rail-btn is-active" id="railBtnSpeed" title="节点测速面板 (speed.skk.moe 单线程默认 · 定时与日志)" aria-label="节点测速面板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2.5 12a6.5 6.5 0 1 1 11 0"/><path d="M8 8.5l3.2-3.2"/><circle cx="8" cy="8.5" r="1.1"/></svg>
+          </button>
+
+          <!-- Independent Panel 2: 线路轨迹 -->
+          <button type="button" class="rail-btn" id="railBtnRoute" title="线路轨迹面板 (VPS 主机与节点去回程真实跳点 + AI 验真)" aria-label="线路轨迹面板">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="3" cy="12.5" r="1.8"/><circle cx="8" cy="3.5" r="1.8"/><circle cx="13" cy="11.5" r="1.8"/><path d="M4.2 11l2.7-5.8M9.3 5l2.6 4.9"/></svg>
+          </button>
+        </div>
+      </nav>
+
+      <!-- ===================================================================
+           INDEPENDENT PANEL 1: 节点测速 (PURE PROXYNODE SPEEDTEST WORKBENCH)
+           =================================================================== -->
+      <main class="workspace-main" id="panelSpeedtest" aria-label="节点测速独立面板">
+        <div class="pane-header">
+          <div class="pane-header-top">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;">
+              <strong style="font-size:14px;">节点测速</strong>
+              <span class="badge badge-primary">专注代理节点带宽与膨胀 (自建 · 机场订阅 · 住宅跳板链)</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+              <span class="badge">默认 <span class="mono">Single</span> (单线程) · 全局单飞禁并发</span>
+            </div>
+          </div>
+
+          <div class="sub-tabs" role="tablist" aria-label="节点测速子页">
+            <button type="button" class="sub-tab is-active" id="stTabLive">实时测速</button>
+            <button type="button" class="sub-tab" id="stTabCron">定时测速计划 (2)</button>
+            <button type="button" class="sub-tab" id="stTabLogs">测速历史日志</button>
+          </div>
+        </div>
+
+        <div class="content-scroll">
+          <div class="queue-bar hidden" id="queueBanner">
+            <span id="queueBannerText">全局单飞锁排队中...</span>
+            <button type="button" class="btn" id="btnClearQueue" style="height:23px;padding:0 8px;font-size:11px;">清空等待队列</button>
+          </div>
+
+          <!-- Speedtest Sub-Tab 1: Live Speedtest -->
+          <div id="stPaneLive" style="display:flex;flex-direction:column;gap:11px;min-width:0;">
+            <section class="table-card" aria-label="可测速代理节点列表">
+              <div class="filter-toolbar">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;min-width:0;">
+                  <div class="seg-group" role="group" aria-label="节点类型筛选">
+                    <button type="button" class="seg-btn is-active" data-st-scope="all">全部节点 (5)</button>
+                    <button type="button" class="seg-btn" data-st-scope="self">自建主机节点 (3)</button>
+                    <button type="button" class="seg-btn" data-st-scope="sub">外部订阅 (1)</button>
+                    <button type="button" class="seg-btn" data-st-scope="res">住宅跳板链 (1)</button>
+                  </div>
+
+                  <select class="select-box" id="selStHostFilter" aria-label="按关联主机过滤节点">
+                    <option value="all">按主机筛选：全部</option>
+                    <option value="jp-tokyo-01">主机：JP-Tokyo-01 (2 节点)</option>
+                    <option value="jp-osaka-02">主机：JP-Osaka-02 (1 节点)</option>
+                  </select>
+                </div>
+
+                <button type="button" class="btn" id="btnBatchQueueDemo" style="height:26px;font-size:11.5px;">
+                  <span>顺序单飞排队测当前列表</span>
+                </button>
+              </div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>节点名称</th>
+                      <th>来源与协议链路</th>
+                      <th>空载 / 抖动</th>
+                      <th>单流稳态</th>
+                      <th>满载膨胀</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="speedNodesBody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card" aria-label="speed.skk.moe 同构测速控制台">
+              <div class="st-controls-row">
+                <div class="st-controls-group">
+                  <button type="button" class="btn btn-primary" id="btnStartActiveNode" style="height:30px;padding:0 13px;">
+                    <span id="txtStartActiveNode">开始测速</span>
+                  </button>
+
+                  <span style="font-size:12.5px;">
+                    当前节点：<strong class="mono" id="activeNodeLabel">JP-Tokyo-01-VLESS</strong>
+                  </span>
+
+                  <div class="seg-group" role="group" aria-label="并发模式">
+                    <button type="button" class="seg-btn is-active" id="btnModeSingle">Single (默认单线程)</button>
+                    <button type="button" class="seg-btn" id="btnModeMulti">Multi (多线程)</button>
+                  </div>
+                </div>
+
+                <div class="st-controls-group">
+                  <label class="switch-label">
+                    <input type="checkbox" id="chkUpload" />
+                    <span>测上行</span>
+                  </label>
+
+                  <select class="select-box" id="selTargetCdn" aria-label="公共靶站组">
+                    <option value="Cloudflare Global">靶站: Cloudflare Global</option>
+                    <option value="CacheFly Anycast">靶站: CacheFly Anycast</option>
+                  </select>
+
+                  <button type="button" class="btn" id="btnJumpToRouteFromSpeed" title="跳到「线路轨迹」面板查看该节点的去回程真实跳点">
+                    <span>查看该目标线路轨迹</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="route-path-bar">
+                <span id="activeNodeChain">测速链路：物理网卡直连 → JP-Tokyo-01-VLESS (:443) → Cloudflare Global</span>
+                <span class="badge" id="activePhaseBadge">就绪 · 默认单线程</span>
+              </div>
+            </section>
+
+            <section class="stats-grid-4" aria-label="延迟与响应指标">
+              <div class="stat-card">
+                <div class="stat-label"><span>空载延迟 (Idle)</span><span class="mono">40x</span></div>
+                <div class="stat-value-row">
+                  <span class="stat-num mono" id="valIdleLatency">--</span>
+                  <span class="stat-unit">ms</span>
+                  <svg class="ping-strip-svg" viewBox="0 0 40 1" preserveAspectRatio="none">
+                    <path id="pathIdleStrip" d="" fill="currentColor" />
+                  </svg>
+                </div>
+                <div class="stat-sub">首包热身丢弃 · 取中位数</div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-label">
+                  <span>抖动 (Jitter)</span>
+                  <span id="badgeLoss" class="badge badge-ok" style="padding:0 5px;font-size:10px;">丢包 0.0%</span>
+                </div>
+                <div class="stat-value-row">
+                  <span class="stat-num mono" id="valJitter">--</span>
+                  <span class="stat-unit">ms</span>
+                </div>
+                <div class="stat-sub">相邻样本绝对差均值</div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-label"><span>Warm TTFB</span></div>
+                <div class="stat-value-row">
+                  <span class="stat-num mono" id="valWarmTtfb">--</span>
+                  <span class="stat-unit">ms</span>
+                </div>
+                <div class="stat-sub" id="subColdTtfb">冷握手 TTFB: -- ms</div>
+              </div>
+
+              <div class="stat-card">
+                <div class="stat-label"><span>单次耗流</span><span class="mono" id="valDuration">0.0 s</span></div>
+                <div class="stat-value-row">
+                  <span class="stat-num mono" id="valTotalTraffic">0.0</span>
+                  <span class="stat-unit">MB</span>
+                </div>
+                <div class="stat-sub">1.5s 预热 · ±4% 稳态早停</div>
+              </div>
+            </section>
+
+            <section class="directions-grid" aria-label="上下行吞吐曲线">
+              <div class="dir-col">
+                <div class="dir-panel">
+                  <div>
+                    <div class="dir-head">
+                      <h2 class="dir-title">
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="var(--st-down)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 1.5v9M2.5 7l3.5 3.5L9.5 7"/></svg>
+                        <span>下载带宽 (Download)</span>
+                      </h2>
+                      <span class="badge" id="downModeTag">Single (默认单线程)</span>
+                    </div>
+                    <div class="speed-readout">
+                      <span class="speed-big mono" id="valDownSpeed">--</span>
+                      <span class="speed-unit">Mbps</span>
+                    </div>
+                  </div>
+
+                  <div class="chart-box" style="color: var(--st-down);">
+                    <svg viewBox="0 0 100 40" preserveAspectRatio="none">
+                      <defs>
+                        <linearGradient id="gradDown" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0" stop-color="currentColor" stop-opacity="0.40" />
+                          <stop offset="1" stop-color="currentColor" stop-opacity="0.03" />
+                        </linearGradient>
+                      </defs>
+                      <line x1="0" y1="40" x2="100" y2="40" stroke="var(--rh-border-subtle)" stroke-width="1" vector-effect="non-scaling-stroke" />
+                      <path id="areaDown" d="" fill="url(#gradDown)" />
+                      <path id="lineDown" d="" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                      <line id="markerLineDown" x1="0" y1="0" x2="100" y2="0" stroke="var(--rh-text-muted)" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke" style="display:none;" />
+                    </svg>
+                    <span class="marker-tag" id="markerTagDown"></span>
+                  </div>
+                </div>
+
+                <div class="dir-substats">
+                  <div class="stat-card">
+                    <div class="stat-label">
+                      <span>满载延迟 (200ms 采样)</span>
+                      <span class="badge" id="badgeDownBloat" style="padding:0 5px;font-size:10px;">待测</span>
+                    </div>
+                    <div class="stat-value-row">
+                      <span class="stat-num mono" id="valDownLoaded">--</span>
+                      <span class="stat-unit">ms</span>
+                    </div>
+                    <div class="stat-sub">跑满带宽时缓冲膨胀</div>
+                  </div>
+
+                  <div class="stat-card">
+                    <div class="stat-label"><span>稳态结果 (Sustained)</span></div>
+                    <div class="stat-value-row">
+                      <span class="stat-num mono" id="valDownSustained">--</span>
+                      <span class="stat-unit">Mbps</span>
+                    </div>
+                    <div class="stat-sub">5s 非对称截尾均值</div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="dir-col">
+                <div class="dir-panel is-skipped" id="panelUploadSkipped">
+                  <span class="badge badge-primary">省流默认关闭</span>
+                  <strong style="font-size:12.5px;">默认仅测「延迟 + 单线程下载」</strong>
+                  <span style="font-size:11.5px;color:var(--rh-text-secondary);">
+                    勾选「测上行」后追加自适应 ~1s POST 块远端 ACK 压测。
+                  </span>
+                  <button type="button" class="btn" id="btnEnableUploadInline" style="height:26px;">开启上行测速</button>
+                </div>
+
+                <div class="dir-panel hidden" id="panelUploadActive">
+                  <div>
+                    <div class="dir-head">
+                      <h2 class="dir-title">
+                        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="var(--st-up)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="transform:rotate(180deg);"><path d="M6 1.5v9M2.5 7l3.5 3.5L9.5 7"/></svg>
+                        <span>上传带宽 (Upload)</span>
+                      </h2>
+                      <span class="badge">远端 HTTP ACK</span>
+                    </div>
+                    <div class="speed-readout">
+                      <span class="speed-big mono" id="valUpSpeed">--</span>
+                      <span class="speed-unit">Mbps</span>
+                    </div>
+                  </div>
+
+                  <div class="chart-box" style="color: var(--st-up);">
+                    <svg viewBox="0 0 100 40" preserveAspectRatio="none">
+                      <defs>
+                        <linearGradient id="gradUp" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="0" stop-color="currentColor" stop-opacity="0.40" />
+                          <stop offset="1" stop-color="currentColor" stop-opacity="0.03" />
+                        </linearGradient>
+                      </defs>
+                      <line x1="0" y1="40" x2="100" y2="40" stroke="var(--rh-border-subtle)" stroke-width="1" vector-effect="non-scaling-stroke" />
+                      <path id="areaUp" d="" fill="url(#gradUp)" />
+                      <path id="lineUp" d="" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+                      <line id="markerLineUp" x1="0" y1="0" x2="100" y2="0" stroke="var(--rh-text-muted)" stroke-width="1.2" stroke-dasharray="4 3" vector-effect="non-scaling-stroke" style="display:none;" />
+                    </svg>
+                  </div>
+                </div>
+
+                <div class="dir-substats" id="substatsUpload" style="opacity:0.55;">
+                  <div class="stat-card">
+                    <div class="stat-label"><span>上传满载延迟</span><span class="badge">未启用</span></div>
+                    <div class="stat-value-row"><span class="stat-num mono" id="valUpLoaded">--</span><span class="stat-unit">ms</span></div>
+                    <div class="stat-sub">上行队列堆积程度</div>
+                  </div>
+                  <div class="stat-card">
+                    <div class="stat-label"><span>上行稳态 (Sustained)</span></div>
+                    <div class="stat-value-row"><span class="stat-num mono" id="valUpSustained">--</span><span class="stat-unit">Mbps</span></div>
+                    <div class="stat-sub">默认跳过省流</div>
+                  </div>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- Speedtest Sub-Tab 2: Cron Schedules -->
+          <div id="stPaneCron" class="hidden" style="display:flex;flex-direction:column;gap:11px;min-width:0;">
+            <section class="card">
+              <div class="st-controls-row" style="padding-bottom:9px;border-bottom:1px solid var(--rh-border-subtle);">
+                <div style="display:flex;flex-direction:column;gap:3px;">
+                  <strong style="font-size:13px;">定时测速巡检计划（直调内部 <span class="mono">app.speedtest</span>）</strong>
+                  <span style="font-size:12px;color:var(--rh-text-secondary);">
+                    默认锁定 <span class="mono">Single</span> 单线程省流模式，触发时自动进入全局网卡单飞队列，绝不并发抢带宽。
+                  </span>
+                </div>
+                <label class="switch-label">
+                  <input type="checkbox" checked />
+                  <span>主机月流量 &ge; 85% 自动熔断</span>
+                </label>
+              </div>
+              <div class="table-scroll" style="margin-top:8px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>计划名称</th>
+                      <th>Cron 表达式</th>
+                      <th>目标节点</th>
+                      <th>默认策略</th>
+                      <th>状态</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td><strong>晚高峰主力抗拥塞巡检</strong></td>
+                      <td><span class="mono">30 21 * * *</span></td>
+                      <td>主力自建 + 静态住宅链 (3)</td>
+                      <td><span class="badge">Single · 关上行</span></td>
+                      <td><span class="badge badge-ok">已启用</span></td>
+                      <td><button type="button" class="btn" id="btnTriggerEveningCron" style="height:24px;font-size:11px;">模拟触发单飞排队</button></td>
+                    </tr>
+                    <tr>
+                      <td><strong>午间闲时基线采样</strong></td>
+                      <td><span class="mono">30 12 * * *</span></td>
+                      <td>全部节点 (5)</td>
+                      <td><span class="badge">Single · 关上行</span></td>
+                      <td><span class="badge badge-ok">已启用</span></td>
+                      <td><button type="button" class="btn" id="btnTriggerNoonCron" style="height:24px;font-size:11px;">模拟触发单飞排队</button></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- Speedtest Sub-Tab 3: Historical Speed Logs -->
+          <div id="stPaneLogs" class="hidden" style="display:flex;flex-direction:column;gap:11px;min-width:0;">
+            <section class="card">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-bottom:9px;border-bottom:1px solid var(--rh-border-subtle);">
+                <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                  <strong style="font-size:13px;">节点测速历史日志（午间 vs 晚高峰对比）</strong>
+                  <select class="select-box" id="selLogFilter" aria-label="筛选节点日志">
+                    <option value="all">全部节点日志</option>
+                    <option value="node-jp-vless">JP-Tokyo-01-VLESS</option>
+                    <option value="node-jp-osaka-bad">JP-Osaka-Budget-02</option>
+                    <option value="node-hk-sub">HK-IEPL-Hy2-03</option>
+                    <option value="node-us-res">US-ISP-Residential-04</option>
+                  </select>
+                </div>
+                <button type="button" class="btn btn-primary" id="btnAskAiSpeedLogs" style="height:27px;font-size:11.5px;">
+                  让 AI 分析晚高峰掉速日志
+                </button>
+              </div>
+              <div class="table-scroll" style="padding-top:6px;">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>时间</th>
+                      <th>节点名称</th>
+                      <th>触发来源</th>
+                      <th>模式</th>
+                      <th>空载 / 抖动</th>
+                      <th>单流稳态</th>
+                      <th>满载膨胀</th>
+                      <th>耗流</th>
+                    </tr>
+                  </thead>
+                  <tbody id="allLogsBody"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+        </div>
+      </main>
+
+      <!-- ===================================================================
+           INDEPENDENT PANEL 2: 线路轨迹 (DEDICATED REAL ROUTE TRACE & AI VERDICT)
+           =================================================================== -->
+      <main class="workspace-main hidden" id="panelRouteTrace" aria-label="线路轨迹独立面板">
+        <div class="pane-header" style="padding-bottom:10px;">
+          <div class="pane-header-top">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0;">
+              <strong style="font-size:14px;">线路轨迹</strong>
+              <span class="badge badge-primary">专注 VPS 主机 (含未建节点新购裸机) 与节点入口的去回程真实跳点验真</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+              <span class="badge">零耗流 (&lt; 50 KB) · 物理网卡去程 + 只读 SSH 回程</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="content-scroll">
+          <!-- Route Targets Table (First-Screen Clean! Supports Bare VPS Hosts & Node Entries) -->
+          <section class="table-card" aria-label="线路探测目标列表">
+            <div class="filter-toolbar">
+              <div class="seg-group" role="group" aria-label="线路目标筛选">
+                <button type="button" class="seg-btn is-active" data-rt-scope="all">全部线路目标 (5)</button>
+                <button type="button" class="seg-btn" data-rt-scope="vps">自建 VPS 主机 (3 · 支持双向去回程，含裸机)</button>
+                <button type="button" class="seg-btn" data-rt-scope="entry">外部订阅 / 跳板链入口 (2)</button>
+              </div>
+
+              <label class="switch-label" title="送云端大模型前自动掩码第1~2跳家庭宽带末段，100%保留骨干跳与海缆 RTT">
+                <input type="checkbox" id="chkPrivacyMask" checked />
+                <span>家庭 IP 末段脱敏送 AI</span>
+              </label>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>目标主机 / 节点入口</th>
+                    <th>探测能力</th>
+                    <th>去程实际跑线</th>
+                    <th>回程实际跑线 (决定 90% 下载体验)</th>
+                    <th>直连 RTT</th>
+                    <th>操作</th>
+                  </tr>
+                </thead>
+                <tbody id="routeTargetsBody"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- First-Screen Hop-by-Hop Trajectory Inspector (Supports Side-by-Side Dual Compare!) -->
+          <section class="card" aria-label="真实逐跳路由轨迹详情">
+            <div class="st-controls-row" style="padding-bottom:9px;border-bottom:1px solid var(--rh-border-subtle);">
+              <div class="st-controls-group">
+                <strong style="font-size:13px;">真实逐跳轨迹：</strong>
+                <strong class="mono" style="font-size:13px;" id="rtActiveTitle">JP-Tokyo-01</strong>
+
+                <div class="seg-group" role="group" aria-label="轨迹视图切换">
+                  <button type="button" class="seg-btn is-active" id="btnRtModeDual">去回程并排对比</button>
+                  <button type="button" class="seg-btn" id="btnRtModeReturn">仅看回程 (VPS → 本机)</button>
+                  <button type="button" class="seg-btn" id="btnRtModeOutbound">仅看去程 (本机 → 目标)</button>
+                </div>
+              </div>
+
+              <div class="st-controls-group">
+                <button type="button" class="btn" id="btnRunRouteTrace">
+                  <span id="txtRunRouteTrace">实测重新抓轨迹</span>
+                </button>
+                <button type="button" class="btn btn-primary" id="btnAskAiRouteDiagnosis">
+                  <span>将真实轨迹交给 AI 诊断线路</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Dual Side-by-Side View (Outbound Left vs Return Right) -->
+            <div id="rtDualWrap" class="dual-route-grid">
+              <div class="dual-route-col">
+                <div class="dual-route-head">
+                  <strong>去程轨迹 (本机物理网卡 → 目标)</strong>
+                  <span class="badge" id="rtDualOutBadge">电信 163 → 日本 IIJ</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>跳</th>
+                        <th>跳点 IP</th>
+                        <th>骨干网 / ASN</th>
+                        <th>延迟 / 阶跃</th>
+                        <th>丢包判别</th>
+                      </tr>
+                    </thead>
+                    <tbody id="rtDualOutBody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="dual-route-col">
+                <div class="dual-route-head">
+                  <strong>回程轨迹 (远端 VPS → 本机真实宽带)</strong>
+                  <span class="badge badge-ok" id="rtDualRetBadge">全程 59.43 电信 CN2 GIA</span>
+                </div>
+                <div class="table-scroll">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>跳</th>
+                        <th>跳点 IP</th>
+                        <th>骨干网 / ASN</th>
+                        <th>延迟 / 阶跃</th>
+                        <th>丢包判别</th>
+                      </tr>
+                    </thead>
+                    <tbody id="rtDualRetBody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Single Full-Width Detailed View -->
+            <div id="rtSingleWrap" class="hidden" style="margin-top:9px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:8px;">
+                <span class="badge badge-ok" id="rtSingleGradeBadge">回程 59.43 电信 CN2 GIA</span>
+                <span style="font-size:11.5px;color:var(--rh-text-secondary);" id="rtSingleHint">只读 SSH 远端向本机真实宽带网段发包</span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>跳</th>
+                      <th>真实跳点 IP</th>
+                      <th>ASN 与实际骨干网</th>
+                      <th>路由节点归属位置</th>
+                      <th>延迟与跨海阶跃</th>
+                      <th>丢包与 CoPP 防误判</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rtSingleBody"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- RIGHT 376px AGENT DRAWER (SHARED ACROSS BOTH PANELS) -->
+      <aside class="agent-drawer" id="agentDrawer" aria-label="AI 运维助手抽屉">
+        <div class="agent-head">
+          <div style="display:flex;align-items:center;gap:6px;">
+            <strong style="font-size:12.5px;">AI 运维助手</strong>
+            <span class="badge badge-primary">双面板实时联动</span>
+          </div>
+          <button type="button" class="btn" id="btnCloseDrawer" style="height:24px;padding:0 7px;font-size:11px;">收起</button>
+        </div>
+
+        <div class="agent-stream" id="agentStream"></div>
+
+        <div class="agent-footer">
+          <div style="font-size:11px;color:var(--rh-text-muted);">点选体验：AI 抓轨迹验线路（自动切轨迹面板）或跑单飞测速：</div>
+          <div class="quick-prompts">
+            <button type="button" class="prompt-chip" id="btnChatDiagnoseBare">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" style="flex-shrink:0;"><path d="M2.5 2l7 4-7 4V2z"/></svg>
+              <span>[轨迹] 验新买裸机 US-LA-NewBuy 回程是不是真 9929</span>
+            </button>
+            <button type="button" class="prompt-chip" id="btnChatDiagnoseOsaka">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" style="flex-shrink:0;"><path d="M2.5 2l7 4-7 4V2z"/></svg>
+              <span>[轨迹] 查大阪机 JP-Osaka-02 实际跑什么线 (拆穿绕美西)</span>
+            </button>
+            <button type="button" class="prompt-chip" id="btnChatTestResidential">
+              <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.7" style="flex-shrink:0;"><path d="M2.5 2l7 4-7 4V2z"/></svg>
+              <span>[测速] 测住宅跳板节点 US-ISP-Residential-04 单流速度</span>
+            </button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      /* =====================================================================
+       * PANEL 1 DATA: Pure Runnable ProxyNodes for「节点测速」Panel
+       * ===================================================================== */
+      var SPEED_NODES = [
+        {
+          id: 'node-jp-vless',
+          routeTargetId: 'rt-jp-tokyo',
+          scope: 'self',
+          name: 'JP-Tokyo-01-VLESS',
+          sourceLabel: '自建节点',
+          sourceCls: 'badge-ok',
+          hostId: 'jp-tokyo-01',
+          hostName: 'JP-Tokyo-01',
+          protoChain: 'VLESS (:443)',
+          fullPath: '物理网卡直连 → JP-Tokyo-01-VLESS (:443)',
+          idleMs: 36,
+          jitterSpike: 2.2,
+          lossPct: 0.0,
+          coldTtfbMs: 218,
+          warmTtfbMs: 52,
+          singleDownMbps: 518,
+          multiDownMbps: 642,
+          upMbps: 295,
+          loadedDeltaMs: 18,
+          logs: [
+            { time: '12-07 21:30', src: '晚高峰定时', cls: 'badge-primary', mode: 'Single', idle: '38ms / 1.8ms', down: '496 Mbps', delta: 22, mb: '44.1 MB' },
+            { time: '12-07 12:30', src: '午间基线', cls: 'badge', mode: 'Single', idle: '35ms / 1.2ms', down: '518 Mbps', delta: 16, mb: '46.0 MB' }
+          ]
+        },
+        {
+          id: 'node-jp-anytls',
+          routeTargetId: 'rt-jp-tokyo',
+          scope: 'self',
+          name: 'JP-Tokyo-01-AnyTLS',
+          sourceLabel: '自建节点',
+          sourceCls: 'badge-ok',
+          hostId: 'jp-tokyo-01',
+          hostName: 'JP-Tokyo-01',
+          protoChain: 'AnyTLS (:8443)',
+          fullPath: '物理网卡直连 → JP-Tokyo-01-AnyTLS (:8443)',
+          idleMs: 39,
+          jitterSpike: 2.6,
+          lossPct: 0.0,
+          coldTtfbMs: 234,
+          warmTtfbMs: 58,
+          singleDownMbps: 486,
+          multiDownMbps: 596,
+          upMbps: 280,
+          loadedDeltaMs: 21,
+          logs: [
+            { time: '12-07 21:32', src: '晚高峰定时', cls: 'badge-primary', mode: 'Single', idle: '40ms / 2.0ms', down: '472 Mbps', delta: 24, mb: '41.8 MB' }
+          ]
+        },
+        {
+          id: 'node-jp-osaka-bad',
+          routeTargetId: 'rt-jp-osaka',
+          scope: 'self',
+          name: 'JP-Osaka-Budget-02',
+          sourceLabel: '自建节点',
+          sourceCls: 'badge-warn',
+          hostId: 'jp-osaka-02',
+          hostName: 'JP-Osaka-02',
+          protoChain: 'VLESS (:443)',
+          fullPath: '物理网卡直连 → JP-Osaka-Budget-02 (:443)',
+          idleMs: 226,
+          jitterSpike: 44.0,
+          lossPct: 6.5,
+          coldTtfbMs: 612,
+          warmTtfbMs: 254,
+          singleDownMbps: 28,
+          multiDownMbps: 145,
+          upMbps: 34,
+          loadedDeltaMs: 286,
+          logs: [
+            { time: '12-07 21:40', src: '晚高峰手动', cls: 'badge', mode: 'Single', idle: '228ms / 31.5ms', down: '26 Mbps', delta: 292, mb: '6.4 MB' },
+            { time: '12-07 12:35', src: '午间基线', cls: 'badge', mode: 'Single', idle: '214ms / 12.1ms', down: '84 Mbps', delta: 165, mb: '15.2 MB' }
+          ]
+        },
+        {
+          id: 'node-hk-sub',
+          routeTargetId: 'rt-hk-sub',
+          scope: 'sub',
+          name: 'HK-IEPL-Hy2-03',
+          sourceLabel: '外部订阅',
+          sourceCls: 'badge-primary',
+          hostId: '',
+          hostName: '机场订阅源',
+          protoChain: 'Hy2 (:443)',
+          fullPath: '物理网卡直连 → HK-IEPL-Hy2-03 (QUIC)',
+          idleMs: 28,
+          jitterSpike: 38,
+          lossPct: 1.8,
+          coldTtfbMs: 185,
+          warmTtfbMs: 46,
+          singleDownMbps: 92,
+          multiDownMbps: 340,
+          upMbps: 110,
+          loadedDeltaMs: 245,
+          logs: [
+            { time: '12-07 21:35', src: '晚高峰定时', cls: 'badge-primary', mode: 'Single', idle: '31ms / 18.4ms', down: '88 Mbps', delta: 256, mb: '18.2 MB' }
+          ]
+        },
+        {
+          id: 'node-us-res',
+          routeTargetId: 'rt-us-res',
+          scope: 'res',
+          name: 'US-ISP-Residential-04',
+          sourceLabel: '住宅跳板链',
+          sourceCls: 'badge-warn',
+          hostId: '',
+          hostName: '跳板: JP-Tokyo-01',
+          protoChain: 'SOCKS5 跳板链',
+          fullPath: '物理网卡 → JP-Tokyo-01-VLESS (中转) → US-ISP-Residential-04',
+          idleMs: 142,
+          jitterSpike: 6.2,
+          lossPct: 0.0,
+          coldTtfbMs: 410,
+          warmTtfbMs: 168,
+          singleDownMbps: 174,
+          multiDownMbps: 215,
+          upMbps: 108,
+          loadedDeltaMs: 32,
+          logs: [
+            { time: '12-07 21:33', src: '晚高峰定时', cls: 'badge-primary', mode: 'Single', idle: '144ms / 3.1ms', down: '171 Mbps', delta: 34, mb: '21.5 MB' }
+          ]
+        }
+      ];
+
+      /* =====================================================================
+       * PANEL 2 DATA: Dedicated VPS Hosts (incl. Bare VPS) & Entries for「线路轨迹」Panel
+       * ===================================================================== */
+      var ROUTE_TARGETS = [
+        {
+          id: 'rt-jp-tokyo',
+          scope: 'vps',
+          name: 'JP-Tokyo-01',
+          kindBadge: '自建 VPS (绑 2 节点)',
+          kindCls: 'badge-ok',
+          canReturn: true,
+          rttMs: '36.4 ms',
+          outShort: '电信 163 → 日本 IIJ',
+          outCls: 'badge',
+          retShort: '全程 59.43 电信 CN2 GIA',
+          retCls: 'badge-ok',
+          verdictTitle: '半程精品线（去普通 163 + 回程真 CN2 GIA）· 极高性价比主力直连机',
+          verdictLine1: '去程走广州电信 163 普通骨干 (202.97 / AS4134) 直飞日本 IIJ (AS2497)，未绕美欧；最关键的回程从东京 POP 起全程走 59.43.* (AS4809 电信 CN2 GIA) 直落上海转深圳，下载与流媒体 90% 流量享精品队列。',
+          verdictLine2: '去程第 4 跳 (202.97.94.138) 虽显示 60% 丢包，但第 5~7 跳及终点均为 0% 丢包，已确认属骨干路由器控制面 ICMP 限速 (CoPP 假丢包)，不影响真实吞吐；东海海缆物理阶跃仅 +25.4 ms。',
+          verdictAction: '晚高峰抗拥塞极强。建议设为日常直连主力机，同时兼任静态住宅节点的优质前置中转跳板。',
+          outboundHops: [
+            { hop: '01', ipRaw: '192.168.50.1', ipMasked: '192.168.*.*', asn: 'LAN', tag: '本地网关', tagCls: 'badge', geo: '本机物理网卡直出 (绕过 TUN)', rtt: 0.8, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '113.108.182.1', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '深圳电信城域', tagCls: 'badge', geo: '中国 广东深圳 电信宽带接入', rtt: 4.1, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '03', ipRaw: '202.97.94.89', ipMasked: '202.97.94.89', asn: 'AS4134', tag: '电信 163 骨干', tagCls: 'badge', geo: '中国 广东广州 国际出口汇聚', rtt: 8.6, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '04', ipRaw: '202.97.94.138', ipMasked: '202.97.94.138', asn: 'AS4134', tag: '电信 163 出口', tagCls: 'badge', geo: '中国 广东广州 国际出口核心', rtt: 9.8, jump: '', loss: '60.0%', lossNote: 'ICMP 假丢包', rowCls: '' },
+            { hop: '05', ipRaw: '58.138.80.129', ipMasked: '58.138.80.129', asn: 'AS2497', tag: '日本 IIJ 骨干', tagCls: 'badge-primary', geo: '日本 东京 IIJ 国际互联口', rtt: 35.2, jump: '+25.4ms 东海', loss: '0.0%', lossNote: '后续 0% 无损', rowCls: '' },
+            { hop: '06', ipRaw: '45.76.211.84', ipMasked: '45.76.211.84', asn: 'AS20473', tag: '东京机房落地', tagCls: 'badge-ok', geo: '日本 东京 VPS 宿主机', rtt: 36.5, jump: '', loss: '0.0%', lossNote: '端到端 0 丢包', rowCls: '' }
+          ],
+          returnHops: [
+            { hop: '01', ipRaw: '45.76.208.1', ipMasked: '45.76.208.1', asn: 'AS20473', tag: '东京机房网关', tagCls: 'badge', geo: '日本 东京 VPS 机房上联', rtt: 0.9, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '59.43.246.197', ipMasked: '59.43.246.197', asn: 'AS4809', tag: '电信 CN2 GIA', tagCls: 'badge-ok', geo: '日本 东京 CN2 精品海外 POP', rtt: 2.3, jump: '', loss: '0.0%', lossNote: '进 59.43 精品', rowCls: 'is-premium-hop' },
+            { hop: '03', ipRaw: '59.43.187.73', ipMasked: '59.43.187.73', asn: 'AS4809', tag: '电信 CN2 GIA', tagCls: 'badge-ok', geo: '中国 上海 CN2 海缆登陆站', rtt: 27.6, jump: '+25.3ms 沪日', loss: '0.0%', lossNote: '精品跨海无损', rowCls: 'is-premium-hop' },
+            { hop: '04', ipRaw: '59.43.130.118', ipMasked: '59.43.130.118', asn: 'AS4809', tag: '电信 CN2 GIA', tagCls: 'badge-ok', geo: '中国 广东广州 CN2 省级核心', rtt: 33.8, jump: '', loss: '0.0%', lossNote: '全程 GIA', rowCls: 'is-premium-hop' },
+            { hop: '05', ipRaw: '59.43.38.54', ipMasked: '59.43.38.54', asn: 'AS4809', tag: '电信 CN2 GIA', tagCls: 'badge-ok', geo: '中国 广东深圳 CN2 城域下联', rtt: 35.4, jump: '', loss: '0.0%', lossNote: '直落深圳', rowCls: 'is-premium-hop' },
+            { hop: '06', ipRaw: '113.108.182.45', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '本机真实宽带', tagCls: 'badge-primary', geo: '中国 广东深圳 本机公网出口', rtt: 36.4, jump: '', loss: '0.0%', lossNote: '端到端 0 丢包', rowCls: '' }
+          ]
+        },
+        {
+          id: 'rt-us-la-bare',
+          scope: 'vps',
+          name: 'US-LA-NewBuy',
+          kindBadge: '新购裸 VPS (未建节点先验货)',
+          kindCls: 'badge-primary',
+          canReturn: true,
+          rttMs: '136.4 ms',
+          outShort: '电信 163 太平洋直达',
+          outCls: 'badge',
+          retShort: '全程 218.105 联通 AS9929',
+          retCls: 'badge-ok',
+          verdictTitle: '新购裸机验货通过（真美西回程联通 AS9929 精品网 · 值得留机部署节点）',
+          verdictLine1: '无需装代理节点直接通过只读 SSH 验真回程：洛杉矶出机房第 2 跳即进联通 CUG (AS10099) 与 218.105.* (AS9929 精品网) 直飞上海跨网回深圳电信，绝非普通 4837。',
+          verdictLine2: '跨太平洋海缆单跳 +118.4 ms（贴近物理极限），双程 0.0% 丢包。',
+          verdictAction: '商家宣传属实，建议保留并前往上线流程一键部署 VLESS-REALITY。',
+          outboundHops: [
+            { hop: '01', ipRaw: '192.168.50.1', ipMasked: '192.168.*.*', asn: 'LAN', tag: '本地网关', tagCls: 'badge', geo: '本机物理网卡直出', rtt: 0.8, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '113.108.182.1', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '深圳电信城域', tagCls: 'badge', geo: '中国 广东深圳 电信宽带', rtt: 4.1, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '03', ipRaw: '202.97.94.93', ipMasked: '202.97.94.93', asn: 'AS4134', tag: '电信 163 出口', tagCls: 'badge', geo: '中国 广东广州 国际出口', rtt: 9.1, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '04', ipRaw: '218.30.54.150', ipMasked: '218.30.54.150', asn: 'AS4134', tag: '电信北美 POP', tagCls: 'badge-primary', geo: '美国 加州洛杉矶 登陆站', rtt: 134.5, jump: '+125.4ms 太平洋', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '05', ipRaw: '38.99.120.42', ipMasked: '38.99.120.42', asn: 'AS35916', tag: '洛杉矶裸主机', tagCls: 'badge-ok', geo: '美国 加州洛杉矶 新购 VPS', rtt: 136.2, jump: '', loss: '0.0%', lossNote: '端到端 0 丢包', rowCls: '' }
+          ],
+          returnHops: [
+            { hop: '01', ipRaw: '38.99.120.1', ipMasked: '38.99.120.1', asn: 'AS35916', tag: '洛杉矶网关', tagCls: 'badge', geo: '美国 加州洛杉矶 机房上联', rtt: 0.9, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '210.78.28.101', ipMasked: '210.78.28.101', asn: 'AS10099', tag: '联通国际 CUG', tagCls: 'badge-ok', geo: '美国 洛杉矶 联通海外 POP', rtt: 2.1, jump: '', loss: '0.0%', lossNote: '精品入口', rowCls: 'is-premium-hop' },
+            { hop: '03', ipRaw: '218.105.2.133', ipMasked: '218.105.2.133', asn: 'AS9929', tag: '联通 9929 精品', tagCls: 'badge-ok', geo: '中国 上海 AS9929 海缆站', rtt: 120.5, jump: '+118.4ms 美沪直飞', loss: '0.0%', lossNote: '真 9929 精品', rowCls: 'is-premium-hop' },
+            { hop: '04', ipRaw: '218.105.131.42', ipMasked: '218.105.131.42', asn: 'AS9929', tag: '联通 9929 核心', tagCls: 'badge-ok', geo: '中国 广东广州 跨网互联', rtt: 132.8, jump: '', loss: '0.0%', lossNote: '跨网零拥塞', rowCls: 'is-premium-hop' },
+            { hop: '05', ipRaw: '113.108.182.45', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '本机真实宽带', tagCls: 'badge-primary', geo: '中国 广东深圳 本机公网出口', rtt: 136.4, jump: '', loss: '0.0%', lossNote: '端到端 0 丢包', rowCls: '' }
+          ]
+        },
+        {
+          id: 'rt-jp-osaka',
+          scope: 'vps',
+          name: 'JP-Osaka-02',
+          kindBadge: '自建廉价 VPS (绑 1 节点)',
+          kindCls: 'badge-warn',
+          canReturn: true,
+          rttMs: '227.2 ms',
+          outShort: '绕美西圣何塞 Cogent → NTT',
+          outCls: 'badge-danger',
+          retShort: '绕美西洛杉矶 NTT (6.5% 真丢包)',
+          retCls: 'badge-danger',
+          verdictTitle: '实锤全球绕路机（日本大阪机房却跨两次太平洋绕美西 + NTT 互联真丢包）',
+          verdictLine1: '去程从广州 202.97 出海后直接飞往美国圣何塞 Cogent (AS174, +146.5 ms)，再折返日本东京 NTT (AS2914, +63.2 ms) 到大阪；回程同样经 NTT 绕洛杉矶回广州 163，物理距离翻了 4 倍。',
+          verdictLine2: '回程第 2 跳东京 NTT 互联口 (129.250.4.77) 出现 6.5% 丢包且一直延续到本机终点，属跨网拥塞「真丢包」（非路由器假限速）。',
+          verdictAction: '绝不可直连主力使用！若保留其日本原生解锁 IP，建议将其设为落地节点挂在 JP-Tokyo-01 前置跳板后（日本内网直连大阪，延迟可降至 ~44 ms）。',
+          outboundHops: [
+            { hop: '01', ipRaw: '192.168.50.1', ipMasked: '192.168.*.*', asn: 'LAN', tag: '本地网关', tagCls: 'badge', geo: '本机物理网卡直出', rtt: 0.8, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '113.108.182.1', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '深圳电信城域', tagCls: 'badge', geo: '中国 广东深圳 电信宽带', rtt: 4.3, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '03', ipRaw: '202.97.94.102', ipMasked: '202.97.94.102', asn: 'AS4134', tag: '电信 163 出口', tagCls: 'badge', geo: '中国 广东广州 国际出口', rtt: 9.4, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '04', ipRaw: '154.54.82.193', ipMasked: '154.54.82.193', asn: 'AS174', tag: 'Cogent 绕美西', tagCls: 'badge-danger', geo: '美国 加州圣何塞 Cogent', rtt: 155.9, jump: '+146.5ms 绕美西!', loss: '3.2%', lossNote: '绕路起点', rowCls: 'is-detour-hop' },
+            { hop: '05', ipRaw: '129.250.2.144', ipMasked: '129.250.2.144', asn: 'AS2914', tag: 'NTT 美日海缆', tagCls: 'badge-danger', geo: '日本 东京 NTT 互联口', rtt: 219.1, jump: '+63.2ms 再跨洋!', loss: '6.5%', lossNote: '持续真丢包', rowCls: 'is-detour-hop' },
+            { hop: '06', ipRaw: '163.43.112.19', ipMasked: '163.43.112.19', asn: 'AS9370', tag: '大阪机房落地', tagCls: 'badge-warn', geo: '日本 大阪 宿主机', rtt: 226.4, jump: '', loss: '6.5%', lossNote: '终点真丢包!', rowCls: 'is-detour-hop' }
+          ],
+          returnHops: [
+            { hop: '01', ipRaw: '163.43.112.1', ipMasked: '163.43.112.1', asn: 'AS9370', tag: '大阪机房网关', tagCls: 'badge', geo: '日本 大阪 VPS 上联', rtt: 1.1, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '129.250.4.77', ipMasked: '129.250.4.77', asn: 'AS2914', tag: 'NTT 国际出口', tagCls: 'badge-danger', geo: '日本 东京 NTT 互联口', rtt: 9.8, jump: '', loss: '6.5%', lossNote: '拥塞源头!', rowCls: 'is-detour-hop' },
+            { hop: '03', ipRaw: '129.250.3.201', ipMasked: '129.250.3.201', asn: 'AS2914', tag: 'NTT 绕洛杉矶', tagCls: 'badge-danger', geo: '美国 洛杉矶 NTT 节点', rtt: 118.4, jump: '+108.6ms 绕美西!', loss: '6.5%', lossNote: '持续真丢包', rowCls: 'is-detour-hop' },
+            { hop: '04', ipRaw: '202.97.50.61', ipMasked: '202.97.50.61', asn: 'AS4134', tag: '电信 163 入口', tagCls: 'badge-warn', geo: '中国 广东广州 163 入口', rtt: 221.7, jump: '+103.3ms 跨洋', loss: '6.5%', lossNote: '入口拥堵', rowCls: 'is-detour-hop' },
+            { hop: '05', ipRaw: '113.108.182.45', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '本机真实宽带', tagCls: 'badge-primary', geo: '中国 广东深圳 本机出口', rtt: 227.2, jump: '', loss: '6.5%', lossNote: '实锤真丢包', rowCls: 'is-detour-hop' }
+          ]
+        },
+        {
+          id: 'rt-hk-sub',
+          scope: 'entry',
+          name: 'HK-IEPL-Hy2-03',
+          kindBadge: '外部订阅入口 (无 SSH 仅去程)',
+          kindCls: 'badge-primary',
+          canReturn: false,
+          rttMs: '27.8 ms',
+          outShort: '深圳阿里云 BGP → 深港专线过境',
+          outCls: 'badge-ok',
+          retShort: '无远端 SSH (免测回程)',
+          retCls: 'badge',
+          verdictTitle: '真国内 BGP 专线中转入口（不过 202.97 国际出口墙，物理路径极短）',
+          verdictLine1: '外部订阅节点无 SSH 仅采去程：本机出深圳电信后第 3 跳直入深圳阿里云 BGP 入口 (11.2 ms)，随后穿深港内网二层专线直抵香港 Equinix (27.8 ms)，未走公网国际出口。',
+          verdictLine2: '去程路径极短，入口第 5 跳有 1.8% 轻微限速丢包（机场单户令牌桶队列特征）。',
+          verdictAction: '适合低延迟网页、对话与前置跳板使用。',
+          outboundHops: [
+            { hop: '01', ipRaw: '192.168.50.1', ipMasked: '192.168.*.*', asn: 'LAN', tag: '本地网关', tagCls: 'badge', geo: '本机物理网卡直出', rtt: 0.8, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '02', ipRaw: '113.108.182.1', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '深圳电信城域', tagCls: 'badge', geo: '中国 广东深圳 电信宽带', rtt: 4.0, jump: '', loss: '0.0%', lossNote: '正常', rowCls: '' },
+            { hop: '03', ipRaw: '120.79.14.21', ipMasked: '120.79.14.21', asn: 'AS37963', tag: '深圳阿里云 BGP', tagCls: 'badge-ok', geo: '中国 广东深圳 专线国内入口', rtt: 11.2, jump: '就近入网', loss: '0.0%', lossNote: '不过 202.97', rowCls: 'is-premium-hop' },
+            { hop: '04', ipRaw: '10.248.0.1', ipMasked: '10.248.0.1', asn: 'IEPL', tag: '深港内网专线', tagCls: 'badge-ok', geo: '深港跨境二层内网隧道', rtt: 15.6, jump: '+4.4ms 过境', loss: '0.0%', lossNote: '物理专线', rowCls: 'is-premium-hop' },
+            { hop: '05', ipRaw: '103.214.168.33', ipMasked: '103.214.168.33', asn: 'AS135377', tag: '香港落地出口', tagCls: 'badge-primary', geo: '中国 香港 Equinix 落地', rtt: 27.8, jump: '', loss: '1.8%', lossNote: '入口限速微丢', rowCls: '' }
+          ],
+          returnHops: []
+        },
+        {
+          id: 'rt-us-res',
+          scope: 'entry',
+          name: 'US-ISP-Residential-04',
+          kindBadge: '链式住宅路径 (经东京跳板)',
+          kindCls: 'badge-warn',
+          canReturn: false,
+          rttMs: '142.0 ms',
+          outShort: '东京跳板中继 → 美国 AT&T 家宽',
+          outCls: 'badge-ok',
+          retShort: '头程复用 JP-Tokyo-01 (回程 GIA)',
+          retCls: 'badge-ok',
+          verdictTitle: '黄金中转家宽链（头程复用东京 CN2 GIA + 尾程美国 AT&T 真原生家宽）',
+          verdictLine1: '头程复用 JP-Tokyo-01 主机（享受 59.43 CN2 GIA 回程避开中美直连拥堵），尾程由东京直飞美国达拉斯 AT&T (AS7018) 原生住宅宽带。',
+          verdictLine2: '日美跨洋段 +101.7 ms，全程 0.0% 丢包，严格遵循防明文住宅凭据直连护栏。',
+          verdictAction: '非常适合高风控 AI 助手与海外住宅 IP 业务主力长期挂载。',
+          outboundHops: [
+            { hop: '01', ipRaw: '113.108.182.1', ipMasked: '113.108.*.*', asn: 'AS4134', tag: '本机宽带出口', tagCls: 'badge', geo: '中国 广东深圳 物理网卡', rtt: 4.1, jump: '', loss: '0.0%', lossNote: '头程起点', rowCls: '' },
+            { hop: '02', ipRaw: '45.76.211.84', ipMasked: '45.76.211.84', asn: 'AS4809', tag: '东京跳板 (回GIA)', tagCls: 'badge-ok', geo: '日本 东京 JP-Tokyo-01', rtt: 36.5, jump: '+32.4ms 头程', loss: '0.0%', lossNote: '加密跳板', rowCls: 'is-premium-hop' },
+            { hop: '03', ipRaw: '12.122.114.5', ipMasked: '12.122.114.5', asn: 'AS7018', tag: 'AT&T 骨干汇聚', tagCls: 'badge-primary', geo: '美国 德州达拉斯 AT&T', rtt: 138.2, jump: '+101.7ms 日美', loss: '0.0%', lossNote: '避开直连拥堵', rowCls: '' },
+            { hop: '04', ipRaw: '99.18.142.77', ipMasked: '99.18.142.77', asn: 'AS7018', tag: 'AT&T 原生家宽', tagCls: 'badge-ok', geo: '美国 德州达拉斯 静态家宽', rtt: 142.0, jump: '', loss: '0.0%', lossNote: '双 ISP 原生', rowCls: 'is-premium-hop' }
+          ],
+          returnHops: []
+        }
+      ];
+
+      /* =====================================================================
+       * 1:1 SukkaW/speed.skk.moe Math Primitives
+       * ===================================================================== */
+      var SAMPLE_INTERVAL = 0.1;
+      var WARMUP_COUNT = 15;
+      var MIN_COUNT = 70;
+      var MAX_COUNT = 150;
+      var WINDOW_COUNT = 30;
+      var RESULT_WINDOW_COUNT = 50;
+      var STABLE_COUNT = 20;
+      var TOLERANCE = 0.04;
+
+      var el = function (id) { return document.getElementById(id); };
+      var origSetInterval = window.setInterval;
+
+      function nowShortAscii() {
+        var d = new Date();
+        var pad = function (n) { return n < 10 ? '0' + n : String(n); };
+        return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+      }
+
+      function median(values) {
+        if (!values.length) return 0;
+        var s = values.slice().sort(function (a, b) { return a - b; });
+        var mid = s.length >> 1;
+        return s.length % 2 === 0 ? (s[mid - 1] + s[mid]) / 2 : s[mid];
+      }
+
+      function meanAbsDelta(values) {
+        if (values.length < 2) return 0;
+        var sum = 0;
+        for (var i = 1; i < values.length; i++) sum += Math.abs(values[i] - values[i - 1]);
+        return sum / (values.length - 1);
+      }
+
+      function trimmedMean(values, slowShare, fastShare) {
+        if (!values.length) return 0;
+        var s = values.slice().sort(function (a, b) { return a - b; });
+        var from = Math.floor(s.length * slowShare);
+        var to = s.length - Math.floor(s.length * fastShare);
+        if (to <= from) return s[s.length >> 1];
+        var sum = 0;
+        for (var i = from; i < to; i++) sum += s[i];
+        return sum / (to - from);
+      }
+
+      function calcEstimate(samples) {
+        var from = Math.max(WARMUP_COUNT, samples.length - WINDOW_COUNT);
+        if (from >= samples.length) return samples[samples.length - 1] || 0;
+        return trimmedMean(samples.slice(from), 0.1, 0.1);
+      }
+
+      function calcSustained(samples) {
+        var from = Math.max(WARMUP_COUNT, samples.length - RESULT_WINDOW_COUNT);
+        if (from >= samples.length) return 0;
+        return trimmedMean(samples.slice(from), 0.2, 0.1);
+      }
+
+      function calcSmoothed(samples) {
+        if (!samples.length) return 0;
+        return trimmedMean(samples.slice(-15), 0.2, 0.1);
+      }
+
+      function shouldStop(estimates) {
+        var n = estimates.length;
+        if (n >= MAX_COUNT) return true;
+        if (n < MIN_COUNT) return false;
+        var latest = estimates[n - 1] || 0;
+        if (latest <= 0) return false;
+        var slice = estimates.slice(n - STABLE_COUNT);
+        for (var i = 0; i < slice.length; i++) {
+          if (Math.abs(slice[i] - latest) / latest >= TOLERANCE) return false;
+        }
+        return true;
+      }
+
+      function buildPingStripPath(pings, slots) {
+        if (!pings.length) return '';
+        var BAR = 0.6;
+        var med = median(pings);
+        var maxVal = Math.max.apply(null, pings);
+        var top = Math.max(1, Math.min(maxVal, med * 3));
+        var d = '';
+        var first = Math.max(0, slots - pings.length);
+        var visible = pings.slice(-slots);
+        for (var i = 0; i < visible.length; i++) {
+          var h = Math.min(1, visible[i] / top);
+          d += 'M' + (first + i + (1 - BAR) / 2).toFixed(2) + ',1V' + (1 - h).toFixed(3) + 'h' + BAR + 'V1Z';
+        }
+        return d;
+      }
+
+      function renderTrendSvg(samples, capacity, marker, lineEl, areaEl, markerLineEl, markerTagEl) {
+        var WIDTH = 100, HEIGHT = 40, PEAK_H = HEIGHT * 0.9;
+        if (!samples.length) {
+          lineEl.setAttribute('d', '');
+          areaEl.setAttribute('d', '');
+          if (markerLineEl) markerLineEl.style.display = 'none';
+          if (markerTagEl) markerTagEl.style.display = 'none';
+          return;
+        }
+        var peak = Math.max(1, marker || 0, Math.max.apply(null, samples));
+        var cap = Math.max(capacity, samples.length + 2);
+        var pts = [];
+        for (var i = 0; i < samples.length; i++) {
+          pts.push({ x: (i / (cap - 1)) * WIDTH, y: HEIGHT - (samples[i] / peak) * PEAK_H });
+        }
+        if (pts.length > 1) {
+          var d = 'M' + pts[0].x.toFixed(2) + ',' + pts[0].y.toFixed(2);
+          for (var j = 0; j < pts.length - 1; j++) {
+            var p0 = pts[Math.max(0, j - 1)], p1 = pts[j], p2 = pts[j + 1], p3 = pts[Math.min(pts.length - 1, j + 2)];
+            var c1x = p1.x + (p2.x - p0.x) / 6, c1y = p1.y + (p2.y - p0.y) / 6;
+            var c2x = p2.x - (p3.x - p1.x) / 6, c2y = p2.y - (p3.y - p1.y) / 6;
+            d += ' C' + c1x.toFixed(2) + ',' + c1y.toFixed(2) + ' ' + c2x.toFixed(2) + ',' + c2y.toFixed(2) + ' ' + p2.x.toFixed(2) + ',' + p2.y.toFixed(2);
+          }
+          lineEl.setAttribute('d', d);
+          areaEl.setAttribute('d', d + ' L' + pts[pts.length - 1].x.toFixed(2) + ',40 L0,40 Z');
+        }
+        if (markerLineEl && marker && marker > 0) {
+          var my = HEIGHT - (marker / peak) * PEAK_H;
+          markerLineEl.setAttribute('y1', my.toFixed(2));
+          markerLineEl.setAttribute('y2', my.toFixed(2));
+          markerLineEl.style.display = 'block';
+          if (markerTagEl) {
+            markerTagEl.innerHTML = '稳态 <span class="mono">' + Math.round(marker) + ' Mbps</span>';
+            markerTagEl.style.top = ((my / HEIGHT) * 100).toFixed(1) + '%';
+            markerTagEl.style.display = 'block';
+          }
+        } else {
+          if (markerLineEl) markerLineEl.style.display = 'none';
+          if (markerTagEl) markerTagEl.style.display = 'none';
+        }
+      }
+
+      function formatBloatBadge(deltaMs) {
+        if (deltaMs <= 50) return { text: '+' + Math.round(deltaMs) + 'ms 优', cls: 'badge badge-ok' };
+        if (deltaMs <= 180) return { text: '+' + Math.round(deltaMs) + 'ms 排队', cls: 'badge badge-warn' };
+        return { text: '+' + Math.round(deltaMs) + 'ms 膨胀', cls: 'badge badge-danger' };
+      }
+
+      /* =====================================================================
+       * Primary Panel Switcher: Panel 1 (节点测速) vs Panel 2 (线路轨迹)
+       * ===================================================================== */
+      var activePrimaryPanel = 'speedtest'; // 'speedtest' | 'routetrace'
+
+      function switchPrimaryPanel(panel) {
+        activePrimaryPanel = panel;
+        var isSpeed = panel === 'speedtest';
+        el('panelSpeedtest').classList.toggle('hidden', !isSpeed);
+        el('panelRouteTrace').classList.toggle('hidden', isSpeed);
+        el('railBtnSpeed').classList.toggle('is-active', isSpeed);
+        el('railBtnRoute').classList.toggle('is-active', !isSpeed);
+        el('topBtnPanelSpeed').classList.toggle('is-active', isSpeed);
+        el('topBtnPanelRoute').classList.toggle('is-active', !isSpeed);
+      }
+
+      /* =====================================================================
+       * PANEL 1 LOGIC: 节点测速 (Single-Flight Queue, Sub-tabs, Bench)
+       * ===================================================================== */
+      var stScope = 'all';
+      var stHostFilter = 'all';
+      var selectedSpeedNodeId = 'node-jp-vless';
+      var threadMode = 'single';
+      var includeUpload = false;
+
+      var activeTask = null;
+      var pendingQueue = [];
+      var speedTimerId = null;
+
+      function findSpeedNode(id) {
+        for (var i = 0; i < SPEED_NODES.length; i++) if (SPEED_NODES[i].id === id) return SPEED_NODES[i];
+        return SPEED_NODES[0];
+      }
+
+      function filteredSpeedNodes() {
+        return SPEED_NODES.filter(function (n) {
+          if (stScope !== 'all' && n.scope !== stScope) return false;
+          if (stHostFilter !== 'all' && n.hostId !== stHostFilter) return false;
+          return true;
+        });
+      }
+
+      function queuePositionOf(nid) {
+        for (var i = 0; i < pendingQueue.length; i++) if (pendingQueue[i].nodeId === nid) return i + 1;
+        return 0;
+      }
+
+      function switchSpeedSubTab(sub) {
+        el('stTabLive').classList.toggle('is-active', sub === 'live');
+        el('stTabCron').classList.toggle('is-active', sub === 'cron');
+        el('stTabLogs').classList.toggle('is-active', sub === 'logs');
+        el('stPaneLive').classList.toggle('hidden', sub !== 'live');
+        el('stPaneCron').classList.toggle('hidden', sub !== 'cron');
+        el('stPaneLogs').classList.toggle('hidden', sub !== 'logs');
+        if (sub === 'logs') renderSpeedLogs();
+      }
+
+      function syncMutexBanner() {
+        var pill = el('globalMutexPill');
+        var banner = el('queueBanner');
+        if (activeTask) {
+          var n = findSpeedNode(activeTask.nodeId);
+          pill.className = 'mutex-pill is-busy';
+          pill.textContent = '单飞锁占用: ' + n.name + (pendingQueue.length ? ' (排队 ' + pendingQueue.length + ')' : '');
+        } else {
+          pill.className = 'mutex-pill';
+          pill.textContent = '全局网卡单飞锁：空闲';
+        }
+        if (pendingQueue.length > 0) {
+          var names = pendingQueue.map(function (q, i) { return '#' + (i + 1) + ' ' + findSpeedNode(q.nodeId).name; }).join(' → ');
+          el('queueBannerText').textContent = '全局单飞互斥排队中（禁止同时测速抢网卡）：等待队列 ' + names;
+          banner.classList.remove('hidden');
+        } else {
+          banner.classList.add('hidden');
+        }
+      }
+
+      function renderSpeedNodesTable() {
+        var tbody = el('speedNodesBody');
+        tbody.innerHTML = '';
+        filteredSpeedNodes().forEach(function (n) {
+          var latest = n.logs[0];
+          var bl = formatBloatBadge(n.loadedDeltaMs);
+          var isRunningThis = activeTask && activeTask.nodeId === n.id;
+          var qPos = queuePositionOf(n.id);
+
+          var actHtml = '';
+          if (isRunningThis) {
+            actHtml = '<span class="badge badge-primary">独占测速中...</span>';
+          } else if (qPos > 0) {
+            actHtml = '<span class="badge badge-warn">排队 #' + qPos + '</span>';
+          } else {
+            actHtml = '<button type="button" class="btn" data-run-speed="' + n.id + '" style="height:24px;padding:0 10px;font-size:11.5px;">测速</button>';
+          }
+
+          var tr = document.createElement('tr');
+          if (n.id === selectedSpeedNodeId) tr.className = 'is-selected-row';
+          tr.innerHTML =
+            '<td><strong class="mono" style="cursor:pointer;" data-pick-speed="' + n.id + '">' + n.name + '</strong></td>' +
+            '<td><span class="badge ' + n.sourceCls + '">' + n.sourceLabel + '</span> <span style="font-size:11px;color:var(--rh-text-muted);">' + n.hostName + ' · ' + n.protoChain + '</span></td>' +
+            '<td class="mono">' + (latest ? latest.idle : (n.idleMs + 'ms')) + '</td>' +
+            '<td class="mono"><strong>' + (latest ? latest.down : (n.singleDownMbps + ' Mbps')) + '</strong></td>' +
+            '<td><span class="' + bl.cls + '">' + bl.text + '</span></td>' +
+            '<td>' + actHtml + '</td>';
+          tbody.appendChild(tr);
+        });
+
+        tbody.querySelectorAll('[data-pick-speed]').forEach(function (item) {
+          item.addEventListener('click', function () {
+            selectedSpeedNodeId = item.getAttribute('data-pick-speed');
+            renderSpeedNodesTable();
+            syncSpeedBenchHeader();
+          });
+        });
+
+        tbody.querySelectorAll('button[data-run-speed]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var nid = btn.getAttribute('data-run-speed');
+            if (!activeTask) {
+              selectedSpeedNodeId = nid;
+              syncSpeedBenchHeader();
+            }
+            enqueueSpeedtest({ nodeId: nid, origin: 'panel', mode: threadMode, upload: includeUpload });
+          });
+        });
+      }
+
+      function syncSpeedBenchHeader() {
+        var n = findSpeedNode(selectedSpeedNodeId);
+        el('activeNodeLabel').textContent = n.name;
+        el('activeNodeChain').textContent = '测速链路：' + n.fullPath + ' → ' + el('selTargetCdn').value;
+        el('downModeTag').textContent = threadMode === 'single' ? 'Single (默认单线程)' : 'Multi (多线程)';
+        el('panelUploadSkipped').classList.toggle('hidden', includeUpload);
+        el('panelUploadActive').classList.toggle('hidden', !includeUpload);
+        el('substatsUpload').style.opacity = includeUpload ? '1' : '0.55';
+      }
+
+      function enqueueSpeedtest(job) {
+        if (activeTask) {
+          pendingQueue.push(job);
+          if (job.chatHooks && job.chatHooks.onQueued) job.chatHooks.onQueued(pendingQueue.length);
+          syncMutexBanner();
+          renderSpeedNodesTable();
+          return;
+        }
+        startNextSpeedJob(job);
+      }
+
+      function drainNextSpeedJob() {
+        activeTask = null;
+        syncMutexBanner();
+        renderSpeedNodesTable();
+        if (pendingQueue.length > 0) {
+          var nextJob = pendingQueue.shift();
+          syncMutexBanner();
+          startNextSpeedJob(nextJob);
+        }
+      }
+
+      function startNextSpeedJob(job) {
+        var node = findSpeedNode(job.nodeId);
+        selectedSpeedNodeId = node.id;
+        syncSpeedBenchHeader();
+
+        var modeUsed = job.mode || 'single';
+        var uploadUsed = Boolean(job.upload);
+        var targetDown = modeUsed === 'single' ? node.singleDownMbps : node.multiDownMbps;
+        var targetUp = modeUsed === 'single' ? Math.round(node.upMbps * 0.75) : node.upMbps;
+
+        el('txtStartActiveNode').textContent = '停止测速';
+        el('btnStartActiveNode').className = 'btn btn-danger';
+        el('activePhaseBadge').className = 'badge badge-primary';
+        el('activePhaseBadge').textContent = '独占测速中 (' + (modeUsed === 'single' ? 'Single' : 'Multi') + ')';
+
+        el('valIdleLatency').textContent = '--';
+        el('valJitter').textContent = '--';
+        el('valWarmTtfb').textContent = '--';
+        el('subColdTtfb').textContent = '首包热身丢弃中...';
+        el('valDownSpeed').textContent = '--';
+        el('valDownSustained').textContent = '--';
+        el('valDownLoaded').textContent = '--';
+        el('pathIdleStrip').setAttribute('d', '');
+        renderTrendSvg([], MAX_COUNT, null, el('lineDown'), el('areaDown'), el('markerLineDown'), el('markerTagDown'));
+        if (uploadUsed) renderTrendSvg([], MAX_COUNT, null, el('lineUp'), el('areaUp'), el('markerLineUp'), null);
+
+        if (job.chatHooks && job.chatHooks.onStart) job.chatHooks.onStart();
+
+        var pings = [], dSamples = [], dEst = [], dTrend = [], dLoaded = [];
+        var uSamples = [], uEst = [], uTrend = [], uLoaded = [];
+        var dChart = 0, uChart = 0, dMB = 0, uMB = 0, sec = 0, phase = 'latency';
+
+        if (speedTimerId) clearInterval(speedTimerId);
+        speedTimerId = origSetInterval(function () {
+          sec += 0.1;
+          el('valDuration').textContent = sec.toFixed(1) + ' s';
+
+          if (phase === 'latency') {
+            for (var k = 0; k < 4 && pings.length < 40; k++) {
+              var sp = (Math.random() < 0.16) ? (Math.random() * node.jitterSpike) : ((Math.random() - 0.5) * Math.min(4, node.jitterSpike));
+              pings.push(Math.max(1, node.idleMs + sp));
+            }
+            var med = Math.round(median(pings));
+            var jit = meanAbsDelta(pings).toFixed(1);
+            var stripD = buildPingStripPath(pings, 40);
+
+            el('valIdleLatency').textContent = med;
+            el('valJitter').textContent = jit;
+            el('pathIdleStrip').setAttribute('d', stripD);
+            el('badgeLoss').textContent = '丢包 ' + node.lossPct.toFixed(1) + '%';
+            el('badgeLoss').className = 'badge ' + (node.lossPct > 1 ? 'badge-danger' : 'badge-ok');
+            if (pings.length >= 12) {
+              el('valWarmTtfb').textContent = node.warmTtfbMs;
+              el('subColdTtfb').textContent = '冷握手 TTFB: ' + node.coldTtfbMs + ' ms';
+            }
+            if (job.chatHooks && job.chatHooks.onLatencyTick) {
+              job.chatHooks.onLatencyTick(med, jit, stripD, node.warmTtfbMs);
+            }
+            if (pings.length >= 40) phase = 'download';
+            return;
+          }
+
+          if (phase === 'download') {
+            var idx = dSamples.length;
+            var ramp = idx < WARMUP_COUNT ? (0.28 + 0.72 * (idx / WARMUP_COUNT)) : 1.0;
+            var raw = Math.max(4, targetDown * ramp * (1 + (Math.random() - 0.48) * (node.lossPct > 1 ? 0.25 : 0.08)));
+            dSamples.push(raw);
+            dEst.push(calcEstimate(dSamples));
+            dChart += (calcSmoothed(dSamples) - dChart) * 0.35;
+            dTrend.push(dChart);
+            dMB += (raw * SAMPLE_INTERVAL) / 8;
+
+            var sust = calcSustained(dSamples);
+            el('valDownSpeed').textContent = Math.round(dChart);
+            if (sust > 0) el('valDownSustained').textContent = Math.round(sust);
+            el('valTotalTraffic').textContent = (dMB + uMB).toFixed(1);
+
+            var curLoadedMed = null;
+            if (idx % 2 === 0) {
+              dLoaded.push(node.idleMs + node.loadedDeltaMs * (0.75 + Math.random() * 0.45));
+              curLoadedMed = Math.round(median(dLoaded));
+              el('valDownLoaded').textContent = curLoadedMed;
+              var bi = formatBloatBadge(curLoadedMed - node.idleMs);
+              el('badgeDownBloat').className = bi.cls;
+              el('badgeDownBloat').textContent = bi.text;
+            }
+
+            renderTrendSvg(dTrend, MAX_COUNT, sust > 0 ? sust : null, el('lineDown'), el('areaDown'), el('markerLineDown'), el('markerTagDown'));
+            if (job.chatHooks && job.chatHooks.onDownloadTick) {
+              job.chatHooks.onDownloadTick(dTrend, sust > 0 ? sust : dChart, dMB, curLoadedMed, node.idleMs);
+            }
+
+            if (shouldStop(dEst)) {
+              var finD = Math.round(calcSustained(dSamples));
+              el('valDownSpeed').textContent = finD;
+              el('valDownSustained').textContent = finD;
+              renderTrendSvg(dTrend, dTrend.length + 1, finD, el('lineDown'), el('areaDown'), el('markerLineDown'), el('markerTagDown'));
+              if (uploadUsed) phase = 'upload';
+              else finishSpeedJob(node, job, pings, dTrend, finD, dMB + uMB, modeUsed);
+            }
+            return;
+          }
+
+          if (phase === 'upload') {
+            var uidx = uSamples.length;
+            var uramp = uidx < WARMUP_COUNT ? (0.32 + 0.68 * (uidx / WARMUP_COUNT)) : 1.0;
+            var uRaw = Math.max(3, targetUp * uramp * (1 + (Math.random() - 0.48) * 0.1));
+            uSamples.push(uRaw);
+            uEst.push(calcEstimate(uSamples));
+            uChart += (calcSmoothed(uSamples) - uChart) * 0.35;
+            uTrend.push(uChart);
+            uMB += (uRaw * SAMPLE_INTERVAL) / 8;
+
+            var usust = calcSustained(uSamples);
+            el('valUpSpeed').textContent = Math.round(uChart);
+            if (usust > 0) el('valUpSustained').textContent = Math.round(usust);
+            el('valTotalTraffic').textContent = (dMB + uMB).toFixed(1);
+
+            if (uidx % 2 === 0) {
+              uLoaded.push(node.idleMs + 28 * (0.8 + Math.random() * 0.4));
+              el('valUpLoaded').textContent = Math.round(median(uLoaded));
+            }
+            renderTrendSvg(uTrend, MAX_COUNT, usust > 0 ? usust : null, el('lineUp'), el('areaUp'), el('markerLineUp'), null);
+
+            if (shouldStop(uEst)) {
+              var finU = Math.round(calcSustained(uSamples));
+              el('valUpSpeed').textContent = finU;
+              el('valUpSustained').textContent = finU;
+              finishSpeedJob(node, job, pings, dTrend, Math.round(calcSustained(dSamples)), dMB + uMB, modeUsed);
+            }
+          }
+        }, 55);
+
+        activeTask = {
+          nodeId: node.id,
+          origin: job.origin,
+          cancelFn: function () {
+            if (speedTimerId) { clearInterval(speedTimerId); speedTimerId = null; }
+            el('txtStartActiveNode').textContent = '开始测速';
+            el('btnStartActiveNode').className = 'btn btn-primary';
+            el('activePhaseBadge').className = 'badge badge-warn';
+            el('activePhaseBadge').textContent = '已手动停止';
+            if (job.chatHooks && job.chatHooks.onAborted) job.chatHooks.onAborted();
+            drainNextSpeedJob();
+          }
+        };
+        syncMutexBanner();
+        renderSpeedNodesTable();
+      }
+
+      function finishSpeedJob(node, job, pings, dTrend, finDown, totalMB, modeUsed) {
+        if (speedTimerId) { clearInterval(speedTimerId); speedTimerId = null; }
+        el('txtStartActiveNode').textContent = '重新测速';
+        el('btnStartActiveNode').className = 'btn btn-primary';
+        el('activePhaseBadge').className = 'badge badge-ok';
+        el('activePhaseBadge').textContent = '已完成 · 写入日志';
+
+        var medIdle = Math.round(median(pings));
+        var jitStr = meanAbsDelta(pings).toFixed(1);
+        node.logs.unshift({
+          time: nowShortAscii(),
+          src: job.origin === 'agent' ? 'Agent 调用' : (job.origin === 'cron' ? '定时 app.speedtest' : (job.origin === 'batch' ? '单飞队列' : '手动测速')),
+          cls: job.origin === 'agent' ? 'badge-ok' : (job.origin === 'cron' ? 'badge-primary' : 'badge'),
+          mode: modeUsed === 'single' ? 'Single' : 'Multi',
+          idle: medIdle + 'ms / ' + jitStr + 'ms',
+          down: finDown + ' Mbps',
+          delta: node.loadedDeltaMs,
+          mb: totalMB.toFixed(1) + ' MB'
+        });
+        if (job.chatHooks && job.chatHooks.onDone) {
+          job.chatHooks.onDone(medIdle, jitStr, finDown, dTrend, totalMB);
+        }
+        drainNextSpeedJob();
+      }
+
+      function renderSpeedLogs() {
+        var f = el('selLogFilter').value;
+        var tbody = el('allLogsBody');
+        tbody.innerHTML = '';
+        SPEED_NODES.forEach(function (n) {
+          if (f !== 'all' && n.id !== f) return;
+          n.logs.forEach(function (l) {
+            var bl = formatBloatBadge(l.delta);
+            var tr = document.createElement('tr');
+            tr.innerHTML =
+              '<td class="mono">' + l.time + '</td>' +
+              '<td><strong class="mono">' + n.name + '</strong></td>' +
+              '<td><span class="badge ' + l.cls + '">' + l.src + '</span></td>' +
+              '<td class="mono">' + l.mode + '</td>' +
+              '<td class="mono">' + l.idle + '</td>' +
+              '<td class="mono"><strong>' + l.down + '</strong></td>' +
+              '<td><span class="' + bl.cls + '">' + bl.text + '</span></td>' +
+              '<td class="mono" style="color:var(--rh-text-muted);">' + l.mb + '</td>';
+            tbody.appendChild(tr);
+          });
+        });
+      }
+
+      /* =====================================================================
+       * PANEL 2 LOGIC: 线路轨迹 (First-Screen Dual Side-by-Side & Single Hop Inspector)
+       * ===================================================================== */
+      var rtScope = 'all';
+      var selectedRouteId = 'rt-jp-tokyo';
+      var rtViewMode = 'dual'; // 'dual' | 'return' | 'outbound'
+      var privacyMaskHomeIp = true;
+      var routeAnimTimer = null;
+
+      function findRouteTarget(id) {
+        for (var i = 0; i < ROUTE_TARGETS.length; i++) if (ROUTE_TARGETS[i].id === id) return ROUTE_TARGETS[i];
+        return ROUTE_TARGETS[0];
+      }
+
+      function renderRouteTargetsTable() {
+        var tbody = el('routeTargetsBody');
+        tbody.innerHTML = '';
+        ROUTE_TARGETS.filter(function (r) {
+          return rtScope === 'all' || r.scope === rtScope;
+        }).forEach(function (r) {
+          var tr = document.createElement('tr');
+          if (r.id === selectedRouteId) tr.className = 'is-selected-row';
+          tr.innerHTML =
+            '<td><strong class="mono" style="cursor:pointer;" data-pick-rt="' + r.id + '">' + r.name + '</strong></td>' +
+            '<td><span class="badge ' + r.kindCls + '">' + r.kindBadge + '</span></td>' +
+            '<td><span class="badge ' + r.outCls + '">' + r.outShort + '</span></td>' +
+            '<td><span class="badge ' + r.retCls + '">' + r.retShort + '</span></td>' +
+            '<td class="mono">' + r.rttMs + '</td>' +
+            '<td>' +
+              '<div style="display:inline-flex;gap:4px;">' +
+                '<button type="button" class="btn" data-view-rt="' + r.id + '" style="height:24px;padding:0 8px;font-size:11px;">看逐跳</button>' +
+                '<button type="button" class="btn btn-primary" data-ai-rt="' + r.id + '" style="height:24px;padding:0 8px;font-size:11px;">交 AI 诊断</button>' +
+              '</div>' +
+            '</td>';
+          tbody.appendChild(tr);
+        });
+
+        tbody.querySelectorAll('[data-pick-rt], [data-view-rt]').forEach(function (item) {
+          item.addEventListener('click', function () {
+            var rid = item.getAttribute('data-pick-rt') || item.getAttribute('data-view-rt');
+            selectRouteTarget(rid, false);
+          });
+        });
+
+        tbody.querySelectorAll('button[data-ai-rt]').forEach(function (btn) {
+          btn.addEventListener('click', function () {
+            var rid = btn.getAttribute('data-ai-rt');
+            var r = findRouteTarget(rid);
+            triggerAgentRouteDiagnosis(rid, '抓一下 ' + r.name + ' 的真实去回程轨迹，告诉我底层实际跑的是什么线路、怎么样');
+          });
+        });
+      }
+
+      function selectRouteTarget(rid, animate) {
+        selectedRouteId = rid;
+        var r = findRouteTarget(rid);
+        if (!r.canReturn && (rtViewMode === 'dual' || rtViewMode === 'return')) {
+          rtViewMode = 'outbound';
+        } else if (r.canReturn && rtViewMode === 'outbound' && animate) {
+          rtViewMode = 'dual';
+        }
+        renderRouteTargetsTable();
+        renderRouteInspector(animate);
+      }
+
+      function buildCompactHopRowHtml(h, maxRtt, includeGeo) {
+        var ipShown = privacyMaskHomeIp ? h.ipMasked : h.ipRaw;
+        var pct = Math.max(5, Math.min(100, Math.round((h.rtt / maxRtt) * 100)));
+        var barCls = 'rtt-bar-fill' + (h.rtt >= 150 ? ' is-danger' : (h.rtt >= 80 ? ' is-warn' : ''));
+        var lossCls = h.loss === '0.0%' ? 'badge badge-ok' : (h.lossNote.indexOf('假丢包') >= 0 ? 'badge badge-primary' : 'badge badge-danger');
+        var jumpHtml = h.jump
+          ? ' <span class="badge ' + (h.jump.indexOf('!') >= 0 ? 'badge-danger' : 'badge-primary') + '" style="font-size:9.5px;padding:0 4px;">' + h.jump + '</span>'
+          : '';
+
+        if (includeGeo) {
+          return (
+            '<td class="mono" style="color:var(--rh-text-muted);">' + h.hop + '</td>' +
+            '<td class="mono">' + ipShown + '</td>' +
+            '<td><span class="mono" style="font-size:11px;margin-right:4px;">' + h.asn + '</span><span class="badge ' + h.tagCls + '">' + h.tag + '</span></td>' +
+            '<td style="color:var(--rh-text-secondary);">' + h.geo + '</td>' +
+            '<td><div class="rtt-bar-wrap"><span class="rtt-bar-track"><span class="' + barCls + '" style="width:' + pct + '%;"></span></span><span class="mono">' + h.rtt.toFixed(1) + ' ms</span>' + jumpHtml + '</div></td>' +
+            '<td><span class="mono" style="margin-right:4px;">' + h.loss + '</span><span class="' + lossCls + '" style="font-size:10px;padding:0 5px;">' + h.lossNote + '</span></td>'
+          );
+        }
+        return (
+          '<td class="mono" style="color:var(--rh-text-muted);">' + h.hop + '</td>' +
+          '<td class="mono">' + ipShown + '</td>' +
+          '<td><span class="badge ' + h.tagCls + '">' + h.tag + '</span> <span class="mono" style="font-size:10.5px;color:var(--rh-text-muted);">' + h.asn + '</span></td>' +
+          '<td><span class="mono">' + h.rtt.toFixed(1) + 'ms</span>' + jumpHtml + '</td>' +
+          '<td><span class="' + lossCls + '" style="font-size:10px;padding:0 5px;">' + (h.loss === '0.0%' ? '0%' : (h.loss + ' ' + h.lossNote)) + '</span></td>'
+        );
+      }
+
+      function renderRouteInspector(animate) {
+        if (routeAnimTimer) { clearInterval(routeAnimTimer); routeAnimTimer = null; }
+        var r = findRouteTarget(selectedRouteId);
+        el('rtActiveTitle').textContent = r.name;
+
+        el('btnRtModeDual').classList.toggle('is-active', rtViewMode === 'dual');
+        el('btnRtModeReturn').classList.toggle('is-active', rtViewMode === 'return');
+        el('btnRtModeOutbound').classList.toggle('is-active', rtViewMode === 'outbound');
+
+        var isDual = rtViewMode === 'dual' && r.canReturn;
+        el('rtDualWrap').classList.toggle('hidden', !isDual);
+        el('rtSingleWrap').classList.toggle('hidden', isDual);
+
+        if (isDual) {
+          el('rtDualOutBadge').className = 'badge ' + r.outCls;
+          el('rtDualOutBadge').textContent = r.outShort;
+          el('rtDualRetBadge').className = 'badge ' + r.retCls;
+          el('rtDualRetBadge').textContent = r.retShort;
+
+          var outB = el('rtDualOutBody'), retB = el('rtDualRetBody');
+          outB.innerHTML = '';
+          retB.innerHTML = '';
+
+          var maxOut = 10, maxRet = 10;
+          r.outboundHops.forEach(function (h) { if (h.rtt > maxOut) maxOut = h.rtt; });
+          r.returnHops.forEach(function (h) { if (h.rtt > maxRet) maxRet = h.rtt; });
+
+          if (!animate) {
+            r.outboundHops.forEach(function (h) {
+              var tr = document.createElement('tr');
+              if (h.rowCls) tr.className = h.rowCls;
+              tr.innerHTML = buildCompactHopRowHtml(h, maxOut, false);
+              outB.appendChild(tr);
+            });
+            r.returnHops.forEach(function (h) {
+              var tr = document.createElement('tr');
+              if (h.rowCls) tr.className = h.rowCls;
+              tr.innerHTML = buildCompactHopRowHtml(h, maxRet, false);
+              retB.appendChild(tr);
+            });
+            return;
+          }
+
+          var step = 0;
+          var total = Math.max(r.outboundHops.length, r.returnHops.length);
+          el('txtRunRouteTrace').textContent = '双向逐跳探测中...';
+          routeAnimTimer = origSetInterval(function () {
+            if (step < r.outboundHops.length) {
+              var h1 = r.outboundHops[step];
+              var tr1 = document.createElement('tr');
+              if (h1.rowCls) tr1.className = h1.rowCls;
+              tr1.innerHTML = buildCompactHopRowHtml(h1, maxOut, false);
+              outB.appendChild(tr1);
+            }
+            if (step < r.returnHops.length) {
+              var h2 = r.returnHops[step];
+              var tr2 = document.createElement('tr');
+              if (h2.rowCls) tr2.className = h2.rowCls;
+              tr2.innerHTML = buildCompactHopRowHtml(h2, maxRet, false);
+              retB.appendChild(tr2);
+            }
+            step += 1;
+            if (step >= total) {
+              clearInterval(routeAnimTimer);
+              routeAnimTimer = null;
+              el('txtRunRouteTrace').textContent = '实测重新抓轨迹';
+            }
+          }, 200);
+          return;
+        }
+
+        var singleBody = el('rtSingleBody');
+        singleBody.innerHTML = '';
+        if (rtViewMode === 'return' && !r.canReturn) {
+          el('rtSingleGradeBadge').className = 'badge';
+          el('rtSingleGradeBadge').textContent = r.retShort;
+          el('rtSingleHint').textContent = '外部节点无远端 SSH，无法向本机发起回程探测';
+          var trNotice = document.createElement('tr');
+          trNotice.innerHTML = '<td colspan="6" style="padding:13px 11px;color:var(--rh-text-secondary);white-space:normal;">该目标无远端自建主机 SSH，请点击上方 <strong>「仅看去程 (本机 → 目标)」</strong> 查看本机物理网卡实测跳点。</td>';
+          singleBody.appendChild(trNotice);
+          return;
+        }
+
+        var hops = rtViewMode === 'return' ? r.returnHops : r.outboundHops;
+        el('rtSingleGradeBadge').className = 'badge ' + (rtViewMode === 'return' ? r.retCls : r.outCls);
+        el('rtSingleGradeBadge').textContent = rtViewMode === 'return' ? ('回程：' + r.retShort) : ('去程：' + r.outShort);
+        el('rtSingleHint').textContent = rtViewMode === 'return'
+          ? '远端只读 SSH 向本机真实宽带出口发包（防公共测速 IP 白名单作弊）'
+          : '强制绑定本机非 TUN 物理网卡逐跳 TTL 探测（绕过本地代理假直连）';
+
+        var maxS = 10;
+        hops.forEach(function (h) { if (h.rtt > maxS) maxS = h.rtt; });
+        hops.forEach(function (h) {
+          var tr = document.createElement('tr');
+          if (h.rowCls) tr.className = h.rowCls;
+          tr.innerHTML = buildCompactHopRowHtml(h, maxS, true);
+          singleBody.appendChild(tr);
+        });
+      }
+
+      /* =====================================================================
+       * AGENT DRAWER LIVE STREAMING (Shared across Panel 1 & Panel 2)
+       * ===================================================================== */
+      var chatSeq = 0;
+
+      function triggerAgentRouteDiagnosis(rtId, promptText) {
+        switchPrimaryPanel('routetrace');
+        var drw = el('agentDrawer');
+        drw.classList.remove('hidden');
+        drw.classList.add('is-mobile-open');
+
+        var r = findRouteTarget(rtId);
+        selectRouteTarget(r.id, true);
+
+        chatSeq += 1;
+        var uid = 'rt_' + chatSeq;
+        var stream = el('agentStream');
+        var primaryHops = r.canReturn ? r.returnHops : r.outboundHops;
+        var dirLabel = r.canReturn ? '双向采集 (重点展示回程 VPS → 本机)' : '去程采集 (本机网卡 → 入口)';
+
+        var wrap = document.createElement('div');
+        wrap.style.display = 'flex';
+        wrap.style.flexDirection = 'column';
+        wrap.style.gap = '8px';
+        wrap.innerHTML =
+          '<div class="msg-user">' + promptText + '</div>' +
+          '<div class="msg-agent">' +
+            '<div class="chat-st-card">' +
+              '<div class="chat-st-top">' +
+                '<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' +
+                  '<span class="mono" style="font-weight:600;">route_trace_run</span> · <span class="mono">' + r.name + '</span>' +
+                '</div>' +
+                '<span class="badge badge-primary" id="' + uid + '_st">逐跳探测中...</span>' +
+              '</div>' +
+              '<div style="padding:5px 10px 0;font-size:10.5px;color:var(--rh-text-muted);display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">' +
+                '<span>' + dirLabel + '</span>' +
+                '<span>家庭末段已脱敏</span>' +
+              '</div>' +
+              '<div class="chat-hop-list" id="' + uid + '_hops"></div>' +
+            '</div>' +
+            '<div id="' + uid + '_verdict" class="hidden"></div>' +
+          '</div>';
+        stream.appendChild(wrap);
+        stream.scrollTop = stream.scrollHeight;
+
+        var hopBox = el(uid + '_hops');
+        var hIdx = 0;
+        var chatTraceTimer = origSetInterval(function () {
+          if (hIdx < primaryHops.length) {
+            var h = primaryHops[hIdx];
+            var row = document.createElement('div');
+            row.className = 'chat-hop-row';
+            var hasLoss = h.loss !== '0.0%';
+            row.innerHTML =
+              '<div class="chat-hop-left">' +
+                '<span class="mono" style="color:var(--rh-text-muted);">#' + h.hop + '</span>' +
+                '<span class="badge ' + h.tagCls + '" style="font-size:10px;padding:0 5px;">' + h.tag + '</span>' +
+                '<span class="mono" style="font-size:10.5px;overflow:hidden;text-overflow:ellipsis;">' + h.ipMasked + '</span>' +
+              '</div>' +
+              '<span class="mono" style="font-size:10.5px;flex-shrink:0;">' + h.rtt.toFixed(1) + 'ms</span>';
+            if (hasLoss) {
+              var warnSpan = document.createElement('span');
+              warnSpan.className = h.lossNote.indexOf('假丢包') >= 0 ? 'badge badge-primary' : 'badge badge-danger';
+              warnSpan.style.fontSize = '9.5px';
+              warnSpan.style.padding = '0 4px';
+              warnSpan.textContent = h.lossNote;
+              row.appendChild(warnSpan);
+            }
+            hopBox.appendChild(row);
+            hIdx += 1;
+            stream.scrollTop = stream.scrollHeight;
+          } else {
+            clearInterval(chatTraceTimer);
+            el(uid + '_st').className = 'badge badge-ok';
+            el(uid + '_st').textContent = '轨迹已富化';
+            var vBox = el(uid + '_verdict');
+            vBox.className = 'chat-verdict-box';
+            vBox.innerHTML =
+              '<div><strong style="color:var(--rh-text-primary);">' + r.verdictTitle + '</strong></div>' +
+              '<div style="color:var(--rh-text-secondary);"><strong>1. 实际跑的什么线：</strong>' + r.verdictLine1 + '</div>' +
+              '<div style="color:var(--rh-text-secondary);"><strong>2. 绕路与丢包真伪：</strong>' + r.verdictLine2 + '</div>' +
+              '<div style="color:var(--rh-text-secondary);"><strong>3. 组网与留存建议：</strong>' + r.verdictAction + '</div>';
+            stream.scrollTop = stream.scrollHeight;
+          }
+        }, 190);
+      }
+
+      function triggerAgentNodeSpeedtest(nodeId, promptText) {
+        switchPrimaryPanel('speedtest');
+        switchSpeedSubTab('live');
+        var drw = el('agentDrawer');
+        drw.classList.remove('hidden');
+        drw.classList.add('is-mobile-open');
+
+        var node = findSpeedNode(nodeId);
+        chatSeq += 1;
+        var uid = 'ag_' + chatSeq;
+        var gradId = 'agGrad_' + chatSeq;
+        var stream = el('agentStream');
+
+        var wrap = document.createElement('div');
+        wrap.style.display = 'flex';
+        wrap.style.flexDirection = 'column';
+        wrap.style.gap = '8px';
+        wrap.innerHTML =
+          '<div class="msg-user">' + promptText + '</div>' +
+          '<div class="msg-agent">' +
+            '<div class="chat-st-card">' +
+              '<div class="chat-st-top">' +
+                '<strong class="mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + node.name + ' (Single)</strong>' +
+                '<div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">' +
+                  '<span class="badge badge-primary" id="' + uid + '_st">准备中...</span>' +
+                  '<button type="button" class="btn btn-danger" id="' + uid + '_stop" style="height:21px;padding:0 7px;font-size:10.5px;">停止</button>' +
+                '</div>' +
+              '</div>' +
+              '<div style="padding:4px 10px 0;font-size:10.5px;color:var(--rh-text-muted);">' + node.fullPath + '</div>' +
+              '<div class="chat-st-steps">' +
+                '<div class="step-pill" id="' + uid + '_p1">1. 空载延迟</div>' +
+                '<div class="step-pill" id="' + uid + '_p2">2. 单线程下行</div>' +
+                '<div class="step-pill" id="' + uid + '_p3">3. 稳态归因</div>' +
+              '</div>' +
+              '<div class="chat-st-metrics">' +
+                '<div class="chat-mini-box">' +
+                  '<div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--rh-text-muted);"><span>空载</span><span>抖动 <strong class="mono" id="' + uid + '_jit">--</strong>ms</span></div>' +
+                  '<div style="display:flex;align-items:baseline;gap:4px;"><strong class="mono" style="font-size:15px;" id="' + uid + '_idle">--</strong><span style="font-size:10.5px;">ms</span><svg class="ping-strip-svg" style="height:13px;" viewBox="0 0 40 1" preserveAspectRatio="none"><path id="' + uid + '_strip" d="" fill="currentColor"/></svg></div>' +
+                '</div>' +
+                '<div class="chat-mini-box">' +
+                  '<div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--rh-text-muted);"><span>Warm TTFB</span><span class="mono" id="' + uid + '_mb">0.0 MB</span></div>' +
+                  '<div><strong class="mono" style="font-size:15px;" id="' + uid + '_ttfb">--</strong> <span style="font-size:10.5px;">ms</span></div>' +
+                '</div>' +
+              '</div>' +
+              '<div class="chat-curve-box">' +
+                '<div style="display:flex;justify-content:space-between;align-items:baseline;">' +
+                  '<div><strong class="mono" style="font-size:20px;" id="' + uid + '_mbps">--</strong> <span style="font-size:11px;color:var(--rh-text-muted);">Mbps</span></div>' +
+                  '<span class="badge" id="' + uid + '_bloat" style="font-size:10px;padding:0 5px;">满载待测</span>' +
+                '</div>' +
+                '<div class="chat-svg-wrap">' +
+                  '<svg viewBox="0 0 100 40" preserveAspectRatio="none">' +
+                    '<defs><linearGradient id="' + gradId + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="currentColor" stop-opacity="0.42"/><stop offset="1" stop-color="currentColor" stop-opacity="0.03"/></linearGradient></defs>' +
+                    '<line x1="0" y1="40" x2="100" y2="40" stroke="var(--rh-border-subtle)" stroke-width="1" vector-effect="non-scaling-stroke"/>' +
+                    '<path id="' + uid + '_area" d="" fill="url(#' + gradId + ')"/>' +
+                    '<path id="' + uid + '_line" d="" fill="none" stroke="currentColor" stroke-width="1.75" vector-effect="non-scaling-stroke"/>' +
+                    '<line id="' + uid + '_mark" x1="0" y1="0" x2="100" y2="0" stroke="var(--rh-text-muted)" stroke-width="1.1" stroke-dasharray="3 3" vector-effect="non-scaling-stroke" style="display:none;"/>' +
+                  '</svg>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div id="' + uid + '_out" style="line-height:1.5;color:var(--rh-text-secondary);"></div>' +
+          '</div>';
+        stream.appendChild(wrap);
+        stream.scrollTop = stream.scrollHeight;
+
+        var jobRef = {
+          nodeId: node.id,
+          origin: 'agent',
+          mode: 'single',
+          upload: false,
+          chatHooks: {
+            onQueued: function (pos) {
+              el(uid + '_st').className = 'badge badge-warn';
+              el(uid + '_st').textContent = '单飞排队 #' + pos;
+            },
+            onStart: function () {
+              el(uid + '_st').className = 'badge badge-primary';
+              el(uid + '_st').textContent = '测延迟...';
+              el(uid + '_p1').className = 'step-pill is-running';
+            },
+            onLatencyTick: function (med, jit, stripD, warmTtfb) {
+              el(uid + '_idle').textContent = med;
+              el(uid + '_jit').textContent = jit;
+              el(uid + '_strip').setAttribute('d', stripD);
+              el(uid + '_ttfb').textContent = warmTtfb;
+            },
+            onDownloadTick: function (trend, mbps, mb, loadedMed, idleBase) {
+              el(uid + '_p1').className = 'step-pill is-done';
+              el(uid + '_p2').className = 'step-pill is-running';
+              el(uid + '_st').textContent = '压测单流...';
+              el(uid + '_mbps').textContent = Math.round(mbps);
+              el(uid + '_mb').textContent = mb.toFixed(1) + ' MB';
+              if (loadedMed) {
+                var bi = formatBloatBadge(loadedMed - idleBase);
+                el(uid + '_bloat').className = bi.cls;
+                el(uid + '_bloat').textContent = '满载 ' + loadedMed + 'ms (' + bi.text + ')';
+              }
+              renderTrendSvg(trend, MAX_COUNT, mbps, el(uid + '_line'), el(uid + '_area'), el(uid + '_mark'), null);
+            },
+            onDone: function (medIdle, jitStr, finDown, dTrend) {
+              el(uid + '_p2').className = 'step-pill is-done';
+              el(uid + '_p3').className = 'step-pill is-done';
+              el(uid + '_st').className = 'badge badge-ok';
+              el(uid + '_st').textContent = '已完成';
+              el(uid + '_stop').classList.add('hidden');
+              el(uid + '_mbps').textContent = finDown;
+              renderTrendSvg(dTrend, dTrend.length + 1, finDown, el(uid + '_line'), el(uid + '_area'), el(uid + '_mark'), null);
+              el(uid + '_out').textContent =
+                '节点 ' + node.name + ' 单线程实测完成：空载延迟 ' + medIdle + 'ms（抖动 ' + jitStr + 'ms），稳态单流 ' + finDown + ' Mbps，已写入测速日志。';
+              stream.scrollTop = stream.scrollHeight;
+            },
+            onAborted: function () {
+              el(uid + '_st').className = 'badge badge-warn';
+              el(uid + '_st').textContent = '已停止';
+              el(uid + '_stop').classList.add('hidden');
+            }
+          }
+        };
+
+        el(uid + '_stop').addEventListener('click', function () {
+          if (activeTask && activeTask.nodeId === node.id && activeTask.origin === 'agent') {
+            activeTask.cancelFn();
+          } else {
+            pendingQueue = pendingQueue.filter(function (q) { return q !== jobRef; });
+            el(uid + '_st').className = 'badge badge-warn';
+            el(uid + '_st').textContent = '已取消排队';
+            el(uid + '_stop').classList.add('hidden');
+            syncMutexBanner();
+            renderSpeedNodesTable();
+          }
+        });
+
+        enqueueSpeedtest(jobRef);
+      }
+
+      /* =====================================================================
+       * Wire Up All Controls Across Both Independent Panels
+       * ===================================================================== */
+      el('railBtnSpeed').addEventListener('click', function () { switchPrimaryPanel('speedtest'); });
+      el('railBtnRoute').addEventListener('click', function () { switchPrimaryPanel('routetrace'); });
+      el('topBtnPanelSpeed').addEventListener('click', function () { switchPrimaryPanel('speedtest'); });
+      el('topBtnPanelRoute').addEventListener('click', function () { switchPrimaryPanel('routetrace'); });
+
+      el('stTabLive').addEventListener('click', function () { switchSpeedSubTab('live'); });
+      el('stTabCron').addEventListener('click', function () { switchSpeedSubTab('cron'); });
+      el('stTabLogs').addEventListener('click', function () { switchSpeedSubTab('logs'); });
+
+      document.querySelectorAll('[data-st-scope]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          stScope = btn.getAttribute('data-st-scope');
+          document.querySelectorAll('[data-st-scope]').forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+          if (stScope !== 'self' && stScope !== 'all') {
+            stHostFilter = 'all';
+            el('selStHostFilter').value = 'all';
+          }
+          var list = filteredSpeedNodes();
+          if (list.length > 0 && !list.some(function (x) { return x.id === selectedSpeedNodeId; })) {
+            selectedSpeedNodeId = list[0].id;
+            syncSpeedBenchHeader();
+          }
+          renderSpeedNodesTable();
+        });
+      });
+
+      el('selStHostFilter').addEventListener('change', function (e) {
+        stHostFilter = e.target.value;
+        if (stHostFilter !== 'all') {
+          stScope = 'self';
+          document.querySelectorAll('[data-st-scope]').forEach(function (b) { b.classList.toggle('is-active', b.getAttribute('data-st-scope') === 'self'); });
+        }
+        var list = filteredSpeedNodes();
+        if (list.length > 0) {
+          selectedSpeedNodeId = list[0].id;
+          syncSpeedBenchHeader();
+        }
+        renderSpeedNodesTable();
+      });
+
+      el('btnJumpToRouteFromSpeed').addEventListener('click', function () {
+        var n = findSpeedNode(selectedSpeedNodeId);
+        switchPrimaryPanel('routetrace');
+        selectRouteTarget(n.routeTargetId, false);
+      });
+
+      document.querySelectorAll('[data-rt-scope]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          rtScope = btn.getAttribute('data-rt-scope');
+          document.querySelectorAll('[data-rt-scope]').forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+          renderRouteTargetsTable();
+        });
+      });
+
+      el('btnRtModeDual').addEventListener('click', function () {
+        var r = findRouteTarget(selectedRouteId);
+        rtViewMode = r.canReturn ? 'dual' : 'outbound';
+        renderRouteInspector(false);
+      });
+
+      el('btnRtModeReturn').addEventListener('click', function () {
+        rtViewMode = 'return';
+        renderRouteInspector(false);
+      });
+
+      el('btnRtModeOutbound').addEventListener('click', function () {
+        rtViewMode = 'outbound';
+        renderRouteInspector(false);
+      });
+
+      el('chkPrivacyMask').addEventListener('change', function (e) {
+        privacyMaskHomeIp = e.target.checked;
+        renderRouteInspector(false);
+      });
+
+      el('btnRunRouteTrace').addEventListener('click', function () {
+        renderRouteInspector(true);
+      });
+
+      el('btnAskAiRouteDiagnosis').addEventListener('click', function () {
+        var r = findRouteTarget(selectedRouteId);
+        triggerAgentRouteDiagnosis(r.id, '分析 ' + r.name + ' 的真实去回程逐跳轨迹，告诉我底层实际跑的是什么线、好不好');
+      });
+
+      el('btnStartActiveNode').addEventListener('click', function () {
+        if (activeTask) activeTask.cancelFn();
+        else enqueueSpeedtest({ nodeId: selectedSpeedNodeId, origin: 'panel', mode: threadMode, upload: includeUpload });
+      });
+
+      el('btnBatchQueueDemo').addEventListener('click', function () {
+        filteredSpeedNodes().forEach(function (n) {
+          if (activeTask && activeTask.nodeId === n.id) return;
+          if (queuePositionOf(n.id) > 0) return;
+          enqueueSpeedtest({ nodeId: n.id, origin: 'batch', mode: threadMode, upload: false });
+        });
+      });
+
+      el('btnTriggerEveningCron').addEventListener('click', function () {
+        switchSpeedSubTab('live');
+        ['node-jp-vless', 'node-jp-anytls', 'node-us-res'].forEach(function (id) {
+          if (activeTask && activeTask.nodeId === id) return;
+          if (queuePositionOf(id) > 0) return;
+          enqueueSpeedtest({ nodeId: id, origin: 'cron', mode: 'single', upload: false });
+        });
+      });
+
+      el('btnTriggerNoonCron').addEventListener('click', function () {
+        switchSpeedSubTab('live');
+        SPEED_NODES.forEach(function (n) {
+          if (activeTask && activeTask.nodeId === n.id) return;
+          if (queuePositionOf(n.id) > 0) return;
+          enqueueSpeedtest({ nodeId: n.id, origin: 'cron', mode: 'single', upload: false });
+        });
+      });
+
+      el('btnClearQueue').addEventListener('click', function () {
+        pendingQueue = [];
+        syncMutexBanner();
+        renderSpeedNodesTable();
+      });
+
+      el('btnModeSingle').addEventListener('click', function () {
+        threadMode = 'single';
+        el('btnModeSingle').classList.add('is-active');
+        el('btnModeMulti').classList.remove('is-active');
+        syncSpeedBenchHeader();
+      });
+
+      el('btnModeMulti').addEventListener('click', function () {
+        threadMode = 'multi';
+        el('btnModeMulti').classList.add('is-active');
+        el('btnModeSingle').classList.remove('is-active');
+        syncSpeedBenchHeader();
+      });
+
+      el('chkUpload').addEventListener('change', function (e) {
+        includeUpload = e.target.checked;
+        syncSpeedBenchHeader();
+      });
+
+      el('btnEnableUploadInline').addEventListener('click', function () {
+        includeUpload = true;
+        el('chkUpload').checked = true;
+        syncSpeedBenchHeader();
+      });
+
+      el('selTargetCdn').addEventListener('change', syncSpeedBenchHeader);
+      el('selLogFilter').addEventListener('change', renderSpeedLogs);
+
+      el('btnAskAiSpeedLogs').addEventListener('click', function () {
+        var drw = el('agentDrawer');
+        drw.classList.remove('hidden');
+        drw.classList.add('is-mobile-open');
+        var stream = el('agentStream');
+        var d = document.createElement('div');
+        d.style.display = 'flex';
+        d.style.flexDirection = 'column';
+        d.style.gap = '6px';
+        d.innerHTML =
+          '<div class="msg-user">分析节点晚高峰测速日志</div>' +
+          '<div class="msg-agent"><div class="chat-verdict-box" style="color:var(--rh-text-secondary);">' +
+            '<div><strong style="color:var(--rh-text-primary);">节点晚高峰单线程稳定性分析</strong></div>' +
+            '<div>1. <span class="mono">JP-Tokyo-01-VLESS</span>：晚高峰单流 <span class="mono">496 Mbps</span> (较午间 <span class="mono">518 Mbps</span> 几乎无衰减)，满载膨胀 <span class="mono">+22ms</span>。</div>' +
+            '<div>2. <span class="mono">JP-Osaka-Budget-02</span>：晚高峰单流跌至 <span class="mono">26 Mbps</span>，可切到「线路轨迹」面板查看其跨洋绕路根因。</div>' +
+          '</div></div>';
+        stream.appendChild(d);
+        stream.scrollTop = stream.scrollHeight;
+      });
+
+      el('btnThemeToggle').addEventListener('click', function () {
+        var root = document.documentElement;
+        var next = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        root.setAttribute('data-theme', next);
+        el('themeBtnText').textContent = next === 'dark' ? '浅色主题' : '暗色主题';
+      });
+
+      el('btnToggleAgent').addEventListener('click', function () {
+        var drw = el('agentDrawer');
+        if (window.innerWidth <= 980) drw.classList.toggle('is-mobile-open');
+        else drw.classList.toggle('hidden');
+      });
+
+      el('btnCloseDrawer').addEventListener('click', function () {
+        var drw = el('agentDrawer');
+        drw.classList.remove('is-mobile-open');
+        if (window.innerWidth > 980) drw.classList.add('hidden');
+      });
+
+      el('btnChatDiagnoseBare').addEventListener('click', function () {
+        triggerAgentRouteDiagnosis('rt-us-la-bare', '刚买了一台洛杉矶裸主机 US-LA-NewBuy 还没建节点，帮我抓双向轨迹验一下回程是不是真 9929');
+      });
+
+      el('btnChatDiagnoseOsaka').addEventListener('click', function () {
+        triggerAgentRouteDiagnosis('rt-jp-osaka', '帮我查一下大阪这台 JP-Osaka-02 实际跑的什么线路？有没有绕路？');
+      });
+
+      el('btnChatTestResidential').addEventListener('click', function () {
+        triggerAgentNodeSpeedtest('node-us-res', '测一下静态住宅节点 US-ISP-Residential-04 (经东京中转跳板) 的单线程速度');
+      });
+
+      /* Initialize both separated panels cleanly */
+      renderSpeedNodesTable();
+      syncSpeedBenchHeader();
+      renderRouteTargetsTable();
+      renderRouteInspector(false);
+      triggerAgentNodeSpeedtest('node-jp-vless', '测一下主力节点 JP-Tokyo-01-VLESS 的单线程稳态下行速度');
+    })();
+  </script>
+</body>
+</html>

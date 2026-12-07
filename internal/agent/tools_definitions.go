@@ -12,7 +12,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 	return []CapabilityMeta{
 		{Key: "uiNav", ToolNames: []string{"ui_nav"}, Enabled: caps.UINav, RiskTier: "low", ManualOnly: true},
 		{Key: "settingsPatch", ToolNames: []string{"settings_patch"}, Enabled: caps.SettingsPatch, RiskTier: "tiered", ManualOnly: true},
-		{Key: "vpsRead", ToolNames: []string{"vps_facts_read", "probe_doh", "probe_telemetry_read", "vps_direct_nic_probe"}, Enabled: caps.VPSRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "vpsRead", ToolNames: []string{"vps_facts_read", "probe_doh", "probe_telemetry_read", "vps_direct_nic_probe", "route_trace_run"}, Enabled: caps.VPSRead, RiskTier: "read-only", ManualOnly: true},
 		{Key: "vpsManage", ToolNames: []string{"vps_create_host", "vps_update_host", "vps_rotate_credential", "probe_hub_manage", "terminal_snippet_manage"}, Enabled: caps.VPSManage, RiskTier: "medium", ManualOnly: true},
 		{Key: "vaultInput", ToolNames: []string{"vault_request_secret"}, Enabled: caps.VaultInput, RiskTier: "low", ManualOnly: true},
 		{Key: "logSearch", ToolNames: []string{"logs_search"}, Enabled: caps.LogSearch, RiskTier: "read-only", ManualOnly: true},
@@ -21,7 +21,7 @@ func (r *CapabilityRegistry) ListCapabilities(cfg config.Settings) []CapabilityM
 		{Key: "sshExec", ToolNames: []string{"ssh_exec"}, Enabled: caps.SSHExec, RiskTier: "high", ManualOnly: true},
 		{Key: "sftpTransfer", ToolNames: []string{"sftp_read", "sftp_write", "sftp_chmod"}, Enabled: caps.SFTPTransfer, RiskTier: "high", ManualOnly: true},
 		{Key: "apiConnectors", ToolNames: []string{"doc_fetch", "connector_register", "connector_http_call", "connector_save_skill", "connector_update_endpoints"}, Enabled: caps.APIConnectors, RiskTier: "high", ManualOnly: true},
-		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile", "sub_route_test", "proxy_status_read"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
+		{Key: "subscriptionRead", ToolNames: []string{"sub_overview_read", "sub_preview_compile", "sub_route_test", "proxy_status_read", "speedtest_run", "speedtest_logs_read", "route_trace_run"}, Enabled: caps.SubscriptionRead, RiskTier: "read-only", ManualOnly: true},
 		{Key: "subscriptionManage", ToolNames: []string{"sub_source_manage", "sub_node_manage", "sub_routing_save", "sub_profile_publish"}, Enabled: caps.SubscriptionManage, RiskTier: "high", ManualOnly: true},
 	}
 }
@@ -70,11 +70,11 @@ func initStaticToolDefs() {
 		staticToolDefs = staticToolDefGroups{
 			uiNav: LLMToolDef{
 				Name:        "ui_nav",
-				Description: "Navigate RouteHelm UI (hosts: overview|ssh|sftp|logs; workflows: hub|canvas|replay; subscriptions: nodes|sources|routing|publish; proxy: overview|groups|connections|rules|logs|tools; settings: appearance|agent|connectors|vault|probeHub|localProxy|general).",
+				Description: "Navigate RouteHelm UI (hosts: overview|ssh|sftp|logs; workflows: hub|canvas|replay; subscriptions: nodes|sources|routing|publish; speedtest: live|schedules|logs; routetrace: dual|return|outbound; proxy: overview|groups|connections|rules|logs|tools; settings: appearance|agent|connectors|vault|probeHub|localProxy|general).",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"route":      map[string]any{"type": "string", "enum": []string{"hosts", "workflows", "subscriptions", "proxy", "settings"}},
+						"route":      map[string]any{"type": "string", "enum": []string{"hosts", "workflows", "subscriptions", "speedtest", "routetrace", "proxy", "settings"}},
 						"hostId":     map[string]any{"type": "string"},
 						"workflowId": map[string]any{"type": "string"},
 						"tab":        map[string]any{"type": "string"},
@@ -684,6 +684,7 @@ func buildToolDefinitions(caps config.AgentCapabilities) []LLMToolDef {
 	defs = nilReg.appendWave24ToolDefs(defs, caps)
 	defs = nilReg.appendWave25ToolDefs(defs, caps)
 	defs = nilReg.appendProxyDiagnosticToolDefs(defs, caps)
+	defs = nilReg.appendSpeedtestAndRouteToolDefs(defs, caps)
 	defs = append(defs, staticToolDefs.alwaysOn...)
 
 	return defs

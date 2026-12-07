@@ -96,6 +96,7 @@ type CapabilityRegistry struct {
 	probeHubPort            ProbeHubPort
 	directNICPort           DirectNICPort
 	proxyStatusPort         ProxyStatusPort
+	speedtestPort           SpeedtestPort
 	sftpChmodPort           SFTPChmodPort
 	terminalSnippetPort     TerminalSnippetPort
 	updaterPort             UpdaterPort
@@ -300,6 +301,24 @@ func (r *CapabilityRegistry) ExecuteTool(
 			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
 		}
 		return r.execProxyStatusRead(ctx, args, start)
+
+	case "speedtest_run":
+		if !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execSpeedtestRun(ctx, tc.ID, defaultHostIDs, args, start)
+
+	case "speedtest_logs_read":
+		if !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execSpeedtestLogsRead(ctx, defaultHostIDs, args, start)
+
+	case "route_trace_run":
+		if !caps.VPSRead && !caps.SubscriptionRead {
+			return toolExecOutcome{}, fmt.Errorf("%w: CAPABILITY_DISABLED (vpsRead/subscriptionRead)", ErrCapabilityDisabled)
+		}
+		return r.execRouteTraceRun(ctx, tc.ID, defaultHostIDs, args, start)
 
 	case "terminal_snippet_manage":
 		if !caps.VPSManage {

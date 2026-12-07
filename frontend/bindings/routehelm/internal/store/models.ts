@@ -73,3 +73,12 @@ export interface LegacyImportReport {
     "sanitizedHints": number;
     "warnings"?: string[] | null;
 }
+
+export interface SpeedtestRunFilter {
+    "nodeId"?: string;
+    "hostId"?: string;
+    "sourceType"?: string;
+    "mode"?: string;
+    "triggerSource"?: string;
+    "limit"?: number;
+}

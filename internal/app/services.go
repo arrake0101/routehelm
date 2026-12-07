@@ -237,6 +237,7 @@ type Deps struct {
 	ProxySvc        *ProxyService
 	ProbeHub        *probe.HubManager
 	ProbeSvc        *ProbeService
+	SpeedtestSvc    *SpeedtestService
 	UpdaterSvc      *UpdaterService
 
 	mu                    sync.RWMutex
@@ -454,6 +455,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateReadOnlyInspect, "read-only-inspect", "", false); merr == nil {
 				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
 			}
+			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateNodeSpeedtestScheduled, BuiltinSpeedtestScheduleFlowSlug, "", false); merr == nil {
+				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+			}
 			_ = os.WriteFile(seedMarker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
 		} else if _, gerr := flowRepo.GetFlow("vps-onboarding"); errors.Is(gerr, flow.ErrFlowNotFound) {
 			// Upgrade path for existing workspaces created before vps-onboarding existed.
@@ -488,6 +492,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	})
 	d.ProbeHub.SetCacheDir(paths.CacheDir)
 	d.ProbeSvc = NewProbeService(d)
+	d.SpeedtestSvc = NewSpeedtestService(d)
 	d.Agent.SetSubscriptionPort(agentSubscriptionPortBridge{deps: d})
 	d.Agent.SetSubscriptionRouteTestPort(agentSubscriptionPortBridge{deps: d})
 	d.Agent.SetSFTPChmodPort(sshPortBridge{deps: d})
@@ -495,6 +500,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.Agent.SetProbeHubPort(agentProbeHubPortBridge{deps: d})
 	d.Agent.SetDirectNICPort(agentDirectNICPortBridge{deps: d})
 	d.Agent.SetProxyStatusPort(agentProxyStatusPortBridge{deps: d})
+	d.Agent.SetSpeedtestPort(agentSpeedtestPortBridge{deps: d})
 	d.Agent.SetFlowAgentPort(flowAgentPortAdapter{deps: d})
 	d.Agent.SetInitStatusPort(agentInitStatusPortBridge{deps: d})
 	onConnAuthExpired := func(connectorID string, _ int, reason string) {
@@ -529,6 +535,9 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			}
 			if d.ProbeHub != nil {
 				d.ProbeHub.Close()
+			}
+			if d.SpeedtestSvc != nil {
+				d.SpeedtestSvc.Close()
 			}
 			if d.FlowSched != nil {
 				d.FlowSched.Stop()
@@ -682,6 +691,9 @@ func (d *Deps) Close() error {
 	}
 	if d.ProxySvc != nil {
 		d.ProxySvc.cancelBackgroundTimers()
+	}
+	if d.SpeedtestSvc != nil {
+		d.SpeedtestSvc.Close()
 	}
 	// Wait for all tracked background goroutines (AutoRestore, debounced Anti-Loop reload, probes)
 	// to exit BEFORE Proxy.Shutdown() so no in-flight background task can resurrect Sidecar after shutdown!

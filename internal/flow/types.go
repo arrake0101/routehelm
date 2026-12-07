@@ -53,6 +53,7 @@ const (
 	AgentDecisionSkipNext      = "skip_next"
 	AgentDecisionPauseForHuman = "pause_for_human"
 
+	AppSpeedtest            = "app.speedtest"
 	AppSpeedtestAndRegister = "app.speedtest_and_register"
 	AppSingBoxReconcile     = "app.singbox_reconcile"
 	AppSubPublish           = "app.sub_publish"
@@ -628,6 +629,54 @@ type CFSMVerifyResult struct {
 type ProbePort interface {
 	RunManagedSingBoxSpeedtest(ctx context.Context, req ManagedSpeedtestRequest) (ManagedSpeedtestResult, error)
 	VerifyCFSMMonitorHeartbeat(ctx context.Context, req CFSMVerifyRequest) (CFSMVerifyResult, error)
+}
+
+// FlowNodeSpeedtestRequest configures the read-only `app.speedtest` built-in step (single-stream default, no node.upsert).
+type FlowNodeSpeedtestRequest struct {
+	HostID         string   `json:"hostId,omitempty"`
+	HostIDs        []string `json:"hostIds,omitempty"`
+	NodeIDs        []string `json:"nodeIds,omitempty"`
+	ScopeMode      string   `json:"scopeMode,omitempty"` // nodes | hosts | all_self_hosted
+	Mode           string   `json:"mode,omitempty"`      // default "single"
+	TargetGroup    string   `json:"targetGroup,omitempty"`
+	CustomProbeURL string   `json:"customProbeUrl,omitempty"`
+	UploadEnabled  bool     `json:"uploadEnabled"` // default false
+	TriggerSource  string   `json:"triggerSource,omitempty"`
+	QuotaBreakPct  float64  `json:"quotaBreakPct,omitempty"`
+}
+
+// FlowNodeSpeedtestItem captures one node's speed.skk.moe v2 benchmark outcome for Flow artifacts.
+type FlowNodeSpeedtestItem struct {
+	NodeID            string  `json:"nodeId"`
+	NodeName          string  `json:"nodeName"`
+	HostID            string  `json:"hostId,omitempty"`
+	Protocol          string  `json:"protocol"`
+	Mode              string  `json:"mode"`
+	Reachable         bool    `json:"reachable"`
+	SkippedQuota      bool    `json:"skippedQuota,omitempty"`
+	IdleRTTMs         float64 `json:"idleRttMs"`
+	JitterMs          float64 `json:"jitterMs"`
+	LossPct           float64 `json:"lossPct"`
+	SustainedDownMbps float64 `json:"sustainedDownMbps"`
+	BufferbloatDownMs float64 `json:"bufferbloatDownMs"`
+	SustainedUpMbps   float64 `json:"sustainedUpMbps"`
+	BytesUsed         int64   `json:"bytesUsed"`
+	Error             string  `json:"error,omitempty"`
+}
+
+// FlowNodeSpeedtestResult summarizes a batch/single `app.speedtest` step execution.
+type FlowNodeSpeedtestResult struct {
+	Mode       string                  `json:"mode"`
+	TotalNodes int                     `json:"totalNodes"`
+	Reachable  int                     `json:"reachable"`
+	Skipped    int                     `json:"skipped"`
+	Summary    string                  `json:"summary"`
+	Items      []FlowNodeSpeedtestItem `json:"items"`
+}
+
+// NodeSpeedtestPort is an optional extension on ProbePort implementing `app.speedtest`.
+type NodeSpeedtestPort interface {
+	RunNodeSpeedtestBatch(ctx context.Context, req FlowNodeSpeedtestRequest) (FlowNodeSpeedtestResult, error)
 }
 
 // AgentJudgeRequest invokes a read-only AI judge step (per_host or aggregate).

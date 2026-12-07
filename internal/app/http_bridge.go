@@ -2295,6 +2295,117 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		res, err := deps.ProxySvc.PickLocalFile(in.Title)
 		return wrapRes(res, err)
 
+	// --- SpeedtestService (Speedtest v2 & Real Route Trajectory) ---
+	case "SpeedtestService.GetQueueState":
+		return wrapRes(deps.SpeedtestSvc.GetQueueState(), nil)
+	case "SpeedtestService.EnqueueSpeedtests":
+		var in EnqueueSpeedtestsRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SpeedtestSvc.EnqueueSpeedtests(in)
+		return wrapRes(res, err)
+	case "SpeedtestService.RunSpeedtest":
+		var in RunSpeedtestRequest
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SpeedtestSvc.RunSpeedtest(in)
+		return wrapRes(res, err)
+	case "SpeedtestService.CancelSpeedtest":
+		var in struct {
+			JobOrNodeID string `json:"jobOrNodeId"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.SpeedtestSvc.CancelSpeedtest(in.JobOrNodeID)
+		return wrapRes(res, err)
+	case "SpeedtestService.ListSpeedtestRuns":
+		var in store.SpeedtestRunFilter
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.SpeedtestSvc.ListSpeedtestRuns(in)
+		return wrapRes(res, err)
+	case "SpeedtestService.GetSpeedtestAnalytics":
+		var in struct {
+			NodeID string `json:"nodeId"`
+			HostID string `json:"hostId"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.SpeedtestSvc.GetSpeedtestAnalytics(in.NodeID, in.HostID)
+		return wrapRes(res, err)
+	case "SpeedtestService.ListSpeedtestSchedules":
+		res, err := deps.SpeedtestSvc.ListSpeedtestSchedules()
+		return wrapRes(res, err)
+	case "SpeedtestService.SaveSpeedtestSchedule":
+		var in SaveSpeedtestScheduleInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SpeedtestSvc.SaveSpeedtestSchedule(in)
+		return wrapRes(res, err)
+	case "SpeedtestService.ToggleSpeedtestSchedule":
+		var in struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SpeedtestSvc.ToggleSpeedtestSchedule(in.ID, in.Enabled)
+		return wrapRes(res, err)
+	case "SpeedtestService.DeleteSpeedtestSchedule":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		err := deps.SpeedtestSvc.DeleteSpeedtestSchedule(in.ID)
+		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "SpeedtestService.TriggerSpeedtestScheduleNow":
+		var in struct {
+			ID string `json:"id"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SpeedtestSvc.TriggerSpeedtestScheduleNow(in.ID)
+		return wrapRes(res, err)
+	case "SpeedtestService.ListRouteTargets":
+		res, err := deps.SpeedtestSvc.ListRouteTargets()
+		return wrapRes(res, err)
+	case "SpeedtestService.RunRouteTrace":
+		var in RunRouteTraceInput
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, err := deps.SpeedtestSvc.RunRouteTrace(in)
+		return wrapRes(res, err)
+	case "SpeedtestService.ListRouteTraceRuns":
+		var in struct {
+			TargetID string `json:"targetId"`
+			HostID   string `json:"hostId"`
+			Limit    int    `json:"limit"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		res, err := deps.SpeedtestSvc.ListRouteTraceRuns(in.TargetID, in.HostID, in.Limit)
+		return wrapRes(res, err)
+
 	default:
 		return nil, http.StatusNotFound, &rpcError{Code: "unknown_method", Message: "unknown rpc method: " + name}
 	}
@@ -2403,6 +2514,7 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 		errors.Is(err, flow.ErrFlowNotFound) || errors.Is(err, flow.ErrRunNotFound) || errors.Is(err, store.ErrFlowBindingNotFound) || errors.Is(err, store.ErrFlowScheduleNotFound) || errors.Is(err, store.ErrFlowTrustNotFound) || errors.Is(err, store.ErrFlowRunNotFound) || errors.Is(err, store.ErrFlowRunStepNotFound) ||
 		errors.Is(err, store.ErrWorkflowNotFound) || errors.Is(err, store.ErrWorkflowRunNotFound) || errors.Is(err, store.ErrWorkflowCheckpointNotFound) ||
 		errors.Is(err, store.ErrSubscriptionSourceNotFound) || errors.Is(err, store.ErrProxyNodeNotFound) || errors.Is(err, store.ErrRoutingProfileNotFound) || errors.Is(err, store.ErrSubscriptionProfileNotFound) ||
+		errors.Is(err, store.ErrSpeedtestRunNotFound) || errors.Is(err, store.ErrRouteTraceRunNotFound) ||
 		errors.Is(err, updater.ErrSnapshotNotFound) {
 		return nil, http.StatusNotFound, &rpcError{Code: "not_found", Message: scrub(err.Error())}
 	}

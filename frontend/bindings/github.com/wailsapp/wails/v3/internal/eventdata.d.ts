@@ -31,6 +31,7 @@ declare module "@wailsio/runtime" {
             "proxy:memory": any;
             "proxy:status": any;
             "proxy:traffic": any;
+            "routetrace:progress": any;
             "settings:hitl_required": any;
             "settings:preview": any;
             "settings:updated": any;
@@ -39,6 +40,8 @@ declare module "@wailsio/runtime" {
             "shell:minimized_to_tray": any;
             "shell:quit_blocked": any;
             "shell:updated": any;
+            "speedtest:progress": any;
+            "speedtest:queue": any;
             "ssh:data": any;
             "ssh:state": any;
             "subscription:published": any;

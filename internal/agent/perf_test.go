@@ -89,6 +89,9 @@ func TestToolDefinitions_ParityAndLiveInvalidation(t *testing.T) {
 		"terminal_snippet_manage",
 		"sftp_chmod",
 		"proxy_status_read",
+		"speedtest_run",
+		"speedtest_logs_read",
+		"route_trace_run",
 		"read_skill",
 		"updater_check",
 		"system_init_check",
@@ -125,8 +128,8 @@ func TestToolDefinitions_ParityAndLiveInvalidation(t *testing.T) {
 
 	defCfg := config.DefaultSettings()
 	defDefs := reg.ToolDefinitions(defCfg)
-	if len(defDefs) != 32 {
-		t.Fatalf("expected 32 default tools, got %d", len(defDefs))
+	if len(defDefs) != 35 {
+		t.Fatalf("expected 35 default tools, got %d", len(defDefs))
 	}
 
 	freshReg := NewCapabilityRegistry(nil, nil, nil, nil, nil, nil)

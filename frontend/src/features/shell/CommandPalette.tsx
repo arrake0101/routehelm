@@ -402,6 +402,56 @@ function mergeAgentWorkspaceNavItem(
   return [...items, agentItem];
 }
 
+function mergeSpeedtestAndRouteNavItems(
+  items: PaletteItem[],
+  query: string,
+  locale: string,
+): PaletteItem[] {
+  const out = [...items];
+  const trimmed = query.trim().toLowerCase();
+
+  if (!out.some((item) => item.action === 'route:speedtest')) {
+    const title = tPalette(locale, 'core.shell.nav.speedtest', '节点测速', 'Node Speedtest');
+    const subtitle = tPalette(
+      locale,
+      'core.speedtest.subtitle',
+      '默认单线程 Single · speed.skk.moe 1:1 持续吞吐、定时测速与日志分析',
+      'Default Single-stream · speed.skk.moe 1:1 benchmark, schedules & logs',
+    );
+    const kw = `${title} ${subtitle} speedtest bench single multi 节点测速 测速 单线程 晚高峰 route:speedtest`.toLowerCase();
+    if (!trimmed || kw.includes(trimmed)) {
+      out.push({
+        id: 'nav-speedtest',
+        group: 'navigation',
+        title,
+        subtitle,
+        action: 'route:speedtest',
+      });
+    }
+  }
+
+  if (!out.some((item) => item.action === 'route:routetrace')) {
+    const title = tPalette(locale, 'core.shell.nav.routetrace', '线路轨迹', 'Route Trace');
+    const subtitle = tPalette(
+      locale,
+      'core.routetrace.subtitle',
+      '裸机与节点真实去回程逐跳路由追踪、CN2 GIA/9929/CMIN2 识别与 AI 诊断',
+      'Outbound & SSH return hop trajectory, carrier ASN classification & AI verdict',
+    );
+    const kw = `${title} ${subtitle} routetrace traceroute mtr cn2 gia 9929 cmin2 163 线路轨迹 路由 去程 回程 裸机 route:routetrace`.toLowerCase();
+    if (!trimmed || kw.includes(trimmed)) {
+      out.push({
+        id: 'nav-routetrace',
+        group: 'navigation',
+        title,
+        subtitle,
+        action: 'route:routetrace',
+      });
+    }
+  }
+  return out;
+}
+
 function mergeBuiltinPaletteItems(
   items: PaletteItem[],
   query: string,
@@ -409,9 +459,13 @@ function mergeBuiltinPaletteItems(
 ): PaletteItem[] {
   return mergeLocalProxySettingsItem(
     mergeProbeHubSettingsItem(
-      mergeProxyNavItem(
-        mergeSubscriptionsNavItem(
-          mergeMonitorNavItem(mergeAgentWorkspaceNavItem(items, query, locale), query, locale),
+      mergeSpeedtestAndRouteNavItems(
+        mergeProxyNavItem(
+          mergeSubscriptionsNavItem(
+            mergeMonitorNavItem(mergeAgentWorkspaceNavItem(items, query, locale), query, locale),
+            query,
+            locale,
+          ),
           query,
           locale,
         ),

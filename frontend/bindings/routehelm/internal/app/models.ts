@@ -142,6 +142,39 @@ export interface DataDirInfoDTO {
     "legacyDetected": boolean;
 }
 
+/**
+ * EnqueueSpeedtestsRequest queues 1..N ProxyNode IDs for sequential single-flight speedtesting.
+ */
+export interface EnqueueSpeedtestsRequest {
+    "nodeIds": string[] | null;
+
+    /**
+     * default "single"
+     */
+    "mode"?: string;
+
+    /**
+     * default "cloudflare"
+     */
+    "targetGroup"?: string;
+
+    /**
+     * optional when targetGroup=="custom"
+     */
+    "customProbeUrl"?: string;
+
+    /**
+     * default false
+     */
+    "uploadEnabled": boolean;
+
+    /**
+     * default "manual"
+     */
+    "triggerSource"?: string;
+    "quotaBreakPct"?: number;
+}
+
 export interface ExportFlowZipResult {
     "slug": string;
     "filename": string;
@@ -353,6 +386,62 @@ export interface ResolveFlowChoiceRequest {
     "toolCallId"?: string;
 }
 
+/**
+ * RouteTargetDTO represents a selectable target in the independent Route Trajectory panel
+ * (supporting bare VPS hosts without proxy nodes, self-hosted VPS hosts, and external/chained node entry servers).
+ */
+export interface RouteTargetDTO {
+    /**
+     * "host" | "node"
+     */
+    "targetType": string;
+    "targetId": string;
+    "name": string;
+    "address": string;
+    "port": number;
+    "region"?: string;
+    "provider"?: string;
+
+    /**
+     * "self_hosted" | "bare_host" | "external_node"
+     */
+    "sourceCategory": string;
+    "hostId"?: string;
+    "nodeId"?: string;
+    "protocol"?: string;
+    "chainSummary"?: string;
+    "isBareHost": boolean;
+    "canReturn": boolean;
+    "nodeCount": number;
+    "lastOutboundGrade"?: string;
+    "lastReturnGrade"?: string;
+    "lastDirectRttMs": number;
+    "lastTestedAt"?: string;
+}
+
+/**
+ * RouteTraceRunDTO represents one completed route trajectory run ready for UI & AI diagnosis.
+ */
+export interface RouteTraceRunDTO {
+    "id": string;
+    "targetType": string;
+    "targetId": string;
+    "targetName": string;
+    "targetAddress": string;
+    "hostId"?: string;
+    "physicalNic"?: string;
+    "canReturn": boolean;
+    "outboundGrade": string;
+    "returnGrade": string;
+    "outboundHops": probe$0.RouteHop[] | null;
+    "returnHops": probe$0.RouteHop[] | null;
+    "detourAnomaly"?: string;
+    "summary": string;
+    "directRttMs": number;
+    "error"?: string;
+    "createdAt": string;
+}
+
 export interface RunFlowRequest {
     "slug": string;
     "hostIdsOverride"?: string[] | null;
@@ -373,6 +462,71 @@ export interface RunFlowResponse {
     "singBoxMissing"?: boolean;
     "result"?: flow$0.RunResult | null;
     "error"?: string;
+}
+
+/**
+ * RunRouteTraceInput triggers a real outbound (+ optional SSH return) route trace.
+ */
+export interface RunRouteTraceInput {
+    /**
+     * "host" | "node" (auto-detected if omitted)
+     */
+    "targetType"?: string;
+    "targetId": string;
+    "outboundOnly"?: boolean;
+    "returnOnly"?: boolean;
+    "toolCallId"?: string;
+}
+
+/**
+ * RunSpeedtestRequest executes one node speedtest synchronously through the global single-flight queue.
+ */
+export interface RunSpeedtestRequest {
+    "nodeId": string;
+
+    /**
+     * default "single"
+     */
+    "mode"?: string;
+    "targetGroup"?: string;
+    "customProbeUrl"?: string;
+    "uploadEnabled": boolean;
+    "triggerSource"?: string;
+    "toolCallId"?: string;
+    "quotaBreakPct"?: number;
+}
+
+/**
+ * SaveSpeedtestScheduleInput creates or updates a unified Flow v2 speedtest Cron schedule.
+ */
+export interface SaveSpeedtestScheduleInput {
+    "id"?: string;
+    "name": string;
+    "cronExpr": string;
+    "enabled": boolean;
+
+    /**
+     * "nodes" | "hosts" | "all_self_hosted"
+     */
+    "scopeMode"?: string;
+    "nodeIds"?: string[] | null;
+    "hostIds"?: string[] | null;
+
+    /**
+     * default "single"
+     */
+    "mode"?: string;
+
+    /**
+     * default "cloudflare"
+     */
+    "targetGroup"?: string;
+
+    /**
+     * default false
+     */
+    "uploadEnabled": boolean;
+    "quotaBreakPct"?: number;
 }
 
 /**
@@ -442,6 +596,136 @@ export interface SetupProbePanelStatus {
     "endpoint"?: string;
     "eligibleHosts": probe$0.PanelHostEligibility[] | null;
     "excludedHosts": probe$0.PanelHostEligibility[] | null;
+}
+
+/**
+ * SpeedtestAnalyticsDTO summarizes historical daytime vs evening-peak performance for a node or host.
+ */
+export interface SpeedtestAnalyticsDTO {
+    "nodeId"?: string;
+    "hostId"?: string;
+    "totalRuns": number;
+    "reachableRuns": number;
+    "daytimeRuns": number;
+    "daytimeAvgMbps": number;
+    "eveningPeakRuns": number;
+    "eveningPeakAvgMbps": number;
+    "eveningDropPct": number;
+    "medianIdleRttMs": number;
+    "avgBufferbloatMs": number;
+    "totalBytesUsed": number;
+}
+
+/**
+ * SpeedtestQueueItemDTO describes one active or queued speedtest job in the global single-flight NIC coordinator.
+ */
+export interface SpeedtestQueueItemDTO {
+    "jobId": string;
+    "toolCallId"?: string;
+    "nodeId": string;
+    "nodeName": string;
+    "hostId"?: string;
+    "protocol": string;
+
+    /**
+     * manual | cron | flow | agent
+     */
+    "triggerSource": string;
+
+    /**
+     * single | multi
+     */
+    "mode": string;
+
+    /**
+     * cloudflare | cachefly | custom
+     */
+    "targetGroup": string;
+    "uploadEnabled": boolean;
+
+    /**
+     * running | queued
+     */
+    "status": string;
+    "enqueuedAt": string;
+}
+
+/**
+ * SpeedtestQueueStateDTO is emitted via "speedtest:queue" whenever the single-flight queue mutates.
+ */
+export interface SpeedtestQueueStateDTO {
+    "running": boolean;
+    "active"?: SpeedtestQueueItemDTO | null;
+    "queued": SpeedtestQueueItemDTO[] | null;
+}
+
+/**
+ * SpeedtestRunDTO is the frontend/agent-ready representation of a persisted speedtest_runs row.
+ */
+export interface SpeedtestRunDTO {
+    "id": string;
+    "jobId"?: string;
+    "nodeId": string;
+    "nodeName": string;
+    "hostId"?: string;
+    "sourceType": string;
+    "protocol": string;
+    "chainSummary"?: string;
+    "triggerSource": string;
+    "mode": string;
+    "targetGroup": string;
+    "uploadEnabled": boolean;
+    "physicalNic"?: string;
+    "physicalIp"?: string;
+    "reachable": boolean;
+    "skippedQuota"?: boolean;
+    "idleRttMs": number;
+    "jitterMs": number;
+    "lossPct": number;
+    "coldTtfbMs": number;
+    "warmTtfbMs": number;
+    "sustainedDownMbps": number;
+    "loadedDownRttMs": number;
+    "bufferbloatDownMs": number;
+    "sustainedUpMbps": number;
+    "loadedUpRttMs": number;
+    "bufferbloatUpMs": number;
+    "bytesUsed": number;
+    "durationMs": number;
+    "pings": number[] | null;
+    "downTrend": number[] | null;
+    "upTrend": number[] | null;
+    "error"?: string;
+    "createdAt": string;
+}
+
+/**
+ * SpeedtestScheduleDTO represents one unified Flow v2 Cron schedule driving `app.speedtest`.
+ */
+export interface SpeedtestScheduleDTO {
+    "id": string;
+    "slug": string;
+    "name": string;
+    "cronExpr": string;
+    "enabled": boolean;
+
+    /**
+     * "nodes" | "hosts" | "all_self_hosted"
+     */
+    "scopeMode": string;
+    "nodeIds": string[] | null;
+    "hostIds": string[] | null;
+
+    /**
+     * default "single"
+     */
+    "mode": string;
+    "targetGroup": string;
+    "uploadEnabled": boolean;
+    "quotaBreakPct": number;
+    "lastRunAt"?: string;
+    "nextRunAt"?: string;
+    "updatedAt"?: string;
 }
 
 export interface StoreCredentialInput {

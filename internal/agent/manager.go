@@ -65,6 +65,7 @@ type Manager struct {
 	probeHubPort            ProbeHubPort
 	directNICPort           DirectNICPort
 	proxyStatusPort         ProxyStatusPort
+	speedtestPort           SpeedtestPort
 	sftpChmodPort           SFTPChmodPort
 	terminalSnippetPort     TerminalSnippetPort
 	initStatusPort          InitStatusPort

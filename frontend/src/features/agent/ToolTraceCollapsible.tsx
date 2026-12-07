@@ -88,6 +88,9 @@ const FRIENDLY_TOOL_KEYS: Record<string, string> = {
   flow_upsert: 'core.agent.trace.tool.flow_upsert',
   flow_run: 'core.agent.trace.tool.flow_run',
   flow_runs_read: 'core.agent.trace.tool.flow_runs_read',
+  speedtest_run: 'core.agent.trace.tool.speedtest_run',
+  speedtest_logs_read: 'core.agent.trace.tool.speedtest_logs_read',
+  route_trace_run: 'core.agent.trace.tool.route_trace_run',
 };
 
 const FRIENDLY_TOOL_FALLBACKS: Record<string, { zh: string; en: string }> = {
@@ -99,6 +102,9 @@ const FRIENDLY_TOOL_FALLBACKS: Record<string, { zh: string; en: string }> = {
   flow_upsert: { zh: '编辑本地流程草案', en: 'Upsert Flow Draft' },
   flow_run: { zh: '运行自动化流程', en: 'Run Flow' },
   flow_runs_read: { zh: '查询流程运行记录', en: 'Read Flow Runs' },
+  speedtest_run: { zh: '节点单飞基准测速', en: 'Run Node Speedtest' },
+  speedtest_logs_read: { zh: '读取测速历史与晚高峰衰减日志', en: 'Read Speedtest Logs & Evening Drop' },
+  route_trace_run: { zh: '去回程真实路由轨迹探测', en: 'Run Real Route Trajectory Trace' },
 };
 
 function tFallback(

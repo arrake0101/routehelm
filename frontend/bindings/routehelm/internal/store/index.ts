@@ -5,5 +5,6 @@ export type {
     HostLogRecord,
     HostRecord,
     HostWorkflowRunRecord,
-    LegacyImportReport
+    LegacyImportReport,
+    SpeedtestRunFilter
 } from "./models.js";

@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	TemplateVPSOnboarding      = "vps-onboarding"
-	TemplateVPS5StepOnboarding = "vps-5step-onboarding"
-	TemplateReadOnlyInspect    = "read-only-inspect"
+	TemplateVPSOnboarding          = "vps-onboarding"
+	TemplateVPS5StepOnboarding     = "vps-5step-onboarding"
+	TemplateReadOnlyInspect        = "read-only-inspect"
+	TemplateNodeSpeedtestScheduled = "node-speedtest-scheduled"
 )
 
 // ListTemplates returns metadata for all official materializable flow templates.
@@ -59,6 +60,18 @@ func ListTemplates() []TemplateMeta {
 				EffectHostSetTags,
 			},
 		},
+		{
+			ID:          TemplateNodeSpeedtestScheduled,
+			DefaultSlug: "node-speedtest-scheduled",
+			Name:        "节点定时单飞测速（Single 默认单线程 · 流量配额熔断）",
+			Description: "基于 speed.skk.moe 1:1 统计标准的节点测速流程：全局网卡互斥单飞队列、默认 Single 单线程且省流关闭上行、主机月流量 >= 85% 自动熔断。",
+			StepCount:   1,
+			ReadOnly:    false,
+			Effects: []string{
+				EffectHostSetTags,
+				EffectArtifactEmit,
+			},
+		},
 	}
 }
 
@@ -85,6 +98,11 @@ func (r *Repo) MaterializeTemplate(templateID, targetSlug, displayName string, o
 			slug = "read-only-inspect"
 		}
 		rawYAML, files = buildReadOnlyInspectTemplateFiles(displayName)
+	case TemplateNodeSpeedtestScheduled:
+		if slug == "" {
+			slug = "node-speedtest-scheduled"
+		}
+		rawYAML, files = buildNodeSpeedtestScheduledTemplateFiles(displayName)
 	default:
 		return FlowDetail{}, fmt.Errorf("%w: unknown template %q", ErrFlowNotFound, templateID)
 	}
@@ -1679,3 +1697,47 @@ EOF
 fi
 printf '[05-install-probe] installed cf-probe (%s, running=%s) targeting %s\n' "$SVC_MODE" "$RUNNING" "$PANEL_BASE"
 `
+
+func buildNodeSpeedtestScheduledTemplateFiles(displayName string) (string, map[string][]byte) {
+	name := strings.TrimSpace(displayName)
+	if name == "" {
+		name = "节点定时单飞测速"
+	}
+	flowYAML := fmt.Sprintf(`# RouteHelm Node Single-Flight Speedtest Flow (speed.skk.moe 1:1)
+version: 2
+name: %q
+description: "按全局单飞网卡互斥队列执行 ProxyNode 节点测速：默认 Single 单线程、默认关闭上行省流、主机月流量 >= 85%% 自动熔断。"
+origin: template
+params:
+  - name: mode
+    label: "测速模式 (默认 Single 单线程)"
+    type: select
+    default: "single"
+    options: ["single", "multi"]
+  - name: target_group
+    label: "测速公共源"
+    type: select
+    default: "cloudflare"
+    options: ["cloudflare", "cachefly"]
+  - name: upload
+    label: "测量上行吞吐 (默认关闭省流)"
+    type: bool
+    default: false
+  - name: quota_break_pct
+    label: "主机月流量熔断百分比"
+    type: int
+    default: 85
+steps:
+  - id: 01-node-speedtest
+    title: "节点单飞测速 (speed.skk.moe 1:1)"
+    kind: app
+    uses: app.speedtest
+    timeout_sec: 900
+    on_error: continue
+    effects:
+      - host.set_tags
+      - artifact.emit
+`, name)
+	return flowYAML, map[string][]byte{}
+}
+

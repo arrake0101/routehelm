@@ -595,8 +595,8 @@ func TestFlowRepoTemplatesUndoAndExternalEdits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRepo: %v", err)
 	}
-	if len(ListTemplates()) != 3 {
-		t.Fatalf("expected 3 official templates, got %d", len(ListTemplates()))
+	if len(ListTemplates()) != 4 {
+		t.Fatalf("expected 4 official templates, got %d", len(ListTemplates()))
 	}
 
 	det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "my-5step", "我的五步上线", false)

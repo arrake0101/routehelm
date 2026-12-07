@@ -673,6 +673,37 @@ export interface RotateHubTokensResult {
 }
 
 /**
+ * RouteHop represents one enriched router hop in an outbound or return trajectory.
+ */
+export interface RouteHop {
+    "hop": number;
+    "ip": string;
+    "maskedIp": string;
+    "rttMs": number;
+    "minRttMs"?: number;
+    "maxRttMs"?: number;
+    "lossPct": number;
+    "asn"?: string;
+
+    /**
+     * CN2_GIA | CU_9929 | CMIN2 | CT_163 | CU_4837 | CMI | IIJ | SOFTBANK | NTT | PCCW | COGENT | HE | BGP_IEPL | LAN_GW | ISP_EDGE | TRANSIT | TIMEOUT
+     */
+    "backbone": string;
+
+    /**
+     * concise badge label
+     */
+    "backboneLabel": string;
+
+    /**
+     * premium | standard | congested | local | timeout
+     */
+    "tier": string;
+    "icmpRateLimited": boolean;
+    "realBottleneck": boolean;
+}
+
+/**
  * SingBoxClientBundle holds offline-deliverable URIs and strict 1.12+ mobile/desktop JSON configs.
  */
 export interface SingBoxClientBundle {

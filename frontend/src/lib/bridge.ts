@@ -17,6 +17,7 @@ export type {
 export * from './flow-types';
 export * from './probe-types';
 export * from './proxy-types';
+export * from './speedtest-types';
 export type {
   AgentHITLApproval,
   AgentRiskTier,
@@ -54,4 +55,5 @@ export { ConnectorsApi } from './bridge/connectors';
 export { ShellApi, UpdaterApi } from './bridge/system';
 export { HostsApi, SshApi, ProbeApi } from './bridge/host';
 export { SftpApi } from './bridge/sftp';
+export { SpeedtestApi } from './bridge/speedtest';
 export { previewPromptAirlockStandalone, AgentApi } from './bridge/agent';

@@ -12,6 +12,7 @@ import * as SFTPService from "./sftpservice.js";
 import * as SSHService from "./sshservice.js";
 import * as SettingsService from "./settingsservice.js";
 import * as ShellService from "./shellservice.js";
+import * as SpeedtestService from "./speedtestservice.js";
 import * as SubscriptionService from "./subscriptionservice.js";
 import * as UpdaterService from "./updaterservice.js";
 import * as VaultService from "./vaultservice.js";
@@ -27,6 +28,7 @@ export {
     SSHService,
     SettingsService,
     ShellService,
+    SpeedtestService,
     SubscriptionService,
     UpdaterService,
     VaultService
@@ -44,6 +46,7 @@ export type {
     CreateFlowRequest,
     CreateManagedProfileRequest,
     DataDirInfoDTO,
+    EnqueueSpeedtestsRequest,
     ExportFlowZipResult,
     FlowFullDTO,
     FlowListItemDTO,
@@ -59,11 +62,21 @@ export type {
     ProxyStartRequest,
     QuitGuardStatus,
     ResolveFlowChoiceRequest,
+    RouteTargetDTO,
+    RouteTraceRunDTO,
     RunFlowRequest,
     RunFlowResponse,
+    RunRouteTraceInput,
+    RunSpeedtestRequest,
+    SaveSpeedtestScheduleInput,
     SetupInboxItem,
     SetupInboxStatus,
     SetupProbePanelStatus,
+    SpeedtestAnalyticsDTO,
+    SpeedtestQueueItemDTO,
+    SpeedtestQueueStateDTO,
+    SpeedtestRunDTO,
+    SpeedtestScheduleDTO,
     StoreCredentialInput,
     UpdateFlowMetaRequest,
     UpdateHostInput,

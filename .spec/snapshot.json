@@ -300,6 +300,36 @@
       ],
       "created_at": "2026-12-03T22:23:09.567Z",
       "updated_at": "2026-12-04T02:33:02.541Z"
+    },
+    {
+      "id": "S_SPEEDTEST_BENCH",
+      "title": "独立「节点测速」工作台（1:1 speed.skk.moe 单线程默认 / 全局单飞排队 / 定时巡检与日志）",
+      "responsibility": "左侧主导轨独立一级模块「节点测速」：专注已就绪代理节点（自建协议节点支持按主机筛选、外部机场订阅节点、带前置中转跳板链的静态住宅节点）的 1:1 speed.skk.moe 同构测速（默认显式锁定 Single 单线程、默认关上行省流、首包热身丢弃 40x 50ms 中位数延迟与抖动、1.5s 慢启动剔除 + 5s 非对称截尾稳态均值、200ms 满载膨胀探测），内聚实时测速、直调内部 app.speedtest 定时巡检（含 >=85% 月流量自动熔断）与历史晚高峰掉速对比三子页，并与右侧 376px Agent 抽屉实时测速气泡共用全局网卡单飞排队锁（严禁同时测速）",
+      "layout": "顶部三子页标签栏（实时测速 | 定时测速计划 | 测速历史日志 + 全局网卡单飞锁状态胶囊）+ 居中独立滚动工作区（节点范围与主机过滤表 + speed.skk.moe 控制栏 + 4 项延迟与 40x PingStrip 卡片 + 上下行 Catmull-Rom 稳态面积曲线与满载膨胀双栏）+ 可选 376px Agent 实时测速抽屉",
+      "prototype": ".spec/prototypes/speedtest-v2/default.html",
+      "figma_url": "",
+      "features": [
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_SPEEDTEST_V2_BENCH",
+        "F_UI_POLISH_V2"
+      ],
+      "created_at": "2026-12-07T19:49:16.802Z",
+      "updated_at": "2026-12-07T19:49:16.802Z"
+    },
+    {
+      "id": "S_ROUTE_TRACE",
+      "title": "独立「线路轨迹」工作台（物理网卡去程 + 只读 SSH 回程并排对比 / ASN 与假丢包富化 / AI 验真）",
+      "responsibility": "左侧主导轨独立一级模块「线路轨迹」：零大流量开销（<50 KB）首屏直达 VPS 主机（含尚未建节点的新购裸主机先验货）与外部节点入口的真实路由逐跳透视；绑定本机非 TUN 物理网卡采集真实去程、复用自建主机只读 SSH 向本机真实宽带出口采集防白名单作弊的真实回程，支持「去回程并排对比 / 仅回程 / 仅去程」切换，本地自动富化骨干网等级（59.43 CN2 GIA / AS9929 / CMIN2 / 163 / 跨洋绕路）、剥离路由器 CoPP ICMP 假丢包并对家庭宽带末段脱敏后一键喂给 Agent 实时输出三段式人话线路诊断",
+      "layout": "简洁单行顶栏 + 首屏紧凑线路目标表（全部 | 自建 VPS 双向路由含裸机 | 外部订阅与跳板入口 + 家庭 IP 末段脱敏开关）+ 去回程并排双栏/单向详细逐跳轨迹透视卡（含 RTT 比例条、跨海阶跃徽章与真假丢包判别）+ 右侧 376px Agent 逐跳直播与线路诊断抽屉",
+      "prototype": ".spec/prototypes/speedtest-v2/default.html",
+      "figma_url": "",
+      "features": [
+        "F_HOST_OVERVIEW",
+        "F_ROUTE_TRACE_VERDICT",
+        "F_UI_POLISH_V2"
+      ],
+      "created_at": "2026-12-07T19:49:16.805Z",
+      "updated_at": "2026-12-07T19:49:16.805Z"
     }
   ],
   "features": [
@@ -774,6 +804,38 @@
       "feat_hash": "9d103f6421c43ab2",
       "created_at": "2026-12-03T23:29:27.314Z",
       "updated_at": "2026-12-05T20:26:46.583Z"
+    },
+    {
+      "id": "F_SPEEDTEST_V2_BENCH",
+      "parent_id": "M_SUBSCRIPTION",
+      "title": "独立「节点测速」工作台、1:1 speed.skk.moe 单线程默认引擎、全局网卡单飞队列、内置 app.speedtest 与 Agent 实时测速流",
+      "rule": "交付对标 SukkaW/speed.skk.moe 算法的独立「节点测速」工作台与全类型代理节点（自建/外部订阅/住宅跳板链）单飞测速引擎，所有入口默认锁定 Single 单线程与省流关上行，并在主面板与 Agent 对话框双端实时渲染采样全过程。\n\n### 业务场景与交互流程\n- 用户从左侧主导航或命令面板进入独立「节点测速」面板，可按「全部 / 自建主机节点（支持按归属主机筛选）/ 外部订阅 / 住宅跳板链」筛选任意已就绪 `ProxyNode`；面板与所有调用入口显式注明默认 `Single`（单线程）且默认关闭上行省流，用户可按需切 `Multi` 或开启上行及切换公共靶站组。\n- 无论从面板手动点测、批量多选测速、定时巡检还是在右侧 AI 助手抽屉让 Agent 调用 `speedtest_run` 测某节点，均汇入全局唯一的物理网卡单飞队列（严禁同时测速抢占网卡带宽），运行中再次点击其他节点自动显示排队序号并顺次接力；Agent 调用 `speedtest_run` 时，对话框气泡内实时动画展示排队态、40 帧空载延迟柱、平滑吞吐曲线爬坡、满载延迟膨胀与随时可点的「停止」按钮，并可通过只读 `speedtest_logs_read` 分析午间与晚高峰掉速日志。\n- 面板「定时测速计划」子页与 Flow v2 通过内置纯测速应用步 `app.speedtest` 执行定时单线程省流巡检（不覆盖用户节点池配置，切参数不改 `flow.yaml` `codeDigest`），并在关联主机月流量已用达到阈值时自动熔断跳过压测。\n\n### 核心设计机制\n- **1:1 `speed.skk.moe` 采样与稳态收敛算法**：首包 `HEAD` 仅作冷连接握手热身并丢弃（单独记录 Cold TTFB），随后在复用长连接上按 `50ms` 节拍采样 `40` 次 `HEAD` 计算中位数空载延迟与相邻绝对差均值抖动（MAD Jitter）；吞吐阶段按 `100ms` 采样并剔除前 `1.5s` 慢启动期，取最近 `5s` 窗口砍掉最慢 `20%` 与最快 `10%` 的非对称截尾均值作为稳态速率（Sustained Mbps），在 `7~15s` 区间内连续 `2s` 波动 `< ±4%` 自动早停；下载采用 `50%` 预取消除流切换凹坑，可选上行采用 `256 KiB ~ 32 MiB` 自适应 `~1s` POST 块严格计时至远端 HTTP 响应确认（杜绝本地代理内存缓冲虚高），期间每 `200ms` 并发探测满载延迟计算缓冲膨胀增量。\n- **全协议隔离编译与物理网卡直连绑定**：复用订阅编译器为目标 `ProxyNode`（含 `DetourNodeID` / `__relay_group__` 住宅跳板链，严守 `ErrExitRelayGuard` 明文防泄漏）生成绑定本机非 TUN 物理网卡的临时隔离 `sing-box` 实例，`Single` 模式严格限制单连接池（`MaxConnsPerHost: 1`），`Multi` 模式放开多连接并发，结果持久化入 SQLite 测速日志表并同步回写节点池最新延迟与吞吐。\n\n### 确定性验收规则与异常边界\n1. `Single` 默认模式与 `speed.skk.moe` 数学原语（中位数、相邻差抖动、`1.5s` 慢启动剔除、`-20%/-10%` 非对称截尾均值、`2s < ±4%` 自适应早停与满载膨胀计算）单测 100% 精确对齐；带中转跳板链的 `HTTP/SOCKS5` 住宅节点严格经前置跳板出站测速，零明文凭据直连泄漏。\n2. 并发提交多个测速任务（手动 + Flow `app.speedtest` + Agent `speedtest_run`）时全局活跃运行数始终 `<= 1`，后续任务进入 FIFO 排队并支持随时取消；`app.speedtest` 不篡改节点路由分组配置，主机月流量超阈值自动熔断跳过后台压测。",
+      "deps": [
+        "F_AGENT_FULL_MODULE_COVERAGE",
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_SUB_ROUTING_COMPILER",
+        "F_WF_HUB_CRON"
+      ],
+      "plan": "active",
+      "verify_cmd": "go test -race -count=1 ./internal/probe/... ./internal/subscription/... ./internal/flow/... ./internal/agent/... ./internal/app/...",
+      "feat_hash": "f8812e08c8bd2753",
+      "created_at": "2026-12-07T19:49:16.809Z",
+      "updated_at": "2026-12-07T19:49:16.809Z"
+    },
+    {
+      "id": "F_ROUTE_TRACE_VERDICT",
+      "parent_id": "M_WORKBENCH",
+      "title": "独立「线路轨迹」工作台、物理网卡去程与只读 SSH 回程双向逐跳探测、ASN/假丢包富化脱敏与 Agent 线路诊断",
+      "rule": "交付与带宽测速正交拆分的独立「线路轨迹」工作台及只读 Agent 工具 `route_trace_run`，零流量负担抓取 VPS 主机（含未建节点新购裸机）与外部节点入口的真实去回程逐跳路由，经本地骨干网定级、假丢包剥离与家庭 IP 末段脱敏后交由 AI 给出真实线路成色与组网建议。\n\n### 业务场景与交互流程\n- 用户进入独立「线路轨迹」面板，首屏即可按「全部 / 自建 VPS 主机（含尚未部署代理节点的新购裸机先验货）/ 外部订阅与跳板入口」选择目标；对具备 SSH 的自建 VPS 默认提供「去回程并排对比」双栏视图（亦可切单看回程或去程），对无 SSH 的外部节点自动展示物理网卡去程轨迹。\n- 点击「交 AI 诊断」或在对话中让 Agent 检查某台机器实际跑什么线路时，Agent 调用 `route_trace_run`，对话框气泡内实时逐跳渲染路由节点与骨干网徽章，完成后输出三段式人话诊断（1. 实际跑的骨干网真相与有无虚标；2. 跨洋绕路定位与真假丢包判别；3. 适合主力直连还是挂前置中转当落地机）。\n\n### 核心设计机制\n- **防假直连去程与防白名单回程双轨采集**：去程强制绑定本机非 TUN 物理网卡发起跨平台原生 TTL 逐跳探测（避免被本机运行中系统代理劫持为虚拟网卡 1 跳假直连）；回程复用自建主机只读 SSH（按 `nexttrace -> mtr -> traceroute -> tracepath -> POSIX TTL ping` 免安装零写入降级链）反向探测本机当前真实宽带网段（破除商家对公共测速 IP 的白名单路由优化）；若全局单飞测速器正满载压测网卡，轨迹探测自动等待空闲以防本地缓冲膨胀污染跳点 RTT。\n- **确定性骨干网指纹富化、CoPP 假丢包剥离与家庭隐私脱敏**：Go 本地内置骨干网前缀与 ASN 指纹规则（识别 `59.43/AS4809` 电信 CN2 GIA、`202.97/AS4134` 电信 163、`218.105/AS9929` 联通精品、`AS4837`、`AS58807` 移动 CMIN2、`AS58453` CMI、`IIJ/SoftBank/NTT/PCCW/Cogent/HE` 及国内 BGP 专线内网隧道特征），自动识别中间跳高丢包而后续及终点 0% 丢包的路由器控制面 `ICMP` 限速（标记 `icmpRateLimited: true` 防误判），计算跨海缆/绕美西 RTT 阶跃，并在送往云端 LLM 前默认掩码本机内网与家庭宽带公网 IP 末两段（保留全部运营商骨干网跳点与毫秒阶跃）。\n\n### 确定性验收规则与异常边界\n1. 独立「节点测速」与「线路轨迹」两个一级面板在导轨、命令面板与跨面板一键跳转间切换流畅，窄视口（`1280x800 / 720x800 / 390x844`）零横向溢出、零元素重叠且 `.mono` 严格纯 ASCII 零中文。\n2. 轨迹富化器准确识别 `59.43` CN2 GIA、`218.105` AS9929、`202.97` 163、跨太平洋绕美西异常及中间跳 CoPP 假丢包 vs 延续至终点的真丢包；送审 AI 载荷默认脱敏家庭宽带末两段且完整保留骨干网证据跳。",
+      "deps": [
+        "F_AGENT_FULL_MODULE_COVERAGE",
+        "F_HOST_OVERVIEW"
+      ],
+      "plan": "active",
+      "verify_cmd": "npm --prefix frontend run test -- --run src/features/speedtest/__tests__/speedtest-and-route.test.tsx",
+      "feat_hash": "9b1724f4f01695e2",
+      "created_at": "2026-12-07T19:49:16.810Z",
+      "updated_at": "2026-12-07T19:49:16.810Z"
     }
   ],
   "flows": [
@@ -1696,6 +1758,73 @@
       "is_terminal": true,
       "created_at": "2026-12-03T23:29:27.316Z",
       "updated_at": "2026-12-03T23:29:27.316Z"
+    },
+    {
+      "id": "FL_SPEED_1",
+      "scene": "节点单飞测速与真实路由验真闭环",
+      "from_state": "网卡单飞空闲",
+      "to_state": "独占采样与实时推流",
+      "trigger_event": "从独立「节点测速」面板、内置流程步 app.speedtest 或 Agent speedtest_run 提交节点测速请求（默认锁定 Single 单线程、关上行省流），获取全局物理网卡单飞锁并拉起物理网卡绑定的隔离 sing-box 采样流",
+      "features": [
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_SPEEDTEST_V2_BENCH"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-12-07T19:49:16.812Z",
+      "updated_at": "2026-12-07T19:49:16.812Z"
+    },
+    {
+      "id": "FL_ROUTE_1",
+      "scene": "真实去回程路由追踪与AI线路验真闭环",
+      "from_state": "路由待探测",
+      "to_state": "去回程轨迹已富化",
+      "trigger_event": "在独立「线路轨迹」面板（含新购未建节点裸 VPS）或经 Agent route_trace_run 发起绑定物理网卡去程与只读 SSH 回程逐跳探测，本地完成 ASN 骨干网打标与 CoPP 假丢包剥离",
+      "features": [
+        "F_HOST_OVERVIEW",
+        "F_ROUTE_TRACE_VERDICT"
+      ],
+      "is_terminal": false,
+      "created_at": "2026-12-07T19:49:16.813Z",
+      "updated_at": "2026-12-07T19:49:43.900Z"
+    },
+    {
+      "id": "FL_ROUTE_2",
+      "scene": "真实去回程路由追踪与AI线路验真闭环",
+      "from_state": "去回程轨迹已富化",
+      "to_state": "已输出AI线路验真结论",
+      "trigger_event": "呈现去回程并排对比逐跳表，默认掩码家庭宽带末段 IP 后将真实骨干跳点与海缆阶跃喂给 Agent，在对话气泡实时渲染逐跳轨迹并输出三段式人话线路诊断",
+      "features": [
+        "F_ROUTE_TRACE_VERDICT"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-12-07T19:49:16.813Z",
+      "updated_at": "2026-12-07T19:49:34.378Z"
+    },
+    {
+      "id": "FL_SPEED_2",
+      "scene": "节点单飞测速与真实路由验真闭环",
+      "from_state": "独占采样与实时推流",
+      "to_state": "稳态收敛落库并顺次出队",
+      "trigger_event": "完成 40x 50ms 空载延迟采样与 1.5s 预热后连续 2s 波动 <±4% 自动稳态早停（或达 15s 上限），持久化测速日志、回写节点池指标并自动顺次消费单飞等待队列下一节点",
+      "features": [
+        "F_SPEEDTEST_V2_BENCH"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-12-07T19:49:16.813Z",
+      "updated_at": "2026-12-07T19:49:16.813Z"
+    },
+    {
+      "id": "FL_SPEED_3",
+      "scene": "节点单飞测速与真实路由验真闭环",
+      "from_state": "独占采样与实时推流",
+      "to_state": "已手动中止并释放单飞锁",
+      "trigger_event": "用户在测速面板或 Agent 实时测速气泡点击停止按钮取消当前运行（或清空等待队列），立即终止隔离采样流并释放全局网卡单飞锁",
+      "features": [
+        "F_SPEEDTEST_V2_BENCH"
+      ],
+      "is_terminal": true,
+      "created_at": "2026-12-07T19:49:16.813Z",
+      "updated_at": "2026-12-07T19:49:16.813Z"
     }
   ],
   "questions": [

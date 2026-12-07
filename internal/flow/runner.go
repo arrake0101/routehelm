@@ -2332,6 +2332,133 @@ func (r *Runner) execAppStep(
 	case AppSingBoxReconcile:
 		return r.execSingBoxReconcileStep(ctx, runID, det, step, state, stepParams, rec)
 
+	case AppSpeedtest:
+		np, ok := r.probes.(NodeSpeedtestPort)
+		if !ok || np == nil {
+			return nil, fmt.Errorf("node speedtest port unavailable for %s", AppSpeedtest)
+		}
+		unlockNIC, nicErr := r.acquireLocalNICCtx(ctx, func() {
+			r.emitEvent("flow:step_update", FlowRunStepRecord{
+				RunID:     runID,
+				Slug:      det.Summary.Slug,
+				HostID:    state.host.ID,
+				StepID:    step.ID,
+				StepIndex: rec.StepIndex,
+				Kind:      step.Kind,
+				Status:    StepStatusRunning,
+				Summary:   "等待本机网卡互斥测速队列...",
+				StartedAt: rec.StartedAt,
+			})
+		})
+		if nicErr != nil {
+			return nil, nicErr
+		}
+		defer unlockNIC()
+
+		mode := strings.ToLower(strings.TrimSpace(toStringValue(stepParams["mode"])))
+		if mode != "multi" {
+			mode = "single"
+		}
+		targetGroup := strings.TrimSpace(toStringValue(stepParams["targetGroup"]))
+		if targetGroup == "" {
+			targetGroup = strings.TrimSpace(toStringValue(stepParams["target_group"]))
+		}
+		if targetGroup == "" {
+			targetGroup = "cloudflare"
+		}
+		upload := isTruthy(stepParams["upload"]) || isTruthy(stepParams["uploadEnabled"])
+		quotaPct := float64(toIntValue(stepParams["quotaBreakPct"], 0))
+		if quotaPct <= 0 {
+			quotaPct = float64(toIntValue(stepParams["quota_break_pct"], 85))
+		}
+		var nodeIDs []string
+		switch raw := stepParams["nodeIds"].(type) {
+		case []string:
+			nodeIDs = append(nodeIDs, raw...)
+		case []any:
+			for _, item := range raw {
+				if s := strings.TrimSpace(toStringValue(item)); s != "" {
+					nodeIDs = append(nodeIDs, s)
+				}
+			}
+		case string:
+			for _, part := range strings.Split(raw, ",") {
+				if s := strings.TrimSpace(part); s != "" {
+					nodeIDs = append(nodeIDs, s)
+				}
+			}
+		}
+		var hostIDs []string
+		switch raw := stepParams["hostIds"].(type) {
+		case []string:
+			hostIDs = append(hostIDs, raw...)
+		case []any:
+			for _, item := range raw {
+				if s := strings.TrimSpace(toStringValue(item)); s != "" {
+					hostIDs = append(hostIDs, s)
+				}
+			}
+		}
+		scopeMode := strings.TrimSpace(toStringValue(stepParams["scopeMode"]))
+		res, err := np.RunNodeSpeedtestBatch(ctx, FlowNodeSpeedtestRequest{
+			HostID:         state.host.ID,
+			HostIDs:        hostIDs,
+			NodeIDs:        nodeIDs,
+			ScopeMode:      scopeMode,
+			Mode:           mode,
+			TargetGroup:    targetGroup,
+			CustomProbeURL: strings.TrimSpace(toStringValue(stepParams["customProbeUrl"])),
+			UploadEnabled:  upload,
+			TriggerSource:  "flow",
+			QuotaBreakPct:  quotaPct,
+		})
+		if err != nil {
+			return nil, err
+		}
+		rec.Summary = res.Summary
+		if rec.Summary == "" {
+			rec.Summary = fmt.Sprintf("节点测速完成 (%s): %d/%d 可达", strings.ToUpper(res.Mode), res.Reachable, res.TotalNodes)
+		}
+		rec.Output = map[string]any{
+			"mode":       res.Mode,
+			"totalNodes": res.TotalNodes,
+			"reachable":  res.Reachable,
+			"skipped":    res.Skipped,
+			"items":      res.Items,
+		}
+		rows := make([]map[string]any, 0, len(res.Items))
+		for _, it := range res.Items {
+			rows = append(rows, map[string]any{
+				"node":        it.NodeName,
+				"protocol":    strings.ToUpper(it.Protocol),
+				"mode":        strings.ToUpper(it.Mode),
+				"idleRttMs":   it.IdleRTTMs,
+				"jitterMs":    it.JitterMs,
+				"downMbps":    it.SustainedDownMbps,
+				"bloatDelta":  it.BufferbloatDownMs,
+				"upMbps":      it.SustainedUpMbps,
+				"skipped":     it.SkippedQuota,
+				"error":       it.Error,
+			})
+		}
+		art := map[string]any{
+			"runId":  runID,
+			"slug":   det.Summary.Slug,
+			"stepId": step.ID,
+			"hostId": state.host.ID,
+			"kind":   "metrics_table",
+			"payload": map[string]any{
+				"title":   fmt.Sprintf("Node Speedtest (%s)", strings.ToUpper(res.Mode)),
+				"columns": []string{"node", "protocol", "mode", "idleRttMs", "jitterMs", "downMbps", "bloatDelta", "upMbps", "error"},
+				"rows":    rows,
+			},
+		}
+		r.emitEvent("flow:artifact", art)
+		rec.Effects = []EffectExecutionResult{
+			{Type: EffectArtifactEmit, Status: "ok", Message: fmt.Sprintf("emitted %d node benchmark row(s)", len(rows))},
+		}
+		return []map[string]any{art}, nil
+
 	case AppSpeedtestAndRegister:
 		if r.probes == nil {
 			return nil, fmt.Errorf("probe port unavailable for %s", AppSpeedtestAndRegister)

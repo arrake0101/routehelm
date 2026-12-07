@@ -1405,6 +1405,14 @@ function AgentDrawerImpl({
                   onJumpToHost={onJumpToHost}
                   onOpenSubscriptions={onOpenSubscriptions}
                   onOpenProxy={onOpenProxy ?? (onUiNav ? () => onUiNav({ route: 'proxy' }) : undefined)}
+                  onOpenSpeedtest={
+                    onUiNav ? (nodeId) => onUiNav({ route: 'speedtest', nodeId }) : undefined
+                  }
+                  onOpenRouteTrace={
+                    onUiNav
+                      ? (targetId) => onUiNav({ route: 'routetrace', hostId: targetId, nodeId: targetId })
+                      : undefined
+                  }
                   onChoiceResolved={handleRunbookChoiceResolved}
                   onResolveSecretInput={handleResolveSecretInput}
                   onApproveHitl={handleApproveHitl}

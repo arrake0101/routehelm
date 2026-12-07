@@ -967,6 +967,68 @@ ALTER TABLE subscription_profiles ADD COLUMN cloudflare_worker_name TEXT NOT NUL
 ALTER TABLE subscription_profiles ADD COLUMN cloudflare_custom_domain TEXT NOT NULL DEFAULT '';
 ALTER TABLE subscription_profiles ADD COLUMN publish_version INTEGER NOT NULL DEFAULT 0;`,
 	},
+	{
+		version: 19,
+		sql: `
+CREATE TABLE IF NOT EXISTS speedtest_runs (
+	id TEXT PRIMARY KEY,
+	node_id TEXT NOT NULL,
+	node_name TEXT NOT NULL DEFAULT '',
+	host_id TEXT NOT NULL DEFAULT '',
+	source_type TEXT NOT NULL DEFAULT 'manual',
+	protocol TEXT NOT NULL DEFAULT '',
+	chain_summary TEXT NOT NULL DEFAULT '',
+	trigger_source TEXT NOT NULL DEFAULT 'manual',
+	mode TEXT NOT NULL DEFAULT 'single',
+	target_group TEXT NOT NULL DEFAULT 'cloudflare',
+	upload_enabled INTEGER NOT NULL DEFAULT 0,
+	physical_nic TEXT NOT NULL DEFAULT '',
+	physical_ip TEXT NOT NULL DEFAULT '',
+	reachable INTEGER NOT NULL DEFAULT 0,
+	idle_rtt_ms REAL NOT NULL DEFAULT 0,
+	jitter_ms REAL NOT NULL DEFAULT 0,
+	loss_pct REAL NOT NULL DEFAULT 0,
+	cold_ttfb_ms INTEGER NOT NULL DEFAULT 0,
+	warm_ttfb_ms INTEGER NOT NULL DEFAULT 0,
+	sustained_down_mbps REAL NOT NULL DEFAULT 0,
+	loaded_down_rtt_ms REAL NOT NULL DEFAULT 0,
+	sustained_up_mbps REAL NOT NULL DEFAULT 0,
+	loaded_up_rtt_ms REAL NOT NULL DEFAULT 0,
+	bytes_used INTEGER NOT NULL DEFAULT 0,
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	pings_json TEXT NOT NULL DEFAULT '[]',
+	down_trend_json TEXT NOT NULL DEFAULT '[]',
+	up_trend_json TEXT NOT NULL DEFAULT '[]',
+	error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_speedtest_runs_node_created ON speedtest_runs(node_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_speedtest_runs_host_created ON speedtest_runs(host_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_speedtest_runs_created ON speedtest_runs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS route_trace_runs (
+	id TEXT PRIMARY KEY,
+	target_type TEXT NOT NULL,
+	target_id TEXT NOT NULL,
+	target_name TEXT NOT NULL DEFAULT '',
+	target_address TEXT NOT NULL DEFAULT '',
+	host_id TEXT NOT NULL DEFAULT '',
+	physical_nic TEXT NOT NULL DEFAULT '',
+	can_return INTEGER NOT NULL DEFAULT 0,
+	outbound_grade TEXT NOT NULL DEFAULT '',
+	return_grade TEXT NOT NULL DEFAULT '',
+	outbound_hops_json TEXT NOT NULL DEFAULT '[]',
+	return_hops_json TEXT NOT NULL DEFAULT '[]',
+	detour_anomaly TEXT NOT NULL DEFAULT '',
+	summary TEXT NOT NULL DEFAULT '',
+	direct_rtt_ms INTEGER NOT NULL DEFAULT -1,
+	error TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_route_trace_runs_target_created ON route_trace_runs(target_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_route_trace_runs_host_created ON route_trace_runs(host_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_route_trace_runs_created ON route_trace_runs(created_at DESC);`,
+	},
 }
 
 // RetentionStats summarizes rows pruned by PruneRetention across bounded append-only tables.
@@ -979,6 +1041,8 @@ type RetentionStats struct {
 	FlowRunsDeleted          int64
 	SubPublishLogsDeleted    int64
 	AgentRunsDeleted         int64
+	SpeedtestRunsDeleted     int64
+	RouteTraceRunsDeleted    int64
 }
 
 // PruneRetention enforces bounded retention on append-only history tables without ever
@@ -1100,6 +1164,24 @@ WHERE status NOT IN ('running', 'executing', 'waiting_hitl', 'waiting_secret', '
 		return stats, fmt.Errorf("prune agent_runs: %w", err)
 	} else {
 		stats.AgentRunsDeleted, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM speedtest_runs
+WHERE created_at < ?
+   OR id NOT IN (SELECT id FROM speedtest_runs ORDER BY created_at DESC LIMIT 1000)`, cutoff90d); err != nil {
+		return stats, fmt.Errorf("prune speedtest_runs: %w", err)
+	} else {
+		stats.SpeedtestRunsDeleted, _ = res.RowsAffected()
+	}
+
+	if res, err := tx.ExecContext(ctx, `
+DELETE FROM route_trace_runs
+WHERE created_at < ?
+   OR id NOT IN (SELECT id FROM route_trace_runs ORDER BY created_at DESC LIMIT 500)`, cutoff90d); err != nil {
+		return stats, fmt.Errorf("prune route_trace_runs: %w", err)
+	} else {
+		stats.RouteTraceRunsDeleted, _ = res.RowsAffected()
 	}
 
 	if err := tx.Commit(); err != nil {

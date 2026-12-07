@@ -339,6 +339,26 @@ func validateAndNormalizeUINav(args map[string]any) (map[string]any, error) {
 					return nil, fmt.Errorf("INVALID_ARGS: unsupported subscriptions tab %q (must be nodes|sources|routing|publish)", tab)
 				}
 			}
+		case "speedtest":
+			if tab != "" {
+				lt := strings.ToLower(tab)
+				switch lt {
+				case "live", "schedules", "logs":
+					tab = lt
+				default:
+					return nil, fmt.Errorf("INVALID_ARGS: unsupported speedtest tab %q (must be live|schedules|logs)", tab)
+				}
+			}
+		case "routetrace":
+			if tab != "" {
+				lt := strings.ToLower(tab)
+				switch lt {
+				case "dual", "return", "outbound":
+					tab = lt
+				default:
+					return nil, fmt.Errorf("INVALID_ARGS: unsupported routetrace tab %q (must be dual|return|outbound)", tab)
+				}
+			}
 		case "proxy":
 			if tab != "" {
 				lt := strings.ToLower(tab)
@@ -371,7 +391,7 @@ func validateAndNormalizeUINav(args map[string]any) (map[string]any, error) {
 				}
 			}
 		default:
-			return nil, fmt.Errorf("INVALID_ARGS: unsupported ui_nav route %q (must be agent|monitor|hosts|flows|workflows|subscriptions|proxy|settings)", route)
+			return nil, fmt.Errorf("INVALID_ARGS: unsupported ui_nav route %q (must be agent|monitor|hosts|flows|workflows|subscriptions|speedtest|routetrace|proxy|settings)", route)
 		}
 		out["route"] = route
 	}

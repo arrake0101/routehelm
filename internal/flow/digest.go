@@ -129,6 +129,9 @@ func computeDigestFromParts(spec FlowSpec, skeletonBytes []byte, fileBytes map[s
 		}
 		if st.Kind == KindApp {
 			switch st.Uses {
+			case AppSpeedtest:
+				effectSet[EffectHostSetTags] = true
+				effectSet[EffectArtifactEmit] = true
 			case AppSpeedtestAndRegister:
 				effectSet[EffectNodeUpsert] = true
 				effectSet[EffectHostSetTags] = true

@@ -42,6 +42,7 @@ export type {
     ProbeHubStatus,
     ProbeSnapshot,
     RotateHubTokensResult,
+    RouteHop,
     SingBoxClientBundle,
     SingBoxClientBundleRequest,
     SingBoxDeploySummary,

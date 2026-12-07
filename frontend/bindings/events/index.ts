@@ -124,6 +124,11 @@ export const ProxyStatus = "proxy:status";
 export const ProxyTraffic = "proxy:traffic";
 
 /**
+ * Name of the custom event "routetrace:progress".
+ */
+export const RoutetraceProgress = "routetrace:progress";
+
+/**
  * Name of the custom event "settings:hitl_required".
  */
 export const SettingsHitlRequired = "settings:hitl_required";
@@ -162,6 +167,16 @@ export const ShellQuitBlocked = "shell:quit_blocked";
  * Name of the custom event "shell:updated".
  */
 export const ShellUpdated = "shell:updated";
+
+/**
+ * Name of the custom event "speedtest:progress".
+ */
+export const SpeedtestProgress = "speedtest:progress";
+
+/**
+ * Name of the custom event "speedtest:queue".
+ */
+export const SpeedtestQueue = "speedtest:queue";
 
 /**
  * Name of the custom event "ssh:data".

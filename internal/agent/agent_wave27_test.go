@@ -42,8 +42,8 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	}
 
 	defTools := mgr.caps.ToolDefinitions(defCfg)
-	if len(defTools) != 32 {
-		t.Fatalf("expected 32 default tools (Wave 31 31 tools + read-only system_init_check), got %d", len(defTools))
+	if len(defTools) != 35 {
+		t.Fatalf("expected 35 default tools (32 + speedtest_run, speedtest_logs_read, route_trace_run), got %d", len(defTools))
 	}
 	defToolsJSON, _ := json.Marshal(defTools)
 	defTotalBytes := len(defSys) + len(defToolsJSON)
@@ -63,8 +63,8 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	if len(defSys) > 5200 {
 		t.Fatalf("expected total default system prompt incl. embedded built-in skills <=5200 B, got %d B", len(defSys))
 	}
-	if len(defToolsJSON) > 15500 {
-		t.Fatalf("expected slimmed default 31-tool JSON <=15500 B (was ~29051 B), got %d B", len(defToolsJSON))
+	if len(defToolsJSON) > 16800 {
+		t.Fatalf("expected slimmed default 35-tool JSON <=16800 B (was ~29051 B), got %d B", len(defToolsJSON))
 	}
 
 	// 2. Cached ToolDefinitions hit & live invalidation when enabling all 13 capabilities
@@ -76,8 +76,8 @@ func TestWave27BoilerplateTokenDietAndCapabilityGating(t *testing.T) {
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.apiConnectors", Value: true})
 	allCfg := cfg.Get()
 	allTools := mgr.caps.ToolDefinitions(allCfg)
-	if len(allTools) != 40 {
-		t.Fatalf("expected 40 tools with all 13 capabilities enabled, got %d", len(allTools))
+	if len(allTools) != 43 {
+		t.Fatalf("expected 43 tools with all 13 capabilities enabled, got %d", len(allTools))
 	}
 	allToolsJSON, _ := json.Marshal(allTools)
 	allSys := mgr.buildLLMMessages(ctx, sess.ID, "zh-CN", nil)[0].Content

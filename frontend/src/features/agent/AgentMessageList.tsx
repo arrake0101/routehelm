@@ -78,6 +78,12 @@ import {
 } from './RunbookSheetCard';
 import { ThinkingBar } from './ThinkingBar';
 import { ToolTraceCollapsible } from './ToolTraceCollapsible';
+import {
+  ChatRouteTraceCard,
+  ChatSpeedtestCard,
+  isChatRouteTracePart,
+  isChatSpeedtestPart,
+} from './ChatSpeedtestCards';
 
 export interface AgentMessageListProps {
   sessionId?: string;
@@ -97,6 +103,8 @@ export interface AgentMessageListProps {
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
   onOpenProxy?: () => void;
+  onOpenSpeedtest?: (nodeId?: string) => void;
+  onOpenRouteTrace?: (targetId?: string) => void;
   onOpenConfigDrawer?: (req: ConfigDrawerOpenRequest) => void;
   onOpenSettingsAi?: () => void;
   onChoiceResolved?: (messageId: string, toolCallId: string, result: FlowRunResult) => void;
@@ -887,6 +895,8 @@ export interface MessageItemProps {
   onJumpToHost?: (hostId: string) => boolean | void;
   onOpenSubscriptions?: () => void;
   onOpenProxy?: () => void;
+  onOpenSpeedtest?: (nodeId?: string) => void;
+  onOpenRouteTrace?: (targetId?: string) => void;
   onOpenConfigDrawer?: (req: ConfigDrawerOpenRequest) => void;
   onOpenSettingsAi?: () => void;
   onSelectQuickPrompt?: (prompt: string) => void;
@@ -914,6 +924,8 @@ type AssistantTimelineSegment =
   | { kind: 'host-created'; key: string; call: UIMessagePart; result?: UIMessagePart }
   | { kind: 'runbook-sheet'; key: string; call: UIMessagePart; result?: UIMessagePart }
   | { kind: 'repair-diff'; key: string; call: UIMessagePart; result?: UIMessagePart }
+  | { kind: 'speedtest-card'; key: string; call: UIMessagePart; result?: UIMessagePart }
+  | { kind: 'routetrace-card'; key: string; call: UIMessagePart; result?: UIMessagePart }
   | { kind: 'tool-trace'; key: string; calls: UIMessagePart[]; results: UIMessagePart[] }
   | { kind: 'approval'; key: string; part: UIMessagePart }
   | { kind: 'secret-input'; key: string; part: UIMessagePart };
@@ -932,6 +944,8 @@ function MessageItemImpl({
   onJumpToHost,
   onOpenSubscriptions,
   onOpenProxy,
+  onOpenSpeedtest,
+  onOpenRouteTrace,
   onOpenConfigDrawer,
   onOpenSettingsAi,
   onSelectQuickPrompt,
@@ -1032,6 +1046,24 @@ function MessageItemImpl({
         segments.push({
           kind: 'repair-diff',
           key: call.toolCallId || `rp-${fallbackIdx}`,
+          call,
+          result: res,
+        });
+        return;
+      }
+      if (isChatSpeedtestPart(call)) {
+        segments.push({
+          kind: 'speedtest-card',
+          key: call.toolCallId || `spd-${fallbackIdx}`,
+          call,
+          result: res,
+        });
+        return;
+      }
+      if (isChatRouteTracePart(call)) {
+        segments.push({
+          kind: 'routetrace-card',
+          key: call.toolCallId || `rtr-${fallbackIdx}`,
           call,
           result: res,
         });
@@ -1331,6 +1363,27 @@ function MessageItemImpl({
                 locale={locale}
               />
             );
+          case 'speedtest-card':
+            return (
+              <ChatSpeedtestCard
+                key={seg.key}
+                callPart={seg.call}
+                resultPart={seg.result}
+                locale={locale}
+                onOpenSpeedtest={onOpenSpeedtest}
+                onOpenRouteTrace={onOpenRouteTrace}
+              />
+            );
+          case 'routetrace-card':
+            return (
+              <ChatRouteTraceCard
+                key={seg.key}
+                callPart={seg.call}
+                resultPart={seg.result}
+                locale={locale}
+                onOpenRouteTrace={onOpenRouteTrace}
+              />
+            );
           case 'tool-trace':
             return (
               <ToolTraceCollapsible
@@ -1467,6 +1520,8 @@ function AgentMessageListImpl({
   onJumpToHost,
   onOpenSubscriptions,
   onOpenProxy,
+  onOpenSpeedtest,
+  onOpenRouteTrace,
   onOpenConfigDrawer,
   onOpenSettingsAi,
   onChoiceResolved,
@@ -1514,6 +1569,8 @@ function AgentMessageListImpl({
     onJumpToHost,
     onOpenSubscriptions,
     onOpenProxy,
+    onOpenSpeedtest,
+    onOpenRouteTrace,
     onOpenConfigDrawer,
     onOpenSettingsAi,
     onChoiceResolved,
@@ -1531,6 +1588,8 @@ function AgentMessageListImpl({
     onJumpToHost,
     onOpenSubscriptions,
     onOpenProxy,
+    onOpenSpeedtest,
+    onOpenRouteTrace,
     onOpenConfigDrawer,
     onOpenSettingsAi,
     onChoiceResolved,
@@ -1550,6 +1609,14 @@ function AgentMessageListImpl({
 
   const stableOnOpenProxy = useCallback(() => {
     callbacksRef.current.onOpenProxy?.();
+  }, []);
+
+  const stableOnOpenSpeedtest = useCallback((nodeId?: string) => {
+    callbacksRef.current.onOpenSpeedtest?.(nodeId);
+  }, []);
+
+  const stableOnOpenRouteTrace = useCallback((targetId?: string) => {
+    callbacksRef.current.onOpenRouteTrace?.(targetId);
   }, []);
 
   const stableOnOpenConfigDrawer = useCallback((req: ConfigDrawerOpenRequest) => {
@@ -1739,6 +1806,8 @@ function AgentMessageListImpl({
               onJumpToHost={onJumpToHost ? stableOnJumpToHost : undefined}
               onOpenSubscriptions={onOpenSubscriptions ? stableOnOpenSubscriptions : undefined}
               onOpenProxy={onOpenProxy ? stableOnOpenProxy : undefined}
+              onOpenSpeedtest={onOpenSpeedtest ? stableOnOpenSpeedtest : undefined}
+              onOpenRouteTrace={onOpenRouteTrace ? stableOnOpenRouteTrace : undefined}
               onOpenConfigDrawer={onOpenConfigDrawer ? stableOnOpenConfigDrawer : undefined}
               onOpenSettingsAi={onOpenSettingsAi ? stableOnOpenSettingsAi : undefined}
               onSelectQuickPrompt={onSelectQuickPrompt ? stableOnSelectQuickPrompt : undefined}
