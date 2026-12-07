@@ -86,24 +86,21 @@ export interface CFPanelServerDTO {
     "diskUsedGb"?: number;
 }
 
-/**
- * CFSMThemeEntry represents a single CF-Server-Monitor Web UI template from the panel proxy,
- * upstream huilang-me/CFSM-Theme-Store catalog, or curated offline fallback.
- */
 export interface CFSMThemeEntry {
     "id": string;
     "name": string;
     "author"?: string;
+    "repo"?: string;
     "repoUrl"?: string;
     "branch"?: string;
+    "commit"?: string;
+    "license"?: string;
+    "bundled"?: boolean;
+    "cached"?: boolean;
     "themeUrl": string;
     "description"?: string;
     "tags"?: string[] | null;
     "official"?: boolean;
-
-    /**
-     * "panel" | "github" | "builtin"
-     */
     "source": string;
 }
 
@@ -497,6 +494,20 @@ export interface IPRiskSource {
     "error"?: string;
 }
 
+export interface LocalPanelInfoDTO {
+    "baseUrl": string;
+    "token": string;
+    "iframeUrl": string;
+    "activeThemeId": string;
+    "activeThemeUrl": string;
+    "configuredTheme": string;
+    "siteTitle": string;
+    "themeSource": string;
+    "bundledThemes": string[] | null;
+    "cachedThemes": string[] | null;
+    "revision": number;
+}
+
 /**
  * ManagedSingBoxInfo describes the managed local sing-box binary state.
  */
@@ -703,6 +714,21 @@ export interface RouteHop {
     "tier": string;
     "icmpRateLimited": boolean;
     "realBottleneck": boolean;
+}
+
+export interface SetLocalCFSMThemeRequest {
+    "themeId"?: string;
+    "themeUrl"?: string;
+    "siteTitle"?: string;
+    "themeOptions"?: { [_ in string]?: any } | null;
+    "persist"?: boolean | null;
+}
+
+export interface SetLocalCFSMThemeResult {
+    "applied": boolean;
+    "info": LocalPanelInfoDTO;
+    "downloadedFiles"?: number;
+    "message"?: string;
 }
 
 /**

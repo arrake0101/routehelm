@@ -65,6 +65,10 @@ export function GetHubStatus(): $CancellablePromise<probe$0.ProbeHubStatus> {
     return $Call.ByID(138603472);
 }
 
+export function GetLocalPanelInfo(): $CancellablePromise<probe$0.LocalPanelInfoDTO> {
+    return $Call.ByID(1981591336);
+}
+
 export function GetMonitorSnapshot(): $CancellablePromise<probe$0.MonitorSnapshotDTO> {
     return $Call.ByID(1937087887);
 }
@@ -95,6 +99,10 @@ export function RotateHubTokens(confirm: boolean): $CancellablePromise<probe$0.R
 
 export function SaveHubConfig(cfg: config$0.ProbeHubSettings): $CancellablePromise<config$0.ProbeHubSettings> {
     return $Call.ByID(4269495461, cfg);
+}
+
+export function SetLocalCFSMTheme(req: probe$0.SetLocalCFSMThemeRequest): $CancellablePromise<probe$0.SetLocalCFSMThemeResult> {
+    return $Call.ByID(2292584580, req);
 }
 
 export function TestHubConnection(): $CancellablePromise<probe$0.TestHubConnectionResult> {

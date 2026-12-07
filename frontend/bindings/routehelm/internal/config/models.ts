@@ -195,6 +195,7 @@ export interface ProbeHubSettings {
     "defaultThemeUrl"?: string;
     "dashboardLayout"?: string;
     "dashboardTheme"?: string;
+    "localThemeUrl"?: string;
 }
 
 export interface ProviderConfig {
