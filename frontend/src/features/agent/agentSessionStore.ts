@@ -62,7 +62,6 @@ export function writeStoredDrawerWidth(px: number): void {
       window.localStorage.setItem(DRAWER_WIDTH_STORAGE_KEY, String(clampDrawerWidth(px)));
     }
   } catch {
-    /* ignore storage errors */
   }
 }
 
@@ -81,7 +80,6 @@ export function writeStoredSidebarCollapsed(collapsed: boolean): void {
       window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
     }
   } catch {
-    /* ignore storage errors */
   }
 }
 
@@ -312,6 +310,14 @@ export class AgentSessionStore {
     });
   }
 
+  private runGen = 0;
+
+  private runningRunGenBySession: Record<string, number> = {};
+
+  getRunningRunGeneration(): number {
+    return this.runGen;
+  }
+
   setSessionRunningRun(sid: string, runId: string): void {
     if (!sid) return;
     this.setState((prev) => {
@@ -320,8 +326,10 @@ export class AgentSessionStore {
       const nextRuns = { ...prev.runningRunsBySession };
       if (runId) {
         nextRuns[sid] = runId;
+        this.runningRunGenBySession[sid] = ++this.runGen;
       } else {
         delete nextRuns[sid];
+        delete this.runningRunGenBySession[sid];
       }
       const patchSession = (s: AgentSession): AgentSession =>
         s.id === sid ? { ...s, activeRunId: runId || undefined } : s;
@@ -334,7 +342,7 @@ export class AgentSessionStore {
     });
   }
 
-  syncRunningRunsFromSessions(sessions: AgentSession[]): void {
+  syncRunningRunsFromSessions(sessions: AgentSession[], fetchedAtGen?: number): void {
     this.setState((prev) => {
       const nextRuns = { ...prev.runningRunsBySession };
       let changed = false;
@@ -343,34 +351,63 @@ export class AgentSessionStore {
         if (backendRun) {
           if (nextRuns[s.id] !== backendRun) {
             nextRuns[s.id] = backendRun;
+            this.runningRunGenBySession[s.id] = ++this.runGen;
+            changed = true;
+          }
+        } else if (nextRuns[s.id]) {
+          const updatedGen = this.runningRunGenBySession[s.id] ?? 0;
+          if (fetchedAtGen === undefined || updatedGen <= fetchedAtGen) {
+            delete nextRuns[s.id];
+            delete this.runningRunGenBySession[s.id];
             changed = true;
           }
         }
       }
-      return changed ? { ...prev, runningRunsBySession: nextRuns } : prev;
+      if (!changed) return prev;
+      const reconcileList = (list: AgentSession[]): AgentSession[] =>
+        list.map((s) => {
+          const activeRunId = nextRuns[s.id] || undefined;
+          return activeRunId !== s.activeRunId ? { ...s, activeRunId } : s;
+        });
+      return {
+        ...prev,
+        runningRunsBySession: nextRuns,
+        allSessions: reconcileList(prev.allSessions),
+        historySessions: reconcileList(prev.historySessions),
+      };
     });
   }
 
-  setAllSessions(sessions: AgentSession[]): void {
+  setAllSessions(sessions: AgentSession[], fetchedAtGen?: number): void {
     this.setState((prev) => {
       const nextRuns = { ...prev.runningRunsBySession };
-      const presentIds = new Set<string>();
       for (const s of sessions) {
-        presentIds.add(s.id);
         const rid = (s.activeRunId ?? '').trim();
         if (rid) {
-          nextRuns[s.id] = rid;
-        } else if (!s.archived && nextRuns[s.id] && s.activeRunId === '') {
-          delete nextRuns[s.id];
+          if (nextRuns[s.id] !== rid) {
+            nextRuns[s.id] = rid;
+            this.runningRunGenBySession[s.id] = ++this.runGen;
+          }
+        } else if (nextRuns[s.id]) {
+          const updatedGen = this.runningRunGenBySession[s.id] ?? 0;
+          if (fetchedAtGen === undefined || updatedGen <= fetchedAtGen) {
+            delete nextRuns[s.id];
+            delete this.runningRunGenBySession[s.id];
+          }
         }
       }
       const enriched = sessions.map((s) => {
-        const activeRunId = s.activeRunId || nextRuns[s.id] || undefined;
+        const activeRunId = (s.activeRunId ?? '').trim() || nextRuns[s.id] || undefined;
+        return activeRunId !== s.activeRunId ? { ...s, activeRunId } : s;
+      });
+      const reconciledHistory = prev.historySessions.map((s) => {
+        const activeRunId = nextRuns[s.id] || undefined;
         return activeRunId !== s.activeRunId ? { ...s, activeRunId } : s;
       });
       return {
         ...prev,
         allSessions: enriched,
+        historySessions: reconciledHistory,
         runningRunsBySession: nextRuns,
       };
     });
@@ -435,6 +472,7 @@ export class AgentSessionStore {
 
   removeSessionMeta(sessionId: string): void {
     if (!sessionId) return;
+    delete this.runningRunGenBySession[sessionId];
     this.setState((prev) => {
       const nextRuns = { ...prev.runningRunsBySession };
       delete nextRuns[sessionId];

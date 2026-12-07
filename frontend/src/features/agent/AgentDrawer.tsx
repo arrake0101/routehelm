@@ -95,6 +95,47 @@ export interface AgentDrawerHandle {
 
 const EMPTY_MESSAGES: UIMessage[] = [];
 
+function messageContentWeight(msg: UIMessage): number {
+  let weight = msg.plainText ? msg.plainText.length : 0;
+  for (const part of msg.parts) {
+    weight += 1;
+    if (part.text) weight += part.text.length;
+    if (part.command) weight += part.command.length;
+    if (part.summary) weight += part.summary.length;
+    if (part.result !== undefined) weight += 16;
+  }
+  return weight;
+}
+
+function mergeDetailMessagesWithLiveCache(
+  detailMsgs: UIMessage[],
+  cachedMsgs: UIMessage[],
+): UIMessage[] {
+  if (cachedMsgs.length === 0) return detailMsgs;
+  const cachedTail = cachedMsgs[cachedMsgs.length - 1];
+  if (!cachedTail || cachedTail.role !== 'assistant') return detailMsgs;
+  const cachedWeight = messageContentWeight(cachedTail);
+  const existingIdx = detailMsgs.findIndex((m) => m.id === cachedTail.id);
+  if (existingIdx >= 0) {
+    if (cachedWeight > messageContentWeight(detailMsgs[existingIdx])) {
+      const next = [...detailMsgs];
+      next[existingIdx] = cachedTail;
+      return next;
+    }
+    return detailMsgs;
+  }
+  const detailTail = detailMsgs[detailMsgs.length - 1];
+  if (!detailTail || detailTail.role === 'user') {
+    return [...detailMsgs, cachedTail];
+  }
+  if (detailTail.role === 'assistant' && cachedWeight > messageContentWeight(detailTail)) {
+    const next = [...detailMsgs];
+    next[next.length - 1] = cachedTail;
+    return next;
+  }
+  return detailMsgs;
+}
+
 const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function AgentDrawerImpl(
   {
     open,
@@ -244,12 +285,17 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   }, [initialDraft, store]);
 
   const hydratedInitialRefsRef = useRef(false);
-  if (!hydratedInitialRefsRef.current) {
+  useEffect(() => {
+    if (hydratedInitialRefsRef.current) return;
     hydratedInitialRefsRef.current = true;
-    if (sharedContextRefs && sharedContextRefs.length > 0 && store.getSnapshot().contextRefs.length === 0) {
+    if (
+      sharedContextRefs &&
+      sharedContextRefs.length > 0 &&
+      store.getSnapshot().contextRefs.length === 0
+    ) {
       store.setContextRefs([...sharedContextRefs]);
     }
-  }
+  }, [sharedContextRefs, store]);
 
   const applyDraftSeed = useCallback(
     (text: string) => {
@@ -308,6 +354,12 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   const abortedEpochsRef = useRef<Set<number>>(new Set());
   const finishedRunsRef = useRef<Set<string>>(new Set());
   const sessionsFetchSeqRef = useRef(0);
+  const externalFilterRef = useRef<{
+    category: 'all' | AgentSessionCategory;
+    query: string;
+    showArchived: boolean;
+  } | null>(null);
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
   const lastAppliedSeedNonceRef = useRef<number | null>(null);
   const sidebarInjectedHostRefIdRef = useRef<string | null>(null);
   const hasLoadedHostsRef = useRef(store.getSnapshot().hostsLoaded);
@@ -426,7 +478,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           contextRefsOverride?: AgentContextRef[];
           interrupt?: boolean;
         },
-      ) => Promise<void>)
+      ) => Promise<boolean>)
     | null
   >(null);
   const handleStopRef = useRef<(() => Promise<void>) | null>(null);
@@ -574,7 +626,6 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       store.setUnreadCronCount(n);
       onUnreadCronChange?.(n);
     } catch {
-      /* ignore unread fetch errors */
     }
   }, [onUnreadCronChange, store]);
 
@@ -584,11 +635,20 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       query?: string;
       showArchived?: boolean;
     }) => {
-      const cat = override?.category ?? historyCategory;
-      const q = override?.query ?? historyQuery;
-      const arch = override?.showArchived ?? historyShowArchived;
+      if (override !== undefined) {
+        externalFilterRef.current = {
+          category: override.category ?? 'all',
+          query: override.query ?? '',
+          showArchived: Boolean(override.showArchived),
+        };
+      }
+      const activeExternal = externalFilterRef.current;
+      const cat = override?.category ?? activeExternal?.category ?? historyCategory;
+      const q = override?.query ?? activeExternal?.query ?? historyQuery;
+      const arch = override?.showArchived ?? activeExternal?.showArchived ?? historyShowArchived;
       const seq = ++sessionsFetchSeqRef.current;
       const isUnfiltered = cat === 'all' && !q.trim() && !arch;
+      const fetchedAtGen = store.getRunningRunGeneration();
       try {
         const list = await AgentApi.listSessions({
           category: cat,
@@ -596,20 +656,21 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           onlyArchived: arch,
         });
         if (seq !== sessionsFetchSeqRef.current) return;
-        store.setHistorySessions(list);
         if (isUnfiltered) {
-          store.setAllSessions(list);
+          store.setAllSessions(list, fetchedAtGen);
+          store.setHistorySessions(list);
         } else {
-          store.syncRunningRunsFromSessions(list);
+          store.syncRunningRunsFromSessions(list, fetchedAtGen);
+          store.setHistorySessions(list);
           if (store.getSnapshot().allSessions.length === 0) {
+            const fullGen = store.getRunningRunGeneration();
             const full = await AgentApi.listSessions({ category: 'all', query: '', onlyArchived: false });
             if (seq === sessionsFetchSeqRef.current) {
-              store.setAllSessions(full);
+              store.setAllSessions(full, fullGen);
             }
           }
         }
       } catch {
-        /* ignore transient list failure */
       }
     },
     [historyCategory, historyQuery, historyShowArchived, store],
@@ -660,10 +721,19 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
         store.setLoadingSessionId('');
         setActiveSessionIdSynced(detail.session.id);
         store.upsertSessionMeta(detail.session);
-        store.setSessionMessages(detail.session.id, detail.messages);
         const backendActiveRun =
           typeof detail.activeRunId === 'string' ? detail.activeRunId.trim() : '';
-        if (backendActiveRun && !finishedRunsRef.current.has(backendActiveRun)) {
+        const isRunStillActive = Boolean(
+          backendActiveRun && !finishedRunsRef.current.has(backendActiveRun),
+        );
+        const nextMessages = isRunStillActive
+          ? mergeDetailMessagesWithLiveCache(
+              detail.messages,
+              store.getSnapshot().messagesBySession[detail.session.id] ?? EMPTY_MESSAGES,
+            )
+          : detail.messages;
+        store.setSessionMessages(detail.session.id, nextMessages);
+        if (isRunStillActive) {
           store.setSessionRunningRun(detail.session.id, backendActiveRun);
           streamingRunIdRef.current = backendActiveRun;
           setStreamingRunId(backendActiveRun);
@@ -1053,6 +1123,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (isWorkspace) return;
       e.preventDefault();
+      resizeCleanupRef.current?.();
       const startX = e.clientX;
       const startW = effectiveDrawerWidthPx;
       setResizingDrawer(true);
@@ -1061,16 +1132,28 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
         store.setDrawerWidthPx(nextW);
         onResizeDrawerWidth?.(nextW);
       };
-      const onUp = () => {
+      const cleanup = () => {
         setResizingDrawer(false);
         window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointerup', cleanup);
+        window.removeEventListener('pointercancel', cleanup);
+        if (resizeCleanupRef.current === cleanup) {
+          resizeCleanupRef.current = null;
+        }
       };
+      resizeCleanupRef.current = cleanup;
       window.addEventListener('pointermove', onMove);
-      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointerup', cleanup);
+      window.addEventListener('pointercancel', cleanup);
     },
     [effectiveDrawerWidthPx, isWorkspace, onResizeDrawerWidth, store],
   );
+
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+    };
+  }, []);
 
   const handleResizeDoubleClick = useCallback(() => {
     store.setDrawerWidthPx(DEFAULT_DRAWER_WIDTH_PX);
@@ -1123,10 +1206,10 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       contextRefsOverride?: AgentContextRef[];
       interrupt?: boolean;
     },
-  ) => {
-    if (sendingRef.current && !opts?.interrupt) return;
+  ): Promise<boolean> => {
+    if (sendingRef.current && !opts?.interrupt) return false;
     const text = (overridePrompt ?? '').trim();
-    if (!text) return;
+    if (!text) return false;
 
     if (!opts?.skipUserBubble && !opts?.retryFromMessageId && !opts?.interrupt) {
       const pendingChoice = findPendingRunbookChoice(messagesRef.current);
@@ -1162,7 +1245,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
             messageId: pendingChoice.messageId,
             toolCallId: pendingChoice.toolCallId || undefined,
           });
-          if (epoch !== sendEpochRef.current) return;
+          if (epoch !== sendEpochRef.current) return true;
           if (resp.result) {
             handleRunbookChoiceResolved(
               pendingChoice.messageId,
@@ -1173,6 +1256,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
             setMessages((prev) => prev.filter((m) => m.id !== replyUserId));
             applyDraftSeed(text);
             setStreamError(resp.error);
+            return false;
           }
         } catch (e) {
           if (epoch === sendEpochRef.current) {
@@ -1180,13 +1264,14 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
             applyDraftSeed(text);
             setStreamError(e instanceof Error ? e.message : String(e));
           }
+          return false;
         } finally {
           if (epoch === sendEpochRef.current) {
             sendingRef.current = false;
             setSending(false);
           }
         }
-        return;
+        return true;
       }
     }
 
@@ -1267,7 +1352,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           }
           void transport.abort(ack.runId).catch(() => {});
         }
-        return;
+        return true;
       }
       interruptingSendRef.current = false;
       pendingNewChatSendRef.current = false;
@@ -1305,10 +1390,11 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
         void loadSessionRef.current(ack.sessionId, { preserveExistingOnError: true });
       }
       void refreshSessions();
+      return true;
     } catch (e) {
       if (epoch !== sendEpochRef.current) {
         abortedEpochsRef.current.delete(epoch);
-        return;
+        return false;
       }
       interruptingSendRef.current = false;
       pendingNewChatSendRef.current = false;
@@ -1319,6 +1405,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       streamingRunIdRef.current = '';
       setStreamingRunId('');
       setStreamError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       if (epoch === sendEpochRef.current) {
         interruptingSendRef.current = false;
@@ -1349,7 +1436,6 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     try {
       await transport.abort(rid);
     } catch {
-      /* ignore abort RPC failure */
     } finally {
       finishedRunsRef.current.add(rid);
       if (curSid) {
@@ -1424,13 +1510,15 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   };
 
   const handleRegenerateMessage = async (assistantMsg: UIMessage) => {
-    if (!activeSessionId || streamingRunIdRef.current || sendingRef.current) return;
-    const idx = messagesRef.current.findIndex((m) => m.id === assistantMsg.id);
+    const targetSid = activeSessionIdRef.current;
+    if (!targetSid || streamingRunIdRef.current || sendingRef.current) return;
+    const prevSnapshot = messagesRef.current;
+    const idx = prevSnapshot.findIndex((m) => m.id === assistantMsg.id);
     if (idx < 0) return;
     let prevUser: UIMessage | undefined;
     for (let i = idx - 1; i >= 0; i -= 1) {
-      if (messagesRef.current[i].role === 'user') {
-        prevUser = messagesRef.current[i];
+      if (prevSnapshot[i].role === 'user') {
+        prevUser = prevSnapshot[i];
         break;
       }
     }
@@ -1443,20 +1531,25 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
         .join('\n');
     if (!prompt.trim()) return;
     setMessages((prev) => prev.filter((m) => m.id !== assistantMsg.id));
-    await handleSend(prompt, {
+    const ok = await handleSend(prompt, {
       skipUserBubble: true,
       retryFromMessageId: assistantMsg.id,
       contextRefsOverride: prevUser.contextRefs ? [...prevUser.contextRefs] : [],
     });
+    if (!ok && activeSessionIdRef.current === targetSid) {
+      setMessages((prev) =>
+        prev.some((m) => m.id === assistantMsg.id) ? prev : prevSnapshot,
+      );
+    }
   };
 
-  const handleRetryLastTurn = () => {
-    if (streamingRunIdRef.current || sendingRef.current) return;
+  const handleRetryLastTurn = async () => {
+    if (streamingRunIdRef.current || sendingRef.current || rewindingRef.current) return;
     const curMsgs = messagesRef.current;
     if (curMsgs.length === 0) return;
     const last = curMsgs[curMsgs.length - 1];
     if (last.role === 'assistant') {
-      void handleRegenerateMessage(last);
+      await handleRegenerateMessage(last);
       return;
     }
     if (last.role === 'user') {
@@ -1466,12 +1559,29 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           .filter((p) => p.type === 'text' && p.text)
           .map((p) => p.text)
           .join('\n');
-      if (prompt.trim()) {
-        void handleSend(prompt, {
-          skipUserBubble: true,
-          contextRefsOverride: last.contextRefs ? [...last.contextRefs] : [],
-        });
+      if (!prompt.trim()) return;
+      const targetSid = activeSessionIdRef.current;
+      const refsOverride = last.contextRefs ? [...last.contextRefs] : [];
+      if (targetSid && last.id && !last.id.startsWith('optimistic-user-')) {
+        rewindingRef.current = true;
+        setStreamError('');
+        try {
+          discardPendingStreamDeltas();
+          const rewound = await AgentApi.rewindSession(targetSid, last.id);
+          if (activeSessionIdRef.current !== targetSid) return;
+          setMessages(rewound.messages);
+        } catch (e) {
+          setStreamError(e instanceof Error ? e.message : String(e));
+          return;
+        } finally {
+          rewindingRef.current = false;
+        }
+      } else {
+        setMessages((prev) => prev.filter((m) => m.id !== last.id));
       }
+      await handleSend(prompt, {
+        contextRefsOverride: refsOverride,
+      });
     }
   };
 
@@ -1521,14 +1631,15 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     }
   };
 
-  const handleCompactActive = async () => {
-    if (!activeSessionId || compactingRef.current) return;
+  const handleCompactActive = useCallback(async () => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || compactingRef.current) return;
     compactingRef.current = true;
     setCompacting(true);
     try {
-      const detail = await AgentApi.compactSession(activeSessionId);
-      store.setSessionMessages(activeSessionId, detail.messages);
-      showTransientBanner(t('agent.drawer.compactSuccess'));
+      const detail = await AgentApi.compactSession(sid);
+      store.setSessionMessages(sid, detail.messages);
+      showTransientBanner(translate(localeRef.current, 'agent.drawer.compactSuccess'));
       void refreshSessions();
     } catch (e) {
       setStreamError(e instanceof Error ? e.message : String(e));
@@ -1536,7 +1647,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       compactingRef.current = false;
       setCompacting(false);
     }
-  };
+  }, [refreshSessions, setStreamError, showTransientBanner, store]);
 
   const handleProposeHighRiskSettingsPatch = async (
     ops: Array<{ path: string; value: unknown }>,
@@ -1755,6 +1866,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       refreshHistorySessions: refreshSessionsWithFilter,
     }),
     [
+      handleCompactActive,
       loadSession,
       performArchiveToggle,
       performDelete,
@@ -1892,9 +2004,18 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
                   });
                   setView('chat');
                 }}
-                onCategoryChange={setHistoryCategory}
-                onSearchChange={setHistoryQuery}
-                onShowArchivedChange={setHistoryShowArchived}
+                onCategoryChange={(cat) => {
+                  externalFilterRef.current = null;
+                  setHistoryCategory(cat);
+                }}
+                onSearchChange={(q) => {
+                  externalFilterRef.current = null;
+                  setHistoryQuery(q);
+                }}
+                onShowArchivedChange={(show) => {
+                  externalFilterRef.current = null;
+                  setHistoryShowArchived(show);
+                }}
                 onPinToggle={(s) => {
                   if (busyHistorySessionId) return;
                   setBusyHistorySessionId(s.id);
@@ -1994,7 +2115,13 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
                   onCopy={handleCopyMessage}
                   onRegenerate={handleStableRegenerate}
                   onDismissStreamError={() => setStreamError('')}
-                  onRetryLastTurn={messages.length > 0 ? handleRetryLastTurn : undefined}
+                  onRetryLastTurn={
+                    messages.length > 0
+                      ? () => {
+                          void handleRetryLastTurn();
+                        }
+                      : undefined
+                  }
                   onRewind={handleStableRewind}
                   onFork={handleStableFork}
                   onSelectQuickPrompt={handleSelectQuickPrompt}

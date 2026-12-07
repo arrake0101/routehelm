@@ -174,12 +174,13 @@ export function useAgentDrawerSubscriptions({
           const matchesSession = curSid !== '' && se.sessionId === curSid;
           const matchesRun = curRun !== '' && se.runId === curRun;
           const matchesPendingNewSend = curSid === '' && pendingNewChatSendRef.current;
+          const wasAlreadyFinished = Boolean(se.runId && finishedRunsRef.current.has(se.runId));
 
           if (se.sessionId) {
             if (
               (se.eventType === 'start' || se.eventType === 'part') &&
               se.runId &&
-              !finishedRunsRef.current.has(se.runId)
+              !wasAlreadyFinished
             ) {
               store.setSessionRunningRun(se.sessionId, se.runId);
             } else if (
@@ -198,6 +199,9 @@ export function useAgentDrawerSubscriptions({
           }
 
           if (!matchesSession && !matchesRun && !matchesPendingNewSend) {
+            if (wasAlreadyFinished) {
+              return;
+            }
             if (se.sessionId) {
               if (se.eventType === 'part' && se.part) {
                 const snap = store.getSnapshot();
@@ -232,17 +236,12 @@ export function useAgentDrawerSubscriptions({
           }
 
           const isStaleRun = Boolean(
-            se.runId &&
-              ((curRun !== '' && se.runId !== curRun) ||
-                (se.eventType !== 'finish' &&
-                  se.eventType !== 'aborted' &&
-                  se.eventType !== 'error' &&
-                  finishedRunsRef.current.has(se.runId))),
+            se.runId && ((curRun !== '' && se.runId !== curRun) || wasAlreadyFinished),
           );
           const awaitingInterruptedNewRun = interruptingSendRef.current && curRun === '';
 
           if (se.eventType === 'start') {
-            if (se.runId && finishedRunsRef.current.has(se.runId)) {
+            if (se.runId && wasAlreadyFinished) {
               return;
             }
             interruptingSendRef.current = false;

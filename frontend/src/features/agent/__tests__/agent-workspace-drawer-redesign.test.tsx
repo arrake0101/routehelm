@@ -16,6 +16,7 @@ import { AgentDrawer } from '../AgentDrawer';
 import { AgentWorkspacePanel } from '../AgentWorkspacePanel';
 import {
   AgentSessionStoreProvider,
+  createAgentSessionStore,
   DEFAULT_DRAWER_WIDTH_PX,
   DRAWER_WIDTH_STORAGE_KEY,
   formatSessionLocalTime,
@@ -639,5 +640,251 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
 
     fireEvent.click(within(drawer).getByTestId('agent-close-btn'));
     expect(await screen.findByTestId('agent-drawer-hidden')).toHaveAttribute('hidden');
+  });
+
+  it('reconciles stale runningRunsBySession when backend omits activeRunId while protecting freshly started runs', () => {
+    const store = createAgentSessionStore();
+    store.setAllSessions([makeSession({ id: 'sess-stale', activeRunId: 'run-old' })]);
+    expect(store.getSnapshot().runningRunsBySession['sess-stale']).toBe('run-old');
+
+    const genBeforeRefresh = store.getRunningRunGeneration();
+    store.setAllSessions([makeSession({ id: 'sess-stale' })], genBeforeRefresh);
+    expect(store.getSnapshot().runningRunsBySession['sess-stale']).toBeUndefined();
+    expect(store.getSnapshot().allSessions[0].activeRunId).toBeUndefined();
+
+    const staleFetchGen = store.getRunningRunGeneration();
+    store.setSessionRunningRun('sess-stale', 'run-fresh');
+    store.setAllSessions([makeSession({ id: 'sess-stale' })], staleFetchGen);
+    expect(store.getSnapshot().runningRunsBySession['sess-stale']).toBe('run-fresh');
+    expect(store.getSnapshot().allSessions[0].activeRunId).toBe('run-fresh');
+  });
+
+  it('keeps Workspace sidebar Archived filter intact on SSE refresh and session mutations', async () => {
+    const activeSess = makeSession({ id: 'sess-active', title: 'Active Chat', archived: false });
+    const archivedSess = makeSession({
+      id: 'sess-arch',
+      title: 'Archived Chat',
+      archived: true,
+    });
+    let subscribers: Array<(ev: string, data: unknown) => void> = [];
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      subscribers.push(cb);
+      return () => {
+        subscribers = subscribers.filter((x) => x !== cb);
+      };
+    });
+    vi.spyOn(HostsApi, 'list').mockResolvedValue([makeHost()]);
+    const listSpy = vi.spyOn(AgentApi, 'listSessions').mockImplementation(async (f = {}) => {
+      return f.onlyArchived ? [archivedSess] : [activeSess];
+    });
+    vi.spyOn(AgentApi, 'updateSession').mockResolvedValue({ ...archivedSess, pinned: true });
+
+    render(
+      <TooltipProvider>
+        <AgentWorkspacePanel
+          settings={defaultSettings()}
+          locale="en-US"
+          onOpenAgentSettings={vi.fn()}
+        />
+      </TooltipProvider>,
+    );
+
+    await screen.findByTestId('agent-sidebar-session-sess-active');
+    fireEvent.click(screen.getByTestId('agent-sidebar-cat-archived'));
+    await screen.findByTestId('agent-sidebar-session-sess-arch');
+    expect(screen.queryByTestId('agent-sidebar-session-sess-active')).not.toBeInTheDocument();
+
+    listSpy.mockClear();
+    await act(async () => {
+      subscribers.forEach((cb) =>
+        cb('agent:session', { action: 'updated', sessionId: 'sess-arch', session: archivedSess }),
+      );
+    });
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({ onlyArchived: true }));
+    });
+    expect(screen.getByTestId('agent-sidebar-session-sess-arch')).toBeInTheDocument();
+    expect(screen.queryByTestId('agent-sidebar-session-sess-active')).not.toBeInTheDocument();
+  });
+
+  it('dedups late finish after Stop, preserves buffered live deltas across session switches, restores Regenerate on error, and rewinds persisted user turn on Retry', async () => {
+    const sessA = makeSession({ id: 'sess-a', title: 'Session A' });
+    const sessB = makeSession({ id: 'sess-b', title: 'Session B' });
+    const userMsgA: UIMessage = {
+      id: 'u-a1',
+      sessionId: 'sess-a',
+      seq: 1,
+      role: 'user',
+      plainText: 'Inspect nginx',
+      parts: [{ type: 'text', text: 'Inspect nginx' }],
+      createdAt: new Date().toISOString(),
+    };
+    const assistantMsgA: UIMessage = {
+      id: 'a-a1',
+      sessionId: 'sess-a',
+      seq: 2,
+      role: 'assistant',
+      plainText: 'Original reply',
+      parts: [{ type: 'text', text: 'Original reply' }],
+      createdAt: new Date().toISOString(),
+    };
+
+    let subscribers: Array<(ev: string, data: unknown) => void> = [];
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      subscribers.push(cb);
+      return () => {
+        subscribers = subscribers.filter((x) => x !== cb);
+      };
+    });
+    vi.spyOn(HostsApi, 'list').mockResolvedValue([makeHost()]);
+    vi.spyOn(AgentApi, 'listSessions').mockResolvedValue([sessA, sessB]);
+    vi.spyOn(AgentApi, 'stopRun').mockResolvedValue(undefined);
+    const rewindSpy = vi.spyOn(AgentApi, 'rewindSession').mockResolvedValue({
+      session: sessA,
+      messages: [],
+    });
+
+    let sessAActiveRun = '';
+    let sessAMsgs: UIMessage[] = [userMsgA, assistantMsgA];
+    vi.spyOn(AgentApi, 'getSession').mockImplementation(async (sid) => {
+      if (sid === 'sess-b') {
+        return { session: sessB, messages: [] };
+      }
+      return {
+        session: sessA,
+        messages: sessAMsgs,
+        activeRunId: sessAActiveRun || undefined,
+      };
+    });
+    const sendSpy = vi.spyOn(AgentApi, 'sendMessage');
+
+    render(
+      <TooltipProvider>
+        <AgentSessionStoreProvider>
+          <AgentDrawer
+            open={true}
+            settings={defaultSettings()}
+            locale="en-US"
+            sharedSessionId="sess-a"
+            onClose={vi.fn()}
+            onOpenAgentSettings={vi.fn()}
+          />
+        </AgentSessionStoreProvider>
+      </TooltipProvider>,
+    );
+
+    await screen.findByTestId('agent-msg-assistant-a-a1');
+
+    sendSpy.mockRejectedValueOnce(new Error('provider 503'));
+    fireEvent.click(screen.getByTestId('agent-msg-regenerate-a-a1'));
+    await screen.findByTestId('agent-stream-error');
+    expect(screen.getByTestId('agent-msg-assistant-a-a1')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-stream-error-dismiss-btn'));
+
+    sendSpy.mockResolvedValueOnce({
+      sessionId: 'sess-a',
+      runId: 'run-stop-1',
+      messageId: 'u-stop-1',
+    });
+    const textarea = screen.getByTestId('agent-composer-textarea');
+    fireEvent.change(textarea, { target: { value: 'Run that will be stopped' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2));
+
+    fireEvent.change(textarea, { target: { value: 'Queued behind stopped run' } });
+    fireEvent.click(screen.getByTestId('agent-composer-queue-btn'));
+    await screen.findByTestId('agent-queue-bar');
+
+    fireEvent.click(screen.getByTestId('agent-composer-stop-btn'));
+    await waitFor(() => expect(AgentApi.stopRun).toHaveBeenCalledWith('run-stop-1'));
+
+    await act(async () => {
+      subscribers.forEach((cb) =>
+        cb('agent:stream', {
+          sessionId: 'sess-a',
+          runId: 'run-stop-1',
+          eventType: 'finish',
+          stopReason: 'stop',
+        }),
+      );
+    });
+    expect(sendSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('agent-queue-bar')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('agent-queue-clear-btn'));
+
+    sessAActiveRun = 'run-live-1';
+    sessAMsgs = [userMsgA];
+    sendSpy.mockResolvedValueOnce({
+      sessionId: 'sess-a',
+      runId: 'run-live-1',
+      messageId: 'u-live-1',
+    });
+    fireEvent.change(textarea, { target: { value: 'Stream live tokens' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      subscribers.forEach((cb) =>
+        cb('agent:stream', {
+          sessionId: 'sess-a',
+          runId: 'run-live-1',
+          messageId: 'a-live-1',
+          eventType: 'part',
+          part: { type: 'text', text: 'Live token chunk' },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    const rowB = await screen.findByTestId('agent-history-card-sess-b');
+    fireEvent.click(rowB);
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer-title').textContent).toBe('Session B');
+    });
+
+    await act(async () => {
+      subscribers.forEach((cb) =>
+        cb('agent:stream', {
+          sessionId: 'sess-a',
+          runId: 'run-live-1',
+          messageId: 'a-live-1',
+          eventType: 'part',
+          part: { type: 'text', text: ' + bg chunk' },
+        }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    const rowA = await screen.findByTestId('agent-history-card-sess-a');
+    fireEvent.click(rowA);
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-drawer-title').textContent).toBe('Session A');
+      expect(screen.getByText(/Live token chunk \+ bg chunk/)).toBeInTheDocument();
+    });
+
+    sessAActiveRun = '';
+    sessAMsgs = [userMsgA];
+    await act(async () => {
+      subscribers.forEach((cb) =>
+        cb('agent:stream', {
+          sessionId: 'sess-a',
+          runId: 'run-live-1',
+          eventType: 'error',
+          error: 'upstream timeout',
+        }),
+      );
+    });
+    await screen.findByTestId('agent-stream-error-retry-btn');
+
+    sendSpy.mockResolvedValueOnce({
+      sessionId: 'sess-a',
+      runId: 'run-retry-1',
+      messageId: 'u-retry-1',
+    });
+    fireEvent.click(screen.getByTestId('agent-stream-error-retry-btn'));
+    await waitFor(() => {
+      expect(rewindSpy).toHaveBeenCalledWith('sess-a', 'u-a1');
+      expect(sendSpy).toHaveBeenCalledTimes(4);
+    });
   });
 });

@@ -101,7 +101,6 @@ function extractHostMetricAscii(host: HostRecord): string {
         }
       }
     } catch {
-      /* ignore malformed probe json */
     }
   }
   if (typeof host.lastRttMs === 'number' && host.lastRttMs > 0) {
