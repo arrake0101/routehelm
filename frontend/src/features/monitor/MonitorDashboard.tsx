@@ -2,29 +2,33 @@ import {
   ActivityIcon,
   AlertTriangleIcon,
   ArrowDownIcon,
+  ArrowDownWideNarrowIcon,
   ArrowUpIcon,
+  ArrowUpNarrowWideIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ExternalLinkIcon,
   EyeIcon,
+  GlobeIcon,
   Grid2x2Icon,
+  LayersIcon,
   LayoutGridIcon,
   Link2Icon,
   Loader2,
   PaletteIcon,
-  PlayIcon,
   PlusCircleIcon,
   RefreshCwIcon,
   RocketIcon,
   SearchIcon,
   ServerIcon,
   SettingsIcon,
+  SparklesIcon,
   TableIcon,
-  TerminalIcon,
   TerminalSquareIcon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -34,18 +38,11 @@ import {
   Card,
   CardContent,
   Input,
-  Progress,
   Select,
   SelectItem,
   SelectPopup,
   SelectTrigger,
   SelectValue,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
   cn,
 } from '@/components/ui';
 import {
@@ -55,9 +52,10 @@ import {
   type CFPanelServerDTO,
   type HostRecord,
   type MonitorDashboardLayout,
+  type MonitorDashboardTheme,
 } from '@/lib/bridge';
-import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
-import { formatBps, formatUptimeShort } from '@/lib/probe-types';
+import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import { formatBps } from '@/lib/probe-types';
 import {
   applyMonitorSnapshot,
   getPanelServersSnapshot,
@@ -74,16 +72,25 @@ import type { Settings } from '@/lib/settings-schema';
 import type { ProxyNode } from '@/lib/subscription-types';
 import { AnimatedMetric } from './AnimatedMetric';
 import {
+  MonitorAtlasItem,
+  MonitorCardItem,
+  MonitorCompactItem,
+  MonitorTableView,
+} from './MonitorFleetViews';
+import {
+  getSkinDefinition,
+  MONITOR_SKIN_CATALOG,
+  normalizeMonitorTheme,
+  resolveMonitorSkin,
+} from './monitorSkins';
+import {
   buildHostStaticMetaMap,
   buildMonitorFleet,
-  buildSvgAreaPath,
-  buildSvgLinePath,
-  formatAsciiBar,
+  defaultSortDirFor,
   formatBytesCompact,
   formatShortTime,
-  getCpuNetSparklinePoints,
-  getRttSparklinePoints,
-  getSvgLastPoint,
+  getRttTone,
+  groupMonitorItemsByRegion,
   isSafeHttpUrl,
   isWsFallbackError,
   openExternalUrl,
@@ -91,6 +98,7 @@ import {
   sortMonitorItems,
   type MonitorFilterId,
   type MonitorItem,
+  type MonitorSortDir,
   type MonitorSortId,
   type MonitorSparklineMode,
 } from './monitorUtils';
@@ -117,6 +125,7 @@ export interface MonitorDashboardProps {
   onAskAgent?: (payload: { hostIds: string[]; prompt: string }) => void;
   onRefreshHosts?: () => void;
   onSaveDashboardLayout?: (layout: MonitorDashboardLayout) => void | Promise<void>;
+  onSaveDashboardTheme?: (theme: MonitorDashboardTheme) => void | Promise<void>;
 }
 
 const VALID_LAYOUTS: MonitorDashboardLayout[] = ['cards', 'compact', 'table', 'atlas'];
@@ -128,786 +137,13 @@ function normalizeLayout(raw?: string): MonitorDashboardLayout {
   return 'cards';
 }
 
-const InlineLiveSparkline = memo(function InlineLiveSparkline({
-  item,
-  mode = 'cpu',
-  width = 128,
-  height = 28,
-}: {
-  item: MonitorItem;
-  mode?: MonitorSparklineMode;
-  width?: number;
-  height?: number;
-}): React.ReactElement {
-  const gradId = useId();
-
-  if (mode === 'rtt') {
-    // Filter strictly to positive RTT points so 2s CPU-only ticks never cause false 0ms drops
-    const rttPts = getRttSparklinePoints(item, 30);
-    const ct = rttPts.map((p) => p.CT);
-    const cu = rttPts.map((p) => p.CU);
-    const cm = rttPts.map((p) => p.CM);
-    const hasCt = ct.some((v) => v > 0);
-    const hasCu = cu.some((v) => v > 0);
-    const hasCm = cm.some((v) => v > 0);
-    if (rttPts.length === 0 || (!hasCt && !hasCu && !hasCm)) {
-      return (
-        <div
-          className="flex items-center justify-center rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] text-[10px] text-[var(--rh-text-muted)]"
-          style={{ width, height }}
-        >
-          <span className="mono">{item.avgRttMs > 0 ? `${item.avgRttMs}ms` : '--'}</span>
-        </div>
-      );
-    }
-
-    const maxVal = Math.max(40, ...ct, ...cu, ...cm);
-    const ctPath = hasCt ? buildSvgLinePath(ct, width, height, maxVal, 2, 3) : '';
-    const ctArea = hasCt ? buildSvgAreaPath(ct, width, height, maxVal, 2, 3) : '';
-    const cuPath = hasCu ? buildSvgLinePath(cu, width, height, maxVal, 2, 3) : '';
-    const cmPath = hasCm ? buildSvgLinePath(cm, width, height, maxVal, 2, 3) : '';
-    const lastPt = hasCt
-      ? getSvgLastPoint(ct, width, height, maxVal, 2, 3)
-      : hasCu
-        ? getSvgLastPoint(cu, width, height, maxVal, 2, 3)
-        : getSvgLastPoint(cm, width, height, maxVal, 2, 3);
-    const lastColor = hasCt
-      ? 'var(--rh-primary)'
-      : hasCu
-        ? 'var(--rh-success)'
-        : 'var(--rh-warning)';
-    return (
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        width={width}
-        height={height}
-        className="shrink-0 overflow-visible"
-        data-mode="rtt"
-        aria-hidden="true"
-      >
-        <defs>
-          <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--rh-primary)" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="var(--rh-primary)" stopOpacity="0.01" />
-          </linearGradient>
-        </defs>
-        {ctArea && <path d={ctArea} fill={`url(#${gradId})`} />}
-        {ctPath && (
-          <path
-            d={ctPath}
-            fill="none"
-            stroke="var(--rh-primary)"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-        {cuPath && (
-          <path
-            d={cuPath}
-            fill="none"
-            stroke="var(--rh-success)"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-        {cmPath && (
-          <path
-            d={cmPath}
-            fill="none"
-            stroke="var(--rh-warning)"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-        {lastPt && (
-          <>
-            {item.online && (
-              <circle
-                cx={lastPt.x}
-                cy={lastPt.y}
-                r="3.2"
-                fill={lastColor}
-                className="rh-live-ping-ring"
-              />
-            )}
-            <circle cx={lastPt.x} cy={lastPt.y} r="2.1" fill={lastColor} />
-          </>
-        )}
-      </svg>
-    );
-  }
-
-  // Default 'cpu' mode: filter strictly to real CPU/Net points so every 2s WSS tick flows smoothly
-  const cpuPts = getCpuNetSparklinePoints(item, 30);
-  if (cpuPts.length === 0) {
-    return (
-      <div
-        className="flex items-center justify-center rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] text-[10px] text-[var(--rh-text-muted)]"
-        style={{ width, height }}
-      >
-        <span className="mono">{item.hasTelemetry ? `${Math.round(item.cpuPct)}%` : '--'}</span>
-      </div>
-    );
-  }
-
-  const cpuSeries = cpuPts.map((p) => (typeof p.cpuPct === 'number' ? p.cpuPct : 0));
-  const rxSeries = cpuPts.map((p) => (typeof p.rxBps === 'number' ? p.rxBps : 0));
-  const maxCpu = Math.max(25, Math.min(100, Math.ceil(Math.max(0, ...cpuSeries) / 10) * 10));
-  const maxRx = Math.max(1024, ...rxSeries);
-  const cpuPath = buildSvgLinePath(cpuSeries, width, height, maxCpu, 2, 3);
-  const cpuArea = buildSvgAreaPath(cpuSeries, width, height, maxCpu, 2, 3);
-  const rxPath = rxSeries.some((v) => v > 0)
-    ? buildSvgLinePath(rxSeries, width, height, maxRx, 2, 3)
-    : '';
-  const lastCpuPt = getSvgLastPoint(cpuSeries, width, height, maxCpu, 2, 3);
-  return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      width={width}
-      height={height}
-      className="shrink-0 overflow-visible"
-      data-mode="cpu-net"
-      aria-hidden="true"
-    >
-      <defs>
-        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor="var(--rh-primary)" stopOpacity="0.28" />
-          <stop offset="100%" stopColor="var(--rh-primary)" stopOpacity="0.01" />
-        </linearGradient>
-      </defs>
-      {cpuArea && <path d={cpuArea} fill={`url(#${gradId})`} />}
-      {cpuPath && (
-        <path
-          d={cpuPath}
-          fill="none"
-          stroke="var(--rh-primary)"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
-      {rxPath && (
-        <path
-          d={rxPath}
-          fill="none"
-          stroke="var(--rh-success)"
-          strokeDasharray="3 2"
-          strokeWidth="1.2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      )}
-      {lastCpuPt && (
-        <>
-          {item.online && (
-            <circle
-              cx={lastCpuPt.x}
-              cy={lastCpuPt.y}
-              r="3.2"
-              fill="var(--rh-primary)"
-              className="rh-live-ping-ring"
-            />
-          )}
-          <circle cx={lastCpuPt.x} cy={lastCpuPt.y} r="2.1" fill="var(--rh-primary)" />
-        </>
-      )}
-    </svg>
-  );
-});
-
-interface FleetItemViewProps {
-  item: MonitorItem;
-  locale: string;
-  isZhLocale: boolean;
-  sparklineMode: MonitorSparklineMode;
-  onInspect: (key: string) => void;
-  onOpenHostSsh?: (hostId: string) => void;
-  onRunHostFlow?: (hostId: string) => void;
-  onOpenSubscriptions?: () => void;
+function kpiRttToneClass(ms: number): string {
+  const tone = getRttTone(ms);
+  if (tone === 'success') return 'text-[var(--rh-success)]';
+  if (tone === 'warning') return 'text-[var(--rh-warning)]';
+  if (tone === 'danger') return 'text-[var(--rh-danger)]';
+  return 'text-[var(--rh-text-muted)]';
 }
-
-const MonitorCardItem = memo(function MonitorCardItem({
-  item,
-  locale,
-  isZhLocale,
-  sparklineMode,
-  onInspect,
-  onOpenHostSsh,
-  onRunHostFlow,
-  onOpenSubscriptions,
-}: FleetItemViewProps): React.ReactElement {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  return (
-    <Card
-      data-testid={`monitor-card-${item.hostId || item.serverId}`}
-      className={cn(
-        'transition-colors hover:border-[var(--rh-primary-border)]',
-        !item.online && 'border-[var(--rh-danger-border)]/70',
-      )}
-    >
-      <CardContent className="flex flex-col gap-2.5 p-3.5">
-        {/* Card Header */}
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className="relative inline-flex h-2.5 w-2.5 shrink-0 items-center justify-center"
-              aria-hidden="true"
-            >
-              {item.online && (
-                <span className="rh-live-ping-ring absolute inline-flex h-full w-full rounded-full bg-[var(--rh-success)]" />
-              )}
-              <span
-                className={cn(
-                  'relative inline-flex h-2 w-2 rounded-full',
-                  item.online ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-danger)]',
-                )}
-              />
-            </span>
-            <div className="min-w-0">
-              <button
-                type="button"
-                onClick={() => onInspect(item.key)}
-                className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-[var(--rh-text-primary)] hover:text-[var(--rh-primary)]"
-              >
-                {item.name}
-              </button>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--rh-text-muted)]">
-                {item.ip && <span className="mono">{stripCjkInMono(item.ip)}</span>}
-                {item.region && <span>· {item.region}</span>}
-                {item.os && (
-                  <span className={hasCjk(item.os) ? 'truncate' : 'mono truncate'}>
-                    · {hasCjk(item.os) ? item.os : stripCjkInMono(item.os)}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 flex-wrap items-center gap-1">
-            {!item.bound && (
-              <Badge variant="warning" className="px-1.5 py-0 text-[9.5px]">
-                {t('core.monitor.card.unboundBadge')}
-              </Badge>
-            )}
-            {item.quotaWarn && (
-              <Badge variant="danger" className="px-1.5 py-0 text-[9.5px]">
-                {t('core.monitor.card.quotaWarn')}
-              </Badge>
-            )}
-            {item.highLoad && (
-              <Badge variant="warning" className="px-1.5 py-0 text-[9.5px]">
-                {t('core.monitor.card.highLoad')}
-              </Badge>
-            )}
-            <Badge
-              variant={item.online ? 'success' : 'danger'}
-              className="px-1.5 py-0 text-[10px]"
-            >
-              {item.online ? t('core.monitor.card.online') : t('core.monitor.card.offline')}
-            </Badge>
-          </div>
-        </div>
-
-        {/* CPU / MEM / DISK Bars */}
-        <div className="grid grid-cols-3 gap-2">
-          <div
-            className="flex flex-col gap-1"
-            title={
-              item.isSharedContainer
-                ? isZhLocale
-                  ? `共享容器（${item.virt || 'container'}）环境下 /proc/stat 可能反映宿主机波动`
-                  : `Shared container (${item.virt || 'container'}) /proc/stat may reflect physical host load`
-                : undefined
-            }
-          >
-            <div className="flex items-center justify-between text-[10.5px]">
-              <span className="text-[var(--rh-text-muted)]">{t('core.monitor.card.cpu')}</span>
-              <span className="mono font-medium">
-                <AnimatedMetric value={item.cpuPct} format={(v) => `${Math.round(v)}%`} />
-              </span>
-            </div>
-            <Progress
-              value={Math.min(100, Math.round(item.cpuPct))}
-              variant={
-                !item.isSharedContainer && item.cpuPct >= 85
-                  ? 'danger'
-                  : !item.isSharedContainer && item.cpuPct >= 70
-                    ? 'warning'
-                    : 'default'
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between text-[10.5px]">
-              <span className="text-[var(--rh-text-muted)]">{t('core.monitor.card.memory')}</span>
-              <span className="mono font-medium">
-                <AnimatedMetric value={item.memPct} format={(v) => `${Math.round(v)}%`} />
-              </span>
-            </div>
-            <Progress
-              value={Math.min(100, Math.round(item.memPct))}
-              variant={
-                item.memPct >= 88 ? 'danger' : item.memPct >= 75 ? 'warning' : 'default'
-              }
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center justify-between text-[10.5px]">
-              <span className="text-[var(--rh-text-muted)]">{t('core.monitor.card.disk')}</span>
-              <span className="mono font-medium">
-                <AnimatedMetric value={item.diskUsedPct} format={(v) => `${Math.round(v)}%`} />
-              </span>
-            </div>
-            <Progress
-              value={Math.min(100, Math.round(item.diskUsedPct))}
-              variant={
-                item.diskUsedPct >= 90 ? 'danger' : item.diskUsedPct >= 80 ? 'warning' : 'default'
-              }
-            />
-          </div>
-        </div>
-
-        {/* Real-time Speed + Inline Ping Sparkline */}
-        <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/55 px-2.5 py-1.5">
-          <div className="flex min-w-0 flex-col gap-0.5 text-[11px]">
-            <div className="mono flex items-center gap-2 tabular-nums">
-              <span className="inline-flex items-center gap-0.5 text-[var(--rh-primary)]">
-                <ArrowDownIcon className="h-3 w-3" />
-                <AnimatedMetric value={item.netRxBps} format={(v) => formatBps(v)} />
-              </span>
-              <span className="inline-flex items-center gap-0.5 text-[var(--rh-success)]">
-                <ArrowUpIcon className="h-3 w-3" />
-                <AnimatedMetric value={item.netTxBps} format={(v) => formatBps(v)} />
-              </span>
-            </div>
-            <div className="mono flex items-center gap-2 text-[10.5px] text-[var(--rh-text-muted)] tabular-nums">
-              <span>
-                CT{' '}
-                {item.carrierRttMs.CT > 0 ? (
-                  <AnimatedMetric
-                    value={item.carrierRttMs.CT}
-                    format={(v) => `${Math.round(v)}ms`}
-                  />
-                ) : (
-                  '--'
-                )}
-              </span>
-              <span>
-                CU{' '}
-                {item.carrierRttMs.CU > 0 ? (
-                  <AnimatedMetric
-                    value={item.carrierRttMs.CU}
-                    format={(v) => `${Math.round(v)}ms`}
-                  />
-                ) : (
-                  '--'
-                )}
-              </span>
-              <span>
-                CM{' '}
-                {item.carrierRttMs.CM > 0 ? (
-                  <AnimatedMetric
-                    value={item.carrierRttMs.CM}
-                    format={(v) => `${Math.round(v)}ms`}
-                  />
-                ) : (
-                  '--'
-                )}
-              </span>
-            </div>
-          </div>
-          <InlineLiveSparkline item={item} mode={sparklineMode} />
-        </div>
-
-        {/* Tags + Footer Quick Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rh-border-subtle)] pt-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
-            {item.nodes.length > 0 && (
-              <Badge
-                variant="primary"
-                className="cursor-pointer px-1.5 py-0 text-[10px]"
-                onClick={() => onOpenSubscriptions?.()}
-              >
-                {t('core.monitor.card.nodesCount', { count: item.nodes.length })}
-              </Badge>
-            )}
-            {item.uptimeSec > 0 && (
-              <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
-                {formatUptimeShort(item.uptimeSec)}
-              </Badge>
-            )}
-            {item.lastReportAt && (
-              <Badge
-                variant="neutral"
-                className="mono px-1.5 py-0 text-[10px]"
-                title={item.lastReportAt}
-              >
-                {formatShortTime(item.lastReportAt)}
-              </Badge>
-            )}
-            {item.tags.slice(0, 3).map((tag) => (
-              <Badge key={tag} variant="neutral" className="px-1.5 py-0 text-[10px]">
-                {tag}
-              </Badge>
-            ))}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1">
-            {item.bound && item.hostId && onOpenHostSsh && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                aria-label={`${t('core.monitor.detail.openSshBtn')} ${item.name}`}
-                onClick={() => onOpenHostSsh(item.hostId as string)}
-              >
-                <TerminalIcon className="h-3 w-3" />
-              </Button>
-            )}
-            {item.bound && item.hostId && onRunHostFlow && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                aria-label={`${t('core.monitor.detail.runFlowBtn')} ${item.name}`}
-                onClick={() => onRunHostFlow(item.hostId as string)}
-              >
-                <PlayIcon className="h-3 w-3" />
-              </Button>
-            )}
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              data-testid={`monitor-inspect-${item.hostId || item.serverId}`}
-              onClick={() => onInspect(item.key)}
-            >
-              <EyeIcon className="h-3 w-3" />
-              <span>{t('core.monitor.card.inspectBtn')}</span>
-            </Button>
-          </div>
-        </div>
-      </CardContent>
-    </Card>
-  );
-});
-
-const MonitorCompactItem = memo(function MonitorCompactItem({
-  item,
-  onInspect,
-}: {
-  item: MonitorItem;
-  onInspect: (key: string) => void;
-}): React.ReactElement {
-  return (
-    <button
-      type="button"
-      data-testid={`monitor-compact-${item.hostId || item.serverId}`}
-      onClick={() => onInspect(item.key)}
-      className={cn(
-        'flex cursor-pointer flex-col gap-1.5 rounded-[var(--rh-radius-md)] border bg-[var(--rh-bg-surface)] p-2.5 text-left transition-colors hover:border-[var(--rh-primary-border)]',
-        item.online
-          ? 'border-[var(--rh-border-subtle)]'
-          : 'border-[var(--rh-danger-border)]/70',
-      )}
-    >
-      <div className="flex items-center justify-between gap-1.5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span
-            className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center"
-            aria-hidden="true"
-          >
-            {item.online && (
-              <span className="rh-live-ping-ring absolute inline-flex h-full w-full rounded-full bg-[var(--rh-success)]" />
-            )}
-            <span
-              className={cn(
-                'relative inline-flex h-1.5 w-1.5 rounded-full',
-                item.online ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-danger)]',
-              )}
-            />
-          </span>
-          <span className="truncate text-[12px] font-semibold text-[var(--rh-text-primary)]">
-            {item.name}
-          </span>
-        </div>
-        <span
-          className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]"
-          title={item.lastReportAt || undefined}
-        >
-          {item.avgRttMs > 0 ? (
-            <AnimatedMetric value={item.avgRttMs} format={(v) => `${Math.round(v)}ms`} />
-          ) : item.lastReportAt ? (
-            formatShortTime(item.lastReportAt)
-          ) : (
-            '--'
-          )}
-        </span>
-      </div>
-      <div className="mono flex items-center justify-between gap-2 text-[10.5px] tabular-nums text-[var(--rh-text-secondary)]">
-        <span>
-          C <AnimatedMetric value={item.cpuPct} format={(v) => `${Math.round(v)}%`} />
-        </span>
-        <span>
-          M <AnimatedMetric value={item.memPct} format={(v) => `${Math.round(v)}%`} />
-        </span>
-        <span>
-          D <AnimatedMetric value={item.diskUsedPct} format={(v) => `${Math.round(v)}%`} />
-        </span>
-      </div>
-      <div className="mono flex items-center justify-between gap-2 text-[10.5px] tabular-nums text-[var(--rh-text-muted)]">
-        <span className="text-[var(--rh-primary)]">
-          ↓ <AnimatedMetric value={item.netRxBps} format={(v) => formatBps(v)} />
-        </span>
-        <span className="text-[var(--rh-success)]">
-          ↑ <AnimatedMetric value={item.netTxBps} format={(v) => formatBps(v)} />
-        </span>
-        {item.lastReportAt && (
-          <span className="text-[10px] opacity-80" title={item.lastReportAt}>
-            {formatShortTime(item.lastReportAt)}
-          </span>
-        )}
-      </div>
-    </button>
-  );
-});
-
-const MonitorTableRowItem = memo(function MonitorTableRowItem({
-  item,
-  locale,
-  onInspect,
-  onOpenHostSsh,
-}: {
-  item: MonitorItem;
-  locale: string;
-  onInspect: (key: string) => void;
-  onOpenHostSsh?: (hostId: string) => void;
-}): React.ReactElement {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  return (
-    <TableRow data-testid={`monitor-row-${item.hostId || item.serverId}`}>
-      <TableCell>
-        <div className="flex flex-col">
-          <button
-            type="button"
-            onClick={() => onInspect(item.key)}
-            className="cursor-pointer border-0 bg-transparent p-0 text-left font-medium text-[var(--rh-text-primary)] hover:text-[var(--rh-primary)]"
-          >
-            {item.name}
-          </button>
-          <span className="text-[10.5px] text-[var(--rh-text-muted)]">
-            {[item.region, item.ip].filter(Boolean).join(' · ') || '--'}
-          </span>
-        </div>
-      </TableCell>
-      <TableCell>
-        <div className="flex flex-col items-start gap-0.5">
-          <Badge variant={item.online ? 'success' : 'danger'} className="text-[10px]">
-            {item.online ? t('core.monitor.card.online') : t('core.monitor.card.offline')}
-          </Badge>
-          {item.lastReportAt && (
-            <span
-              className="mono text-[10px] text-[var(--rh-text-muted)]"
-              title={item.lastReportAt}
-            >
-              {formatShortTime(item.lastReportAt)}
-            </span>
-          )}
-        </div>
-      </TableCell>
-      <TableCell className="mono tabular-nums">
-        <AnimatedMetric value={item.cpuPct} format={(v) => `${v.toFixed(1)}%`} />
-      </TableCell>
-      <TableCell className="mono tabular-nums">
-        <AnimatedMetric value={item.memPct} format={(v) => `${v.toFixed(1)}%`} />
-      </TableCell>
-      <TableCell className="mono tabular-nums">
-        <AnimatedMetric value={item.diskUsedPct} format={(v) => `${Math.round(v)}%`} />
-      </TableCell>
-      <TableCell className="mono whitespace-nowrap text-[11px] tabular-nums">
-        ↓ <AnimatedMetric value={item.netRxBps} format={(v) => formatBps(v)} /> / ↑{' '}
-        <AnimatedMetric value={item.netTxBps} format={(v) => formatBps(v)} />
-      </TableCell>
-      <TableCell className="mono whitespace-nowrap text-[11px] tabular-nums">
-        <AnimatedMetric
-          value={item.monthRxBytes + item.monthTxBytes}
-          format={(v) => formatBytesCompact(v)}
-        />
-      </TableCell>
-      <TableCell className="mono whitespace-nowrap text-[11px] tabular-nums">
-        {item.carrierRttMs.CT > 0 ? (
-          <AnimatedMetric value={item.carrierRttMs.CT} format={(v) => `${Math.round(v)}`} />
-        ) : (
-          '--'
-        )}
-        /
-        {item.carrierRttMs.CU > 0 ? (
-          <AnimatedMetric value={item.carrierRttMs.CU} format={(v) => `${Math.round(v)}`} />
-        ) : (
-          '--'
-        )}
-        /
-        {item.carrierRttMs.CM > 0 ? (
-          <AnimatedMetric value={item.carrierRttMs.CM} format={(v) => `${Math.round(v)}`} />
-        ) : (
-          '--'
-        )}
-        ms
-      </TableCell>
-      <TableCell className="mono whitespace-nowrap text-[11px] tabular-nums">
-        {item.uptimeSec > 0 ? formatUptimeShort(item.uptimeSec) : '--'}
-      </TableCell>
-      <TableCell>
-        <div className="flex items-center gap-1">
-          {item.bound && item.hostId && onOpenHostSsh && (
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              aria-label={t('core.monitor.detail.openSshBtn')}
-              onClick={() => onOpenHostSsh(item.hostId as string)}
-            >
-              <TerminalIcon className="h-3 w-3" />
-            </Button>
-          )}
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            onClick={() => onInspect(item.key)}
-          >
-            <EyeIcon className="h-3 w-3" />
-          </Button>
-        </div>
-      </TableCell>
-    </TableRow>
-  );
-});
-
-const MonitorAtlasItem = memo(function MonitorAtlasItem({
-  item,
-  locale,
-  isZhLocale,
-  sparklineMode,
-  onInspect,
-}: {
-  item: MonitorItem;
-  locale: string;
-  isZhLocale: boolean;
-  sparklineMode: MonitorSparklineMode;
-  onInspect: (key: string) => void;
-}): React.ReactElement {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  const peakRtt = useMemo(() => {
-    let best = Math.max(item.carrierRttMs.CT, item.carrierRttMs.CU, item.carrierRttMs.CM);
-    for (const p of item.sparkline) {
-      const m = Math.max(p.CT, p.CU, p.CM);
-      if (m > best) best = m;
-    }
-    return best;
-  }, [item.carrierRttMs.CT, item.carrierRttMs.CU, item.carrierRttMs.CM, item.sparkline]);
-
-  return (
-    <div
-      data-testid={`monitor-atlas-${item.hostId || item.serverId}`}
-      onClick={() => onInspect(item.key)}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          onInspect(item.key);
-        }
-      }}
-      className="flex cursor-pointer flex-col gap-2 border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-3 transition-colors hover:border-[var(--rh-primary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--rh-border-subtle)] pb-1.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <span
-            className={cn(
-              'mono text-[11px] font-semibold',
-              item.online ? 'text-[var(--rh-success)]' : 'text-[var(--rh-danger)]',
-            )}
-          >
-            {item.online ? '[UP]' : '[DN]'}
-          </span>
-          <span className="truncate text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
-            {item.name}
-          </span>
-          {item.ip && (
-            <span className="mono hidden text-[11px] text-[var(--rh-text-muted)] sm:inline">
-              {stripCjkInMono(item.ip)}
-            </span>
-          )}
-        </div>
-        <span
-          className="mono shrink-0 text-[10.5px] text-[var(--rh-text-muted)]"
-          title={item.lastReportAt || undefined}
-        >
-          {`${item.uptimeSec > 0 ? `UP ${formatUptimeShort(item.uptimeSec)}` : 'UP --'}${item.lastReportAt ? ` | ${formatShortTime(item.lastReportAt)}` : ''}`}
-        </span>
-      </div>
-
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-        <div className="mono flex flex-col gap-1 text-[11px] tabular-nums text-[var(--rh-text-secondary)]">
-          <div>
-            <AnimatedMetric
-              value={item.cpuPct}
-              format={(v) => `CPU ${formatAsciiBar(v)} ${Math.round(v).toString().padStart(3, ' ')}%`}
-            />
-          </div>
-          <div>
-            <AnimatedMetric
-              value={item.memPct}
-              format={(v) => `MEM ${formatAsciiBar(v)} ${Math.round(v).toString().padStart(3, ' ')}%`}
-            />
-          </div>
-          <div>
-            <AnimatedMetric
-              value={item.diskUsedPct}
-              format={(v) => `DSK ${formatAsciiBar(v)} ${Math.round(v).toString().padStart(3, ' ')}%`}
-            />
-          </div>
-          <div className="text-[var(--rh-text-muted)]">
-            NET RX <AnimatedMetric value={item.netRxBps} format={(v) => formatBps(v)} /> | TX{' '}
-            <AnimatedMetric value={item.netTxBps} format={(v) => formatBps(v)} />
-          </div>
-        </div>
-
-        <div className="flex flex-col items-end justify-between gap-1">
-          <div className="text-[10px] text-[var(--rh-text-muted)]">
-            {sparklineMode === 'cpu'
-              ? isZhLocale
-                ? '实时 CPU / 流量趋势'
-                : 'Live CPU / Net Trend'
-              : t('core.monitor.atlas.sparklineTitle')}
-          </div>
-          <InlineLiveSparkline item={item} mode={sparklineMode} width={150} height={36} />
-          <div className="mono text-[10.5px] text-[var(--rh-text-muted)]">
-            {sparklineMode === 'rtt' ? (
-              peakRtt > 0 ? (
-                <>
-                  PEAK <AnimatedMetric value={peakRtt} format={(v) => `${Math.round(v)}ms`} />
-                </>
-              ) : (
-                'PEAK --'
-              )
-            ) : item.hasTelemetry ? (
-              <>
-                CPU <AnimatedMetric value={item.cpuPct} format={(v) => `${v.toFixed(1)}%`} />
-              </>
-            ) : (
-              'CPU --'
-            )}
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-});
 
 function MonitorDashboardImpl({
   locale,
@@ -924,18 +160,10 @@ function MonitorDashboardImpl({
   onAskAgent,
   onRefreshHosts,
   onSaveDashboardLayout,
+  onSaveDashboardTheme,
 }: MonitorDashboardProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  const isZhLocale = resolveEffectiveLocale(locale).toLowerCase().startsWith('zh');
-  const tFallback = useCallback(
-    (key: string, zh: string, en: string) => {
-      const translated = translate(locale, key);
-      return translated && translated !== key ? translated : isZhLocale ? zh : en;
-    },
-    [locale, isZhLocale],
-  );
 
-  // Tier 0 (0ms synchronous paint): read persistent external runtime stores immediately
   const telemetryByHost = useTelemetryByHost();
   const hubStatus = useProbeHubStatus();
   const storeHosts = useHostsSnapshot();
@@ -958,35 +186,45 @@ function MonitorDashboardImpl({
 
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<MonitorFilterId>('all');
+  const [regionFilter, setRegionFilter] = useState<string>('all');
+  const [groupByRegion, setGroupByRegion] = useState(false);
+  const [collapsedRegions, setCollapsedRegions] = useState<Record<string, boolean>>({});
   const [sortBy, setSortBy] = useState<MonitorSortId>('status');
+  const [sortDir, setSortDir] = useState<MonitorSortDir>(() => defaultSortDirFor('status'));
   const [sparklineMode, setSparklineMode] = useState<MonitorSparklineMode>('cpu');
   const [layout, setLayout] = useState<MonitorDashboardLayout>(() =>
     normalizeLayout(settings.probeHub?.dashboardLayout),
+  );
+  const [themePref, setThemePref] = useState<MonitorDashboardTheme>(() =>
+    normalizeMonitorTheme(settings.probeHub?.dashboardTheme),
   );
 
   const [detailItemKey, setDetailItemKey] = useState<string | null>(null);
   const [themeStoreOpen, setThemeStoreOpen] = useState(false);
 
-  // Unbound server reconciliation interactive state
   const [adoptingId, setAdoptingId] = useState<string | null>(null);
   const [linkingServerId, setLinkingServerId] = useState<string | null>(null);
   const [linkTargetHostId, setLinkTargetHostId] = useState('');
 
-  // Unmonitored RouteHelm hosts strip (collapsed by default for 1:1 panel parity)
   const [unmonitoredExpanded, setUnmonitoredExpanded] = useState(false);
   const [deployingHostId, setDeployingHostId] = useState<string | null>(null);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastThemeNonceRef = useRef(0);
   const lastHostsRefreshTickRef = useRef(hostsRefreshTick);
 
-  // Sync persisted dashboard layout from settings
   useEffect(() => {
     if (settings.probeHub?.dashboardLayout) {
       setLayout(normalizeLayout(settings.probeHub.dashboardLayout));
     }
   }, [settings.probeHub?.dashboardLayout]);
 
-  // Open CloudThemeStoreDialog when triggered via Settings -> ProbeHubTab shortcut
+  useEffect(() => {
+    if (settings.probeHub?.dashboardTheme) {
+      setThemePref(normalizeMonitorTheme(settings.probeHub.dashboardTheme));
+    }
+  }, [settings.probeHub?.dashboardTheme]);
+
   useEffect(() => {
     if (openThemeStoreNonce > 0 && openThemeStoreNonce !== lastThemeNonceRef.current) {
       lastThemeNonceRef.current = openThemeStoreNonce;
@@ -994,7 +232,23 @@ function MonitorDashboardImpl({
     }
   }, [openThemeStoreNonce]);
 
-  // Tier 1 (<15ms, strictly local memory/SQLite reads, ZERO remote HTTP/theme calls)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (detailItemKey !== null || themeStoreOpen) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [detailItemKey, themeStoreOpen]);
+
   const hydrateLocal = useCallback(async (triggerBackgroundRefreshIfStale = false) => {
     setErrorMsg('');
     try {
@@ -1014,8 +268,6 @@ function MonitorDashboardImpl({
       }
       setLocalHydrated(true);
 
-      // Tier 2 (non-blocking SWR): if cached panel servers are stale, trigger Go singleflight sync
-      // in background without blocking cards or UI interactions.
       if (triggerBackgroundRefreshIfStale && snap?.panelServersStale) {
         setMonitorMeta({ syncing: true });
         void ProbeApi.refreshMonitor()
@@ -1032,7 +284,6 @@ function MonitorDashboardImpl({
     }
   }, []);
 
-  // Explicit Refresh button: returns local snapshot immediately (<5ms) + triggers Go singleflight SWR sync
   const refreshManual = useCallback(async () => {
     setRefreshing(true);
     setErrorMsg('');
@@ -1059,19 +310,16 @@ function MonitorDashboardImpl({
     }
   }, []);
 
-  // Initial mount: strictly local hydration + optional non-blocking SWR
   useEffect(() => {
     void hydrateLocal(true);
   }, [hydrateLocal]);
 
-  // Decoupled host list refresh on vps:updated / ssh:state: strictly local SQLite reads (<5ms, zero remote calls)
   useEffect(() => {
     if (hostsRefreshTick === lastHostsRefreshTickRef.current) return;
     lastHostsRefreshTickRef.current = hostsRefreshTick;
     void hydrateLocal(false);
   }, [hostsRefreshTick, hydrateLocal]);
 
-  // Wake-from-hidden local snapshot sync (Go HubManager pushes all WSS & fallback_http deltas over IPC/SSE)
   useEffect(() => {
     if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
       return;
@@ -1117,7 +365,17 @@ function MonitorDashboardImpl({
     settings.probeHub?.cfWorkerUrl,
   ]);
 
-  // Memoize static host facts & display tags by [hosts, locale] so 2s telemetry ticks do 0 JSON.parse
+  const resolvedSkin = useMemo(
+    () =>
+      resolveMonitorSkin(
+        themePref,
+        monitorMeta.activeThemeUrl || settings.probeHub?.defaultThemeUrl,
+        monitorMeta.activeThemeName,
+      ),
+    [themePref, monitorMeta.activeThemeUrl, monitorMeta.activeThemeName, settings.probeHub?.defaultThemeUrl],
+  );
+  const resolvedSkinDef = getSkinDefinition(resolvedSkin);
+
   const staticMetaByHost = useMemo(() => buildHostStaticMetaMap(hosts, locale), [hosts, locale]);
 
   const { unboundServers, unmonitoredHosts, allItems, kpis } = useMemo(
@@ -1142,6 +400,18 @@ function MonitorDashboardImpl({
     ],
   );
 
+  const regionCatalog = useMemo(
+    () => groupMonitorItemsByRegion(allItems, t('core.monitor.region.other')),
+    [allItems, locale],
+  );
+  const showRegionBar = regionCatalog.length >= 2;
+
+  useEffect(() => {
+    if (regionFilter !== 'all' && !regionCatalog.some((g) => g.regionKey === regionFilter)) {
+      setRegionFilter('all');
+    }
+  }, [regionCatalog, regionFilter]);
+
   const visibleItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const filtered = allItems.filter((item) => {
@@ -1149,11 +419,20 @@ function MonitorDashboardImpl({
       if (filter === 'offline' && item.online) return false;
       if (filter === 'warning' && !item.hasWarning) return false;
       if (filter === 'unbound' && item.bound) return false;
+      if (regionFilter !== 'all') {
+        const key = item.regionCode || item.regionLabel || '__other__';
+        if (key !== regionFilter) return false;
+      }
       if (q && !item.searchHaystack.includes(q)) return false;
       return true;
     });
-    return sortMonitorItems(filtered, sortBy);
-  }, [allItems, filter, search, sortBy]);
+    return sortMonitorItems(filtered, sortBy, sortDir);
+  }, [allItems, filter, regionFilter, search, sortBy, sortDir]);
+
+  const groupedVisibleItems = useMemo(
+    () => (groupByRegion ? groupMonitorItemsByRegion(visibleItems, t('core.monitor.region.other')) : []),
+    [groupByRegion, visibleItems, locale],
+  );
 
   const activeDetailItem = useMemo(
     () => (detailItemKey ? allItems.find((it) => it.key === detailItemKey) ?? null : null),
@@ -1168,10 +447,38 @@ function MonitorDashboardImpl({
     setDetailItemKey(null);
   }, []);
 
-  const handleSelectLayout = (next: MonitorDashboardLayout) => {
-    setLayout(next);
-    void onSaveDashboardLayout?.(next);
-  };
+  const handleSelectLayout = useCallback(
+    (next: MonitorDashboardLayout) => {
+      setLayout(next);
+      void onSaveDashboardLayout?.(next);
+    },
+    [onSaveDashboardLayout],
+  );
+
+  const handleSelectTheme = useCallback(
+    (next: MonitorDashboardTheme) => {
+      setThemePref(next);
+      void onSaveDashboardTheme?.(next);
+    },
+    [onSaveDashboardTheme],
+  );
+
+  const handleSelectSort = useCallback((next: MonitorSortId) => {
+    setSortBy(next);
+    setSortDir(defaultSortDirFor(next));
+  }, []);
+
+  const handleToggleTableSort = useCallback(
+    (colId: MonitorSortId) => {
+      if (colId === sortBy) {
+        setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+      } else {
+        setSortBy(colId);
+        setSortDir(defaultSortDirFor(colId));
+      }
+    },
+    [sortBy],
+  );
 
   const handleAdoptNewHost = async (srv: CFPanelServerDTO) => {
     if (adoptingId) return;
@@ -1233,9 +540,9 @@ function MonitorDashboardImpl({
         setErrorMsg(first.error || first.message || res.message || `Deploy failed: ${host.name}`);
       } else {
         setNoticeMsg(
-          isZhLocale
-            ? `已向 ${host.name} 部署探针${first?.message ? `：${first.message}` : ''}`
-            : `Probe deployed to ${host.name}${first?.message ? `: ${first.message}` : ''}`,
+          first?.message
+            ? `${t('core.monitor.deployProbeSuccess', { name: host.name })} (${first.message})`
+            : t('core.monitor.deployProbeSuccess', { name: host.name }),
         );
         onRefreshHosts?.();
         await refreshManual();
@@ -1280,10 +587,10 @@ function MonitorDashboardImpl({
     hubConfigured && (isBackgroundSyncing || (monitorMeta.panelServersStale && allItems.length > 0));
   const syncBadgeLabel =
     allItems.length > 0 && isBackgroundSyncing
-      ? tFallback('core.monitor.cachedSyncingBadge', '缓存 · 同步中…', 'Cached · Syncing…')
+      ? t('core.monitor.cachedSyncingBadge')
       : allItems.length > 0 && monitorMeta.panelServersStale
-        ? tFallback('core.monitor.cachedStaleBadge', '缓存快照', 'Cached snapshot')
-        : tFallback('core.monitor.syncingBadge', '同步中…', 'Syncing…');
+        ? t('core.monitor.cachedStaleBadge')
+        : t('core.monitor.syncingBadge');
 
   const latestSyncAt = useMemo(() => {
     let best = hubStatus?.lastPushAt || monitorMeta.panelServersUpdatedAt || '';
@@ -1314,23 +621,133 @@ function MonitorDashboardImpl({
     { id: 'atlas', icon: <TerminalSquareIcon className="h-3.5 w-3.5" /> },
   ];
 
-  const sortOptions: MonitorSortId[] = ['status', 'cpu', 'memory', 'traffic', 'latency', 'name'];
+  const sortOptions: MonitorSortId[] = [
+    'status',
+    'cpu',
+    'memory',
+    'disk',
+    'traffic',
+    'latency',
+    'uptime',
+    'name',
+  ];
+
+  const aggregateQuotaPct =
+    kpis.totalQuotaGb > 0
+      ? Math.min(100, Math.round((kpis.totalMonthBytes / (1024 * 1024 * 1024) / kpis.totalQuotaGb) * 100))
+      : 0;
+
+  const renderFleetItems = (items: MonitorItem[], groupSuffix?: string) => {
+    if (layout === 'cards') {
+      return (
+        <section
+          className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3"
+          data-testid={groupSuffix ? `monitor-fleet-cards-${groupSuffix}` : 'monitor-fleet-cards'}
+        >
+          {items.map((item) => (
+            <MonitorCardItem
+              key={item.key}
+              item={item}
+              locale={locale}
+              skin={resolvedSkin}
+              sparklineMode={sparklineMode}
+              onInspect={handleInspectItem}
+              onOpenHostSsh={onOpenHostSsh}
+              onRunHostFlow={onRunHostFlow}
+              onAskAgent={onAskAgent ? handleAskAgentAboutItem : undefined}
+              onOpenSubscriptions={onOpenSubscriptions}
+            />
+          ))}
+        </section>
+      );
+    }
+
+    if (layout === 'compact') {
+      return (
+        <section
+          className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+          data-testid={groupSuffix ? `monitor-fleet-compact-${groupSuffix}` : 'monitor-fleet-compact'}
+        >
+          {items.map((item) => (
+            <MonitorCompactItem
+              key={item.key}
+              item={item}
+              locale={locale}
+              onInspect={handleInspectItem}
+              onOpenHostSsh={onOpenHostSsh}
+            />
+          ))}
+        </section>
+      );
+    }
+
+    if (layout === 'table') {
+      return (
+        <MonitorTableView
+          items={items}
+          locale={locale}
+          sparklineMode={sparklineMode}
+          sortBy={sortBy}
+          sortDir={sortDir}
+          onToggleSort={handleToggleTableSort}
+          onInspect={handleInspectItem}
+          onOpenHostSsh={onOpenHostSsh}
+          onRunHostFlow={onRunHostFlow}
+          onAskAgent={onAskAgent ? handleAskAgentAboutItem : undefined}
+          testId={groupSuffix ? `monitor-fleet-table-${groupSuffix}` : 'monitor-fleet-table'}
+        />
+      );
+    }
+
+    return (
+      <section
+        className="grid grid-cols-1 gap-2.5 lg:grid-cols-2"
+        data-testid={groupSuffix ? `monitor-fleet-atlas-${groupSuffix}` : 'monitor-fleet-atlas'}
+      >
+        {items.map((item) => (
+          <MonitorAtlasItem
+            key={item.key}
+            item={item}
+            locale={locale}
+            sparklineMode={sparklineMode}
+            onInspect={handleInspectItem}
+            onOpenHostSsh={onOpenHostSsh}
+            onRunHostFlow={onRunHostFlow}
+            onAskAgent={onAskAgent ? handleAskAgentAboutItem : undefined}
+          />
+        ))}
+      </section>
+    );
+  };
 
   return (
     <div
-      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--rh-bg-canvas)]"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--rh-mon-canvas)]"
       data-testid="monitor-dashboard"
+      data-monitor-skin={resolvedSkin}
     >
-      {/* Top Header Strip */}
       <div className="rh-pane-header flex-wrap gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <ActivityIcon className="h-4 w-4 shrink-0 text-[var(--rh-primary)]" />
+          <ActivityIcon className="h-4 w-4 shrink-0 text-[var(--rh-mon-accent)]" />
           <h1 className="m-0 text-[14px] font-semibold text-[var(--rh-text-primary)]">
             {t('core.monitor.title')}
           </h1>
+          {monitorMeta.siteTitle && (
+            <Badge
+              variant="neutral"
+              data-testid="monitor-site-title"
+              className="hidden max-w-[180px] truncate px-1.5 py-0 text-[10.5px] sm:inline-flex"
+              title={monitorMeta.siteTitle}
+            >
+              {monitorMeta.siteTitle}
+            </Badge>
+          )}
           <Badge variant={connBadge.variant} data-testid="monitor-conn-badge" className="gap-1.5">
             {connState === 'connected' && (
-              <span className="relative inline-flex h-2 w-2 items-center justify-center" aria-hidden="true">
+              <span
+                className="relative inline-flex h-2 w-2 items-center justify-center"
+                aria-hidden="true"
+              >
                 <span className="rh-live-ping-ring absolute inline-flex h-full w-full rounded-full bg-current" />
                 <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-current" />
               </span>
@@ -1351,7 +768,7 @@ function MonitorDashboardImpl({
             <span
               data-testid="monitor-last-sync"
               title={latestSyncAt}
-              className="hidden text-[11px] text-[var(--rh-text-muted)] sm:inline"
+              className="hidden text-[11px] text-[var(--rh-text-muted)] md:inline"
             >
               {t('core.monitor.lastSync', { time: formatShortTime(latestSyncAt) })}
             </span>
@@ -1359,6 +776,48 @@ function MonitorDashboardImpl({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <Select
+            value={themePref}
+            onValueChange={(v) => v && handleSelectTheme(v as MonitorDashboardTheme)}
+          >
+            <SelectTrigger
+              aria-label={t('core.monitor.skin.label')}
+              data-testid="monitor-skin-select"
+              className="h-7 w-[144px] text-[11px]"
+            >
+              <SelectValue>
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                  <SparklesIcon className="h-3 w-3 shrink-0 text-[var(--rh-mon-accent)]" />
+                  <span className="truncate">
+                    {themePref === 'sync'
+                      ? `${t('core.monitor.skin.sync')} · ${t(resolvedSkinDef.nameKey)}`
+                      : t(resolvedSkinDef.nameKey)}
+                  </span>
+                </span>
+              </SelectValue>
+            </SelectTrigger>
+            <SelectPopup>
+              <SelectItem value="sync">
+                <span className="inline-flex items-center gap-1.5">
+                  <SparklesIcon className="h-3 w-3 text-[var(--rh-brand-text)]" />
+                  <span>{t('core.monitor.skin.sync')}</span>
+                </span>
+              </SelectItem>
+              {MONITOR_SKIN_CATALOG.map((skinDef) => (
+                <SelectItem key={skinDef.id} value={skinDef.id}>
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-black/15"
+                      style={{ backgroundColor: skinDef.accentLight }}
+                      aria-hidden="true"
+                    />
+                    <span>{t(skinDef.nameKey)}</span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+
           {resolvedPanelUrl && (
             <Button
               type="button"
@@ -1378,7 +837,7 @@ function MonitorDashboardImpl({
             data-testid="monitor-theme-store-btn"
             onClick={() => setThemeStoreOpen(true)}
           >
-            <PaletteIcon className="h-3 w-3 text-[var(--rh-primary)]" />
+            <PaletteIcon className="h-3 w-3 text-[var(--rh-mon-accent)]" />
             <span>{t('core.monitor.themeStoreBtn')}</span>
             {activeThemeName && (
               <Badge variant="primary" className="ml-0.5 px-1.5 py-0 text-[9.5px]">
@@ -1394,7 +853,9 @@ function MonitorDashboardImpl({
             data-testid="monitor-refresh-btn"
             onClick={() => void refreshManual()}
           >
-            <RefreshCwIcon className={cn('h-3 w-3', (refreshing || isBackgroundSyncing) && 'animate-spin')} />
+            <RefreshCwIcon
+              className={cn('h-3 w-3', (refreshing || isBackgroundSyncing) && 'animate-spin')}
+            />
             <span>{t('core.monitor.refreshBtn')}</span>
           </Button>
           {onOpenProbeSettings && (
@@ -1412,22 +873,13 @@ function MonitorDashboardImpl({
         </div>
       </div>
 
-      {/* Main Scrollable Content */}
       <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-4">
         {showWsFallbackBanner && (
           <Alert variant="warning" data-testid="monitor-ws-fallback-banner">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <AlertTitle>
-                {isZhLocale
-                  ? '当前使用 HTTP 轮询兜底（远端面板 WebSocket 广播对象未就绪）'
-                  : 'Using HTTP Fallback Polling (Remote WebSocket Broadcaster Unavailable)'}
-              </AlertTitle>
+              <AlertTitle>{t('core.monitor.wsFallbackTitle')}</AlertTitle>
               <AlertDescription className="flex flex-col gap-0.5">
-                <span>
-                  {isZhLocale
-                    ? 'RouteHelm 桌面端在连接就绪时通过本地 IPC 零轮询实时推送；当前因远端 CF-Server-Monitor Worker 缺少 METRICS_BROADCASTER Durable Object 绑定，暂时以 HTTP 快照维持更新。前往探针中枢设置重新部署云端面板即可恢复 2 秒级全链路实时推送。'
-                    : 'RouteHelm desktop uses zero-polling native local IPC push when connected; HTTP fallback only occurs because the remote CF-Server-Monitor Worker lacks the METRICS_BROADCASTER Durable Object binding. Open Probe Hub Settings to re-deploy the cloud panel and restore 2s end-to-end live push.'}
-                </span>
+                <span>{t('core.monitor.wsFallbackDesc')}</span>
                 {wsFallbackErrorExcerpt && (
                   <span
                     className={cn(
@@ -1468,27 +920,69 @@ function MonitorDashboardImpl({
           </Alert>
         )}
 
-        {/* 4 KPI Summary Cards */}
         <section
           className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
           data-testid="monitor-kpi-grid"
         >
-          <Card>
+          <Card
+            role="button"
+            tabIndex={0}
+            data-testid="monitor-kpi-online"
+            onClick={() => setFilter((prev) => (prev === 'online' ? 'all' : 'online'))}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setFilter((prev) => (prev === 'online' ? 'all' : 'online'));
+              }
+            }}
+            className={cn(
+              'rh-mon-surface cursor-pointer transition-all outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]',
+              filter === 'online' && 'border-[var(--rh-mon-accent)] ring-1 ring-[var(--rh-mon-accent)]/35',
+            )}
+          >
             <CardContent className="flex flex-col gap-1.5 p-3">
               <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--rh-text-muted)]">
                 <span>{t('core.monitor.kpi.onlineTotal')}</span>
                 {kpis.warningCount > 0 ? (
-                  <Badge variant="danger" className="px-1.5 py-0 text-[10px]">
-                    {t('core.monitor.kpi.alertsCount', { count: kpis.warningCount })}
-                  </Badge>
+                  <button
+                    type="button"
+                    data-testid="monitor-kpi-warning-badge"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFilter((prev) => (prev === 'warning' ? 'all' : 'warning'));
+                    }}
+                    className="cursor-pointer border-0 bg-transparent p-0"
+                  >
+                    <Badge variant="danger" className="px-1.5 py-0 text-[10px]">
+                      {t('core.monitor.kpi.alertsCount', { count: kpis.warningCount })}
+                    </Badge>
+                  </button>
                 ) : (
                   <Badge variant="success" className="px-1.5 py-0 text-[10px]">
                     {t('core.monitor.kpi.allHealthy')}
                   </Badge>
                 )}
               </div>
-              <div className="mono text-[20px] font-semibold tracking-tight text-[var(--rh-text-primary)]">
-                {kpis.onlineCount} / {kpis.totalCount}
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="mono text-[20px] font-semibold tracking-tight text-[var(--rh-text-primary)]">
+                  {kpis.onlineCount} / {kpis.totalCount}
+                </span>
+                <span className="mono text-[11px] font-medium text-[var(--rh-success)]">
+                  {t('core.monitor.kpi.onlineRatio', { pct: kpis.onlineRatioPct })}
+                </span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-bg-muted)]">
+                <div
+                  className={cn(
+                    'rh-bar-fill h-full rounded-full',
+                    kpis.onlineRatioPct >= 90
+                      ? 'bg-[var(--rh-success)]'
+                      : kpis.onlineRatioPct >= 60
+                        ? 'bg-[var(--rh-warning)]'
+                        : 'bg-[var(--rh-danger)]',
+                  )}
+                  style={{ width: `${kpis.onlineRatioPct}%` }}
+                />
               </div>
               <div className="text-[11px] text-[var(--rh-text-muted)]">
                 {t('core.monitor.kpi.onlineSub', { total: kpis.totalCount })}
@@ -1496,7 +990,7 @@ function MonitorDashboardImpl({
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="rh-mon-surface" data-testid="monitor-kpi-compute">
             <CardContent className="flex flex-col gap-1.5 p-3">
               <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--rh-text-muted)]">
                 <span>{t('core.monitor.kpi.avgCpuMem')}</span>
@@ -1506,13 +1000,46 @@ function MonitorDashboardImpl({
                 <AnimatedMetric value={kpis.avgCpuPct} format={(v) => `${v.toFixed(1)}%`} /> /{' '}
                 <AnimatedMetric value={kpis.avgMemPct} format={(v) => `${v.toFixed(1)}%`} />
               </div>
-              <div className="text-[11px] text-[var(--rh-text-muted)]">
-                {t('core.monitor.kpi.avgCpuMemSub')}
+              <div className="grid grid-cols-2 gap-1.5" aria-hidden="true">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-bg-muted)]">
+                  <div
+                    className={cn(
+                      'rh-bar-fill h-full rounded-full',
+                      kpis.avgCpuPct >= 85
+                        ? 'bg-[var(--rh-danger)]'
+                        : kpis.avgCpuPct >= 70
+                          ? 'bg-[var(--rh-warning)]'
+                          : 'bg-[var(--rh-mon-accent)]',
+                    )}
+                    style={{ width: `${Math.min(100, Math.round(kpis.avgCpuPct))}%` }}
+                  />
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-bg-muted)]">
+                  <div
+                    className={cn(
+                      'rh-bar-fill h-full rounded-full',
+                      kpis.avgMemPct >= 88
+                        ? 'bg-[var(--rh-danger)]'
+                        : kpis.avgMemPct >= 75
+                          ? 'bg-[var(--rh-warning)]'
+                          : 'bg-[var(--rh-mon-tx)]',
+                    )}
+                    style={{ width: `${Math.min(100, Math.round(kpis.avgMemPct))}%` }}
+                  />
+                </div>
+              </div>
+              <div className="truncate text-[11px] text-[var(--rh-text-muted)]">
+                {kpis.totalCpuCores > 0 || kpis.totalMemMb > 0
+                  ? t('core.monitor.kpi.fleetCapacity', {
+                      cores: kpis.totalCpuCores,
+                      mem: formatBytesCompact(kpis.totalMemMb * 1024 * 1024),
+                    })
+                  : t('core.monitor.kpi.avgCpuMemSub')}
               </div>
             </CardContent>
           </Card>
 
-          <Card>
+          <Card className="rh-mon-surface" data-testid="monitor-kpi-bandwidth">
             <CardContent className="flex flex-col gap-1.5 p-3">
               <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--rh-text-muted)]">
                 <span>{t('core.monitor.kpi.totalBandwidth')}</span>
@@ -1524,34 +1051,82 @@ function MonitorDashboardImpl({
                 </span>
               </div>
               <div className="mono flex flex-wrap items-baseline gap-2.5 text-[16px] font-semibold tabular-nums">
-                <span className="inline-flex items-center gap-0.5 text-[var(--rh-primary)]">
+                <span className="inline-flex items-center gap-0.5 text-[var(--rh-mon-rx)]">
                   <ArrowDownIcon className="h-3.5 w-3.5" />
                   <AnimatedMetric value={kpis.totalRxBps} format={(v) => formatBps(v)} />
                 </span>
-                <span className="inline-flex items-center gap-0.5 text-[var(--rh-success)]">
+                <span className="inline-flex items-center gap-0.5 text-[var(--rh-mon-tx)]">
                   <ArrowUpIcon className="h-3.5 w-3.5" />
                   <AnimatedMetric value={kpis.totalTxBps} format={(v) => formatBps(v)} />
                 </span>
               </div>
-              <div className="text-[11px] text-[var(--rh-text-muted)]">
-                {t('core.monitor.kpi.totalBandwidthSub')}
-              </div>
+              {kpis.totalQuotaGb > 0 ? (
+                <>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-bg-muted)]">
+                    <div
+                      className={cn(
+                        'rh-bar-fill h-full rounded-full',
+                        aggregateQuotaPct >= 90
+                          ? 'bg-[var(--rh-danger)]'
+                          : aggregateQuotaPct >= 75
+                            ? 'bg-[var(--rh-warning)]'
+                            : 'bg-[var(--rh-mon-accent)]',
+                      )}
+                      style={{ width: `${aggregateQuotaPct}%` }}
+                    />
+                  </div>
+                  <div className="truncate text-[11px] text-[var(--rh-text-muted)]">
+                    {t('core.monitor.kpi.quotaUsage', {
+                      pct: aggregateQuotaPct,
+                      quota: `${Math.round(kpis.totalQuotaGb)} GB`,
+                    })}
+                  </div>
+                </>
+              ) : (
+                <div className="text-[11px] text-[var(--rh-text-muted)]">
+                  {t('core.monitor.kpi.totalBandwidthSub')}
+                </div>
+              )}
             </CardContent>
           </Card>
 
-          <Card>
+          <Card
+            role="button"
+            tabIndex={0}
+            data-testid="monitor-kpi-latency"
+            onClick={() => {
+              if (kpis.warningCount > 0) {
+                setFilter((prev) => (prev === 'warning' ? 'all' : 'warning'));
+              } else {
+                setSparklineMode('rtt');
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                if (kpis.warningCount > 0) {
+                  setFilter((prev) => (prev === 'warning' ? 'all' : 'warning'));
+                } else {
+                  setSparklineMode('rtt');
+                }
+              }
+            }}
+            className="rh-mon-surface cursor-pointer transition-all outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]"
+          >
             <CardContent className="flex flex-col gap-1.5 p-3">
               <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--rh-text-muted)]">
                 <span>{t('core.monitor.kpi.avgLatency')}</span>
                 <Badge
-                  variant={kpis.avgLossPct >= 5 ? 'danger' : kpis.avgLossPct > 0 ? 'warning' : 'success'}
+                  variant={
+                    kpis.avgLossPct >= 5 ? 'danger' : kpis.avgLossPct > 0 ? 'warning' : 'success'
+                  }
                   className="mono px-1.5 py-0 text-[10px]"
                 >
                   LOSS <AnimatedMetric value={kpis.avgLossPct} format={(v) => `${v.toFixed(1)}%`} />
                 </Badge>
               </div>
               <div className="mono flex flex-wrap items-baseline gap-2.5 text-[15px] font-semibold tabular-nums">
-                <span className="text-[var(--rh-primary)]">
+                <span className={kpiRttToneClass(kpis.avgCtMs)}>
                   CT{' '}
                   {kpis.avgCtMs > 0 ? (
                     <AnimatedMetric value={kpis.avgCtMs} format={(v) => `${Math.round(v)}ms`} />
@@ -1559,7 +1134,7 @@ function MonitorDashboardImpl({
                     '--'
                   )}
                 </span>
-                <span className="text-[var(--rh-success)]">
+                <span className={kpiRttToneClass(kpis.avgCuMs)}>
                   CU{' '}
                   {kpis.avgCuMs > 0 ? (
                     <AnimatedMetric value={kpis.avgCuMs} format={(v) => `${Math.round(v)}ms`} />
@@ -1567,7 +1142,7 @@ function MonitorDashboardImpl({
                     '--'
                   )}
                 </span>
-                <span className="text-[var(--rh-warning)]">
+                <span className={kpiRttToneClass(kpis.avgCmMs)}>
                   CM{' '}
                   {kpis.avgCmMs > 0 ? (
                     <AnimatedMetric value={kpis.avgCmMs} format={(v) => `${Math.round(v)}ms`} />
@@ -1577,149 +1152,280 @@ function MonitorDashboardImpl({
                 </span>
               </div>
               <div className="truncate text-[11px] text-[var(--rh-text-muted)]">
-                {t('core.monitor.subtitle')}
+                {t('core.monitor.kpi.latencyHealthySub')}
               </div>
             </CardContent>
           </Card>
         </section>
 
-        {/* Toolbar: Search + Filter Chips + Sort + 4-Mode Desktop Layout Switcher */}
         <section
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2"
+          className="rh-mon-toolbar flex flex-col gap-2 px-3 py-2"
           data-testid="monitor-toolbar"
         >
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <div className="relative flex w-full max-w-[260px] items-center">
-              <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t('core.monitor.searchPlaceholder')}
-                aria-label={t('core.monitor.searchPlaceholder')}
-                data-testid="monitor-search-input"
-                className="h-7 pl-8 text-[11.5px]"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1" data-testid="monitor-filter-chips">
-              {filterOptions.map((opt) => {
-                const active = filter === opt.id;
-                return (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+              <div className="relative flex w-full max-w-[260px] items-center">
+                <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+                <Input
+                  ref={searchInputRef}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape' && search) {
+                      e.preventDefault();
+                      setSearch('');
+                    }
+                  }}
+                  placeholder={t('core.monitor.searchPlaceholder')}
+                  aria-label={t('core.monitor.searchPlaceholder')}
+                  data-testid="monitor-search-input"
+                  className="h-7 pr-7 pl-8 text-[11.5px]"
+                />
+                {search ? (
                   <button
-                    key={opt.id}
                     type="button"
-                    aria-pressed={active}
-                    data-testid={`monitor-filter-${opt.id}`}
-                    onClick={() => setFilter(opt.id)}
-                    className={cn(
-                      'inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors',
-                      active
-                        ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
-                        : 'border-transparent bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
-                    )}
+                    aria-label={t('core.monitor.searchClear')}
+                    data-testid="monitor-search-clear"
+                    onClick={() => setSearch('')}
+                    className="absolute right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
                   >
-                    <span>{t(`core.monitor.filter.${opt.id}`)}</span>
-                    <span className="mono text-[10px] opacity-80">{opt.count}</span>
+                    <XIcon className="h-3 w-3" />
                   </button>
-                );
-              })}
-            </div>
-          </div>
+                ) : (
+                  <kbd className="mono pointer-events-none absolute right-2 hidden rounded border border-[var(--rh-border-subtle)] px-1 text-[9.5px] text-[var(--rh-text-muted)] sm:inline">
+                    /
+                  </kbd>
+                )}
+              </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5">
-              <span className="text-[11px] text-[var(--rh-text-muted)]">
-                {t('core.monitor.sortLabel')}
-              </span>
-              <Select value={sortBy} onValueChange={(v) => v && setSortBy(v as MonitorSortId)}>
-                <SelectTrigger
-                  aria-label={t('core.monitor.sortLabel')}
-                  data-testid="monitor-sort-select"
-                  className="h-7 w-[112px] text-[11.5px]"
+              <div className="flex flex-wrap items-center gap-1" data-testid="monitor-filter-chips">
+                {filterOptions.map((opt) => {
+                  const active = filter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      data-testid={`monitor-filter-${opt.id}`}
+                      onClick={() => setFilter(opt.id)}
+                      className={cn(
+                        'inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors',
+                        active
+                          ? 'border-[var(--rh-primary-border)] bg-[var(--rh-mon-chip-bg)] text-[var(--rh-mon-chip-fg)]'
+                          : 'border-transparent bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
+                      )}
+                    >
+                      <span>{t(`core.monitor.filter.${opt.id}`)}</span>
+                      <span className="mono text-[10px] opacity-80">{opt.count}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
+                <span className="text-[11px] text-[var(--rh-text-muted)]">
+                  {t('core.monitor.sortLabel')}
+                </span>
+                <Select value={sortBy} onValueChange={(v) => v && handleSelectSort(v as MonitorSortId)}>
+                  <SelectTrigger
+                    aria-label={t('core.monitor.sortLabel')}
+                    data-testid="monitor-sort-select"
+                    className="h-7 w-[112px] text-[11.5px]"
+                  >
+                    <SelectValue>{t(`core.monitor.sort.${sortBy}`)}</SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {sortOptions.map((s) => (
+                      <SelectItem key={s} value={s}>
+                        {t(`core.monitor.sort.${s}`)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="monitor-sort-dir-btn"
+                  aria-label={
+                    sortDir === 'asc'
+                      ? t('core.monitor.sortDirAsc')
+                      : t('core.monitor.sortDirDesc')
+                  }
+                  title={
+                    sortDir === 'asc'
+                      ? t('core.monitor.sortDirAsc')
+                      : t('core.monitor.sortDirDesc')
+                  }
+                  onClick={() => setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
+                  className="h-7 px-1.5"
                 >
-                  <SelectValue>{t(`core.monitor.sort.${sortBy}`)}</SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  {sortOptions.map((s) => (
-                    <SelectItem key={s} value={s}>
-                      {t(`core.monitor.sort.${s}`)}
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-            </div>
+                  {sortDir === 'asc' ? (
+                    <ArrowUpNarrowWideIcon className="h-3.5 w-3.5" />
+                  ) : (
+                    <ArrowDownWideNarrowIcon className="h-3.5 w-3.5" />
+                  )}
+                </Button>
+              </div>
 
-            {/* Sparkline Metric Switcher (default: live CPU wave, switchable to RTT) */}
-            <div
-              role="group"
-              aria-label={isZhLocale ? '曲线指标切换' : 'Sparkline metric'}
-              data-testid="monitor-sparkline-mode-switcher"
-              className="inline-flex items-center rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
-            >
-              <button
-                type="button"
-                aria-pressed={sparklineMode === 'cpu'}
-                data-testid="monitor-sparkline-cpu"
-                onClick={() => setSparklineMode('cpu')}
-                className={cn(
-                  'inline-flex h-6 cursor-pointer items-center rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
-                  sparklineMode === 'cpu'
-                    ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
-                    : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
-                )}
+              <div
+                role="group"
+                aria-label={t('core.monitor.sparkline.label')}
+                data-testid="monitor-sparkline-mode-switcher"
+                className="inline-flex items-center rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
               >
-                <span className="mono">CPU</span>
-              </button>
-              <button
-                type="button"
-                aria-pressed={sparklineMode === 'rtt'}
-                data-testid="monitor-sparkline-rtt"
-                onClick={() => setSparklineMode('rtt')}
-                className={cn(
-                  'inline-flex h-6 cursor-pointer items-center rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
-                  sparklineMode === 'rtt'
-                    ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
-                    : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
-                )}
-              >
-                <span>{isZhLocale ? '延迟 / RTT' : 'RTT'}</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  aria-pressed={sparklineMode === 'cpu'}
+                  data-testid="monitor-sparkline-cpu"
+                  onClick={() => setSparklineMode('cpu')}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
+                    sparklineMode === 'cpu'
+                      ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                      : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
+                  )}
+                >
+                  <span className="mono">{t('core.monitor.sparkline.cpu')}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sparklineMode === 'rtt'}
+                  data-testid="monitor-sparkline-rtt"
+                  onClick={() => setSparklineMode('rtt')}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
+                    sparklineMode === 'rtt'
+                      ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                      : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
+                  )}
+                >
+                  <span>{t('core.monitor.sparkline.rtt')}</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sparklineMode === 'net'}
+                  data-testid="monitor-sparkline-net"
+                  onClick={() => setSparklineMode('net')}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
+                    sparklineMode === 'net'
+                      ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                      : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
+                  )}
+                >
+                  <span className="mono">{t('core.monitor.sparkline.net')}</span>
+                </button>
+              </div>
 
-            {/* 4-Mode Desktop View Switcher */}
-            <div
-              role="tablist"
-              aria-label={t('core.monitor.view.label')}
-              data-testid="monitor-view-switcher"
-              className="inline-flex items-center rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
-            >
-              {layoutOptions.map((opt) => {
-                const active = layout === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-testid={`monitor-view-${opt.id}`}
-                    onClick={() => handleSelectLayout(opt.id)}
-                    className={cn(
-                      'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
-                      active
-                        ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
-                        : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
-                    )}
-                  >
-                    {opt.icon}
-                    <span className="hidden md:inline">{t(`core.monitor.view.${opt.id}`)}</span>
-                  </button>
-                );
-              })}
+              <div
+                role="tablist"
+                aria-label={t('core.monitor.view.label')}
+                data-testid="monitor-view-switcher"
+                className="inline-flex items-center rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
+              >
+                {layoutOptions.map((opt) => {
+                  const active = layout === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-testid={`monitor-view-${opt.id}`}
+                      onClick={() => handleSelectLayout(opt.id)}
+                      className={cn(
+                        'inline-flex h-6 cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] px-2 text-[11px] font-medium transition-colors',
+                        active
+                          ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                          : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]',
+                      )}
+                    >
+                      {opt.icon}
+                      <span className="hidden md:inline">{t(`core.monitor.view.${opt.id}`)}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
+
+          {showRegionBar && (
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rh-border-subtle)] pt-2"
+              data-testid="monitor-region-bar"
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
+                <GlobeIcon className="mr-0.5 h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
+                <button
+                  type="button"
+                  aria-pressed={regionFilter === 'all'}
+                  data-testid="monitor-region-all"
+                  onClick={() => setRegionFilter('all')}
+                  className={cn(
+                    'inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors',
+                    regionFilter === 'all'
+                      ? 'border-[var(--rh-primary-border)] bg-[var(--rh-mon-chip-bg)] text-[var(--rh-mon-chip-fg)]'
+                      : 'border-transparent bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
+                  )}
+                >
+                  <span>{t('core.monitor.region.all')}</span>
+                  <span className="mono text-[10px] opacity-80">{allItems.length}</span>
+                </button>
+                {regionCatalog.map((group) => {
+                  const active = regionFilter === group.regionKey;
+                  const testKey = group.regionCode || group.regionKey;
+                  return (
+                    <button
+                      key={group.regionKey}
+                      type="button"
+                      aria-pressed={active}
+                      data-testid={`monitor-region-${testKey}`}
+                      onClick={() =>
+                        setRegionFilter((prev) => (prev === group.regionKey ? 'all' : group.regionKey))
+                      }
+                      className={cn(
+                        'inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors',
+                        active
+                          ? 'border-[var(--rh-primary-border)] bg-[var(--rh-mon-chip-bg)] text-[var(--rh-mon-chip-fg)]'
+                          : 'border-transparent bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
+                      )}
+                    >
+                      {group.regionCode && (
+                        <span className="mono text-[10px] font-semibold">
+                          {stripCjkInMono(group.regionCode)}
+                        </span>
+                      )}
+                      {group.label !== group.regionCode && (
+                        <span className="max-w-[90px] truncate">{group.label}</span>
+                      )}
+                      <span className="mono text-[10px] opacity-80">{group.items.length}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={groupByRegion}
+                data-testid="monitor-group-region-toggle"
+                onClick={() => setGroupByRegion((v) => !v)}
+                className={cn(
+                  'inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border px-2 text-[11px] font-medium transition-colors',
+                  groupByRegion
+                    ? 'border-[var(--rh-primary-border)] bg-[var(--rh-mon-chip-bg)] text-[var(--rh-mon-chip-fg)]'
+                    : 'border-[var(--rh-border-subtle)] bg-transparent text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]',
+                )}
+              >
+                <LayersIcon className="h-3 w-3" />
+                <span>{t('core.monitor.region.groupToggle')}</span>
+              </button>
+            </div>
+          )}
         </section>
 
-        {/* Fleet Content / Empty States */}
         {!localHydrated && allItems.length === 0 ? (
           <section
             className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3"
@@ -1727,7 +1433,7 @@ function MonitorDashboardImpl({
             aria-busy="true"
           >
             {[0, 1, 2].map((idx) => (
-              <Card key={idx} className="border-[var(--rh-border-subtle)]">
+              <Card key={idx} className="rh-mon-surface">
                 <CardContent className="flex flex-col gap-3 p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="h-4 w-32 animate-pulse rounded bg-[var(--rh-bg-subtle)]" />
@@ -1744,9 +1450,9 @@ function MonitorDashboardImpl({
             ))}
           </section>
         ) : !hubConfigured && allItems.length === 0 ? (
-          <Card data-testid="monitor-empty-no-hub">
+          <Card className="rh-mon-surface" data-testid="monitor-empty-no-hub">
             <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
-              <ActivityIcon className="h-8 w-8 text-[var(--rh-primary)]" />
+              <ActivityIcon className="h-8 w-8 text-[var(--rh-mon-accent)]" />
               <div className="text-[14px] font-semibold text-[var(--rh-text-primary)]">
                 {t('core.monitor.empty.noHubTitle')}
               </div>
@@ -1762,9 +1468,9 @@ function MonitorDashboardImpl({
             </CardContent>
           </Card>
         ) : allItems.length === 0 ? (
-          <Card data-testid="monitor-empty-no-devices">
+          <Card className="rh-mon-surface" data-testid="monitor-empty-no-devices">
             <CardContent className="flex flex-col items-center justify-center gap-3 py-12 text-center">
-              <ServerIcon className="h-8 w-8 text-[var(--rh-primary)]" />
+              <ServerIcon className="h-8 w-8 text-[var(--rh-mon-accent)]" />
               <div className="text-[14px] font-semibold text-[var(--rh-text-primary)]">
                 {t('core.monitor.empty.noDevicesTitle')}
               </div>
@@ -1780,7 +1486,7 @@ function MonitorDashboardImpl({
             </CardContent>
           </Card>
         ) : visibleItems.length === 0 ? (
-          <Card data-testid="monitor-empty-no-match">
+          <Card className="rh-mon-surface" data-testid="monitor-empty-no-match">
             <CardContent className="flex flex-col items-center justify-center gap-2.5 py-10 text-center">
               <div className="text-[13px] font-medium text-[var(--rh-text-primary)]">
                 {t('core.monitor.empty.noMatchTitle')}
@@ -1791,111 +1497,66 @@ function MonitorDashboardImpl({
                 onClick={() => {
                   setSearch('');
                   setFilter('all');
+                  setRegionFilter('all');
                 }}
               >
                 {t('core.monitor.empty.clearFilterBtn')}
               </Button>
             </CardContent>
           </Card>
+        ) : groupByRegion ? (
+          <div className="flex flex-col gap-3" data-testid={`monitor-fleet-${layout}`}>
+            {groupedVisibleItems.map((group) => {
+              const testKey = group.regionCode || group.regionKey;
+              const isCollapsed = Boolean(collapsedRegions[group.regionKey]);
+              return (
+                <section
+                  key={group.regionKey}
+                  data-testid={`monitor-region-group-${testKey}`}
+                  className="flex flex-col gap-2"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() =>
+                      setCollapsedRegions((prev) => ({
+                        ...prev,
+                        [group.regionKey]: !prev[group.regionKey],
+                      }))
+                    }
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-subpanel)] px-2.5 py-1.5 text-left transition-colors hover:border-[var(--rh-primary-border)]"
+                  >
+                    <div className="flex items-center gap-2">
+                      {isCollapsed ? (
+                        <ChevronRightIcon className="h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+                      ) : (
+                        <ChevronDownIcon className="h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+                      )}
+                      {group.regionCode && (
+                        <span className="mono rounded bg-[var(--rh-mon-chip-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--rh-mon-chip-fg)]">
+                          {stripCjkInMono(group.regionCode)}
+                        </span>
+                      )}
+                      <span className="text-[12px] font-semibold text-[var(--rh-text-primary)]">
+                        {group.label}
+                      </span>
+                    </div>
+                    <Badge variant="neutral" className="px-1.5 py-0 text-[10px]">
+                      {t('core.monitor.region.onlineCount', {
+                        online: group.onlineCount,
+                        total: group.items.length,
+                      })}
+                    </Badge>
+                  </button>
+                  {!isCollapsed && renderFleetItems(group.items, testKey)}
+                </section>
+              );
+            })}
+          </div>
         ) : (
-          <>
-            {/* VIEW 1: Standard Cards */}
-            {layout === 'cards' && (
-              <section
-                className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3"
-                data-testid="monitor-fleet-cards"
-              >
-                {visibleItems.map((item) => (
-                  <MonitorCardItem
-                    key={item.key}
-                    item={item}
-                    locale={locale}
-                    isZhLocale={isZhLocale}
-                    sparklineMode={sparklineMode}
-                    onInspect={handleInspectItem}
-                    onOpenHostSsh={onOpenHostSsh}
-                    onRunHostFlow={onRunHostFlow}
-                    onOpenSubscriptions={onOpenSubscriptions}
-                  />
-                ))}
-              </section>
-            )}
-
-            {/* VIEW 2: Compact High-Density Grid */}
-            {layout === 'compact' && (
-              <section
-                className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
-                data-testid="monitor-fleet-compact"
-              >
-                {visibleItems.map((item) => (
-                  <MonitorCompactItem
-                    key={item.key}
-                    item={item}
-                    onInspect={handleInspectItem}
-                  />
-                ))}
-              </section>
-            )}
-
-            {/* VIEW 3: Operations Table */}
-            {layout === 'table' && (
-              <Card data-testid="monitor-fleet-table">
-                <CardContent className="p-0">
-                  <div className="overflow-x-auto">
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>{t('core.monitor.table.host')}</TableHead>
-                          <TableHead>{t('core.monitor.table.status')}</TableHead>
-                          <TableHead>{t('core.monitor.table.cpu')}</TableHead>
-                          <TableHead>{t('core.monitor.table.memory')}</TableHead>
-                          <TableHead>{t('core.monitor.table.disk')}</TableHead>
-                          <TableHead>{t('core.monitor.table.speed')}</TableHead>
-                          <TableHead>{t('core.monitor.table.monthly')}</TableHead>
-                          <TableHead>{t('core.monitor.table.latency')}</TableHead>
-                          <TableHead>{t('core.monitor.table.uptime')}</TableHead>
-                          <TableHead>{t('core.monitor.table.actions')}</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {visibleItems.map((item) => (
-                          <MonitorTableRowItem
-                            key={item.key}
-                            item={item}
-                            locale={locale}
-                            onInspect={handleInspectItem}
-                            onOpenHostSsh={onOpenHostSsh}
-                          />
-                        ))}
-                      </TableBody>
-                    </Table>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
-
-            {/* VIEW 4: Atlas Hairline Monospace Grid */}
-            {layout === 'atlas' && (
-              <section
-                className="grid grid-cols-1 gap-2.5 lg:grid-cols-2"
-                data-testid="monitor-fleet-atlas"
-              >
-                {visibleItems.map((item) => (
-                  <MonitorAtlasItem
-                    key={item.key}
-                    item={item}
-                    locale={locale}
-                    isZhLocale={isZhLocale}
-                    sparklineMode={sparklineMode}
-                    onInspect={handleInspectItem}
-                  />
-                ))}
-              </section>
-            )}
-          </>
+          renderFleetItems(visibleItems)
         )}
 
-        {/* Unbound External Panel Devices Reconciliation Strip */}
         {unboundServers.length > 0 && (
           <Card
             data-testid="monitor-reconcile-panel"
@@ -2045,11 +1706,10 @@ function MonitorDashboardImpl({
           </Card>
         )}
 
-        {/* Collapsible Unmonitored RouteHelm Hosts Strip (excluded from 1:1 Web Panel counts & KPIs) */}
         {unmonitoredHosts.length > 0 && (
           <Card
             data-testid="monitor-unmonitored-panel"
-            className="border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]"
+            className="rh-mon-surface"
           >
             <CardContent className="flex flex-col gap-2.5 p-3">
               <button
@@ -2068,14 +1728,10 @@ function MonitorDashboardImpl({
                   <ServerIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
                   <div className="min-w-0">
                     <div className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
-                      {isZhLocale
-                        ? `未安装探针的 RouteHelm 主机（${unmonitoredHosts.length} 台）`
-                        : `Unmonitored RouteHelm Hosts (${unmonitoredHosts.length})`}
+                      {t('core.monitor.unmonitoredTitle', { count: unmonitoredHosts.length })}
                     </div>
                     <div className="truncate text-[11px] text-[var(--rh-text-muted)]">
-                      {isZhLocale
-                        ? '尚未部署监控探针，不计入上方大盘统计；展开可按需一键部署。'
-                        : 'Not yet reporting to the probe panel and excluded from fleet counts above.'}
+                      {t('core.monitor.unmonitoredDesc')}
                     </div>
                   </div>
                 </div>
@@ -2139,12 +1795,8 @@ function MonitorDashboardImpl({
                             )}
                             <span>
                               {isDeploying
-                                ? isZhLocale
-                                  ? '部署中...'
-                                  : 'Deploying...'
-                                : isZhLocale
-                                  ? '部署探针'
-                                  : 'Deploy Probe'}
+                                ? t('core.monitor.deployingProbeBtn')
+                                : t('core.monitor.deployProbeBtn')}
                             </span>
                           </Button>
                         </div>
@@ -2158,14 +1810,16 @@ function MonitorDashboardImpl({
         )}
       </div>
 
-      {/* Centered Node Detail Dialog (780px, lazy-loaded on first inspect) */}
       {activeDetailItem !== null && (
         <Suspense fallback={null}>
           <LazyMonitorDetailDialog
             item={activeDetailItem}
+            items={visibleItems}
+            skin={resolvedSkin}
             panelUrl={resolvedPanelUrl}
             locale={locale}
             onClose={handleCloseDetail}
+            onSelectItem={handleInspectItem}
             onOpenHostSsh={onOpenHostSsh}
             onOpenHostSftp={onOpenHostSftp}
             onOpenHostOverview={onOpenHostOverview}
@@ -2175,22 +1829,27 @@ function MonitorDashboardImpl({
         </Suspense>
       )}
 
-      {/* Cloud CFSM-Theme-Store Dialog (880px, lazy-loaded on first open) */}
       {themeStoreOpen && (
         <Suspense fallback={null}>
           <LazyCloudThemeStoreDialog
             open={themeStoreOpen}
             locale={locale}
+            activeLocalTheme={themePref}
+            resolvedLocalSkin={resolvedSkin}
             onOpenChange={setThemeStoreOpen}
+            onApplyLocalSkin={(nextSkin) => handleSelectTheme(nextSkin)}
             onThemeLoaded={(st) => {
-              if (st.activeThemeName) {
-                setMonitorMeta({ activeThemeName: st.activeThemeName });
-              }
+              setMonitorMeta({
+                activeThemeName: st.activeThemeName || '',
+                activeThemeUrl: st.activeThemeUrl || '',
+                siteTitle: st.siteTitle || '',
+              });
             }}
             onThemeApplied={(res) => {
-              if (res.activeThemeName) {
-                setMonitorMeta({ activeThemeName: res.activeThemeName });
-              }
+              setMonitorMeta({
+                activeThemeName: res.activeThemeName || '',
+                activeThemeUrl: res.activeThemeUrl || '',
+              });
               setNoticeMsg(
                 t('core.monitor.themeStore.appliedNotice', {
                   name: res.activeThemeName || t('core.monitor.themeStore.officialDefault'),

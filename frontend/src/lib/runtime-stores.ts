@@ -730,6 +730,8 @@ export interface MonitorStoreMeta {
   panelServersStale: boolean;
   syncing: boolean;
   activeThemeName: string;
+  activeThemeUrl: string;
+  siteTitle: string;
   lastSnapshotSeq: number;
   hydrated: boolean;
 }
@@ -739,6 +741,8 @@ const INITIAL_MONITOR_META: MonitorStoreMeta = {
   panelServersStale: false,
   syncing: false,
   activeThemeName: '',
+  activeThemeUrl: '',
+  siteTitle: '',
   lastSnapshotSeq: 0,
   hydrated: false,
 };
@@ -816,6 +820,8 @@ export function setMonitorMeta(patch: Partial<MonitorStoreMeta>): void {
     next.panelServersStale === monitorMetaSnapshot.panelServersStale &&
     next.syncing === monitorMetaSnapshot.syncing &&
     next.activeThemeName === monitorMetaSnapshot.activeThemeName &&
+    next.activeThemeUrl === monitorMetaSnapshot.activeThemeUrl &&
+    next.siteTitle === monitorMetaSnapshot.siteTitle &&
     next.lastSnapshotSeq === monitorMetaSnapshot.lastSnapshotSeq &&
     next.hydrated === monitorMetaSnapshot.hydrated
   ) {
@@ -910,6 +916,18 @@ export function applyMonitorSnapshot(snap: MonitorSnapshotDTO): void {
     syncing: Boolean(snap.syncing),
     activeThemeName:
       snap.activeThemeName || (endpointChanged ? '' : monitorMetaSnapshot.activeThemeName),
+    activeThemeUrl:
+      snap.activeThemeUrl !== undefined
+        ? snap.activeThemeUrl
+        : endpointChanged
+          ? ''
+          : monitorMetaSnapshot.activeThemeUrl,
+    siteTitle:
+      snap.siteTitle !== undefined
+        ? snap.siteTitle
+        : endpointChanged
+          ? ''
+          : monitorMetaSnapshot.siteTitle,
     lastSnapshotSeq: Math.max(monitorMetaSnapshot.lastSnapshotSeq, snapSeq),
     hydrated: true,
   });

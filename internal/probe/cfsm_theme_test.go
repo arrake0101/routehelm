@@ -491,3 +491,39 @@ func TestWave30BAdoptPanelServerAndEnrichedListPanelServers(t *testing.T) {
 		t.Fatalf("expected beta bound to newly adopted host %q, got: %+v", adoptRes.HostID, beta)
 	}
 }
+
+func TestGetMonitorSnapshotIncludesThemeURLAndSiteTitle(t *testing.T) {
+	cfgMgr, st, v := setupWave30BTestEnv(t)
+	ctx := context.Background()
+
+	hubCfg := config.DefaultProbeHubSettings()
+	hubCfg.Mode = "cfsm"
+	hubCfg.Endpoint = "https://panel.example.org"
+	hubCfg.DefaultThemeURL = "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist"
+	if _, _, err := cfgMgr.UpdateProbeHubWithRev(hubCfg); err != nil {
+		t.Fatalf("UpdateProbeHubWithRev: %v", err)
+	}
+
+	hm := NewHubManager(cfgMgr, st, v, nil, nil, nil)
+	snapFallback := hm.GetMonitorSnapshot(ctx)
+	if snapFallback.ActiveThemeURL != hubCfg.DefaultThemeURL || snapFallback.ActiveThemeName != "LuminaPlus" {
+		t.Fatalf("expected defaultThemeUrl fallback in snapshot, got url=%q name=%q", snapFallback.ActiveThemeURL, snapFallback.ActiveThemeName)
+	}
+
+	_, _, _, cacheEP := hm.activePanelCacheEndpoint()
+	hm.mu.Lock()
+	hm.cachedThemesEP = cacheEP
+	hm.cachedThemesAt = time.Now()
+	hm.cachedThemes = &CFSMThemeState{
+		PanelURL:        "https://panel.example.org",
+		ActiveThemeURL:  "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build",
+		ActiveThemeName: "Horizon",
+		SiteTitle:       "Edge Fleet Status",
+	}
+	hm.mu.Unlock()
+
+	snapCached := hm.GetMonitorSnapshot(ctx)
+	if snapCached.ActiveThemeName != "Horizon" || snapCached.ActiveThemeURL != "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build" || snapCached.SiteTitle != "Edge Fleet Status" {
+		t.Fatalf("expected cached theme metadata in snapshot, got %+v", snapCached)
+	}
+}

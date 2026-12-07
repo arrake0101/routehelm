@@ -33,6 +33,7 @@ import {
   type HostRecord,
   type LogEntry,
   type MonitorDashboardLayout,
+  type MonitorDashboardTheme,
   type ProxyRuntimeStatus,
   type ProxyTrafficSample,
   type QuitGuardStatus,
@@ -1004,7 +1005,24 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           caller: 'user',
           ops: [{ path: 'probeHub.dashboardLayout', value: layout }],
         });
-        if (res.settings) {
+        if (res.applied && res.settings) {
+          userCommittedSettingsRef.current = true;
+          userDirtyPreviewRef.current = false;
+          applyCommittedSettings(res.settings);
+        }
+      });
+    },
+    [applyCommittedSettings, enqueueSettingsMutation],
+  );
+
+  const handleSaveMonitorDashboardTheme = useCallback(
+    async (theme: MonitorDashboardTheme) => {
+      await enqueueSettingsMutation(async () => {
+        const res = await SettingsApi.patch({
+          caller: 'user',
+          ops: [{ path: 'probeHub.dashboardTheme', value: theme }],
+        });
+        if (res.applied && res.settings) {
           userCommittedSettingsRef.current = true;
           userDirtyPreviewRef.current = false;
           applyCommittedSettings(res.settings);
@@ -2291,6 +2309,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     onAskAgent={handleHostAskAgent}
                     onRefreshHosts={handleRefreshHosts}
                     onSaveDashboardLayout={handleSaveMonitorDashboardLayout}
+                    onSaveDashboardTheme={handleSaveMonitorDashboardTheme}
                   />
                 </Suspense>
               )}

@@ -102,6 +102,8 @@ func ClassifyPath(path string) RiskTier {
 		return RiskHigh
 	case p == "updater" || strings.HasPrefix(p, "updater."):
 		return RiskHigh
+	case p == "probeHub.dashboardLayout" || p == "probeHub.dashboardTheme":
+		return RiskLow
 	case p == "probeHub" || strings.HasPrefix(p, "probeHub."):
 		return RiskHigh
 	default:

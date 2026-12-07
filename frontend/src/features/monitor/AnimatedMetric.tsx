@@ -1,5 +1,5 @@
 import type * as React from 'react';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { cn } from '@/components/ui';
 
 function prefersReducedMotion(): boolean {
@@ -122,7 +122,7 @@ export interface AnimatedMetricProps {
   title?: string;
 }
 
-export function AnimatedMetric({
+export const AnimatedMetric = memo(function AnimatedMetric({
   value,
   format = (v) => String(Math.round(v)),
   durationMs = 680,
@@ -135,4 +135,4 @@ export function AnimatedMetric({
       {format(smoothed)}
     </span>
   );
-}
+});

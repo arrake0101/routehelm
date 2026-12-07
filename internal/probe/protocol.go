@@ -109,6 +109,8 @@ type MonitorSnapshotDTO struct {
 	PanelServersStale     bool                 `json:"panelServersStale"`
 	Syncing               bool                 `json:"syncing"`
 	ActiveThemeName       string               `json:"activeThemeName,omitempty"`
+	ActiveThemeURL        string               `json:"activeThemeUrl,omitempty"`
+	SiteTitle             string               `json:"siteTitle,omitempty"`
 	Seq                   uint64               `json:"seq"`
 }
 

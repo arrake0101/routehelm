@@ -1,5 +1,6 @@
 import {
   MONITOR_DASHBOARD_LAYOUTS,
+  MONITOR_DASHBOARD_THEMES,
   PROBE_HUB_MODES,
   defaultProbeHubSettings,
   type ProbeHubSettings,
@@ -568,7 +569,9 @@ export function classifyPath(path: string): RiskTier {
     p.startsWith('ui.') ||
     p === 'export' ||
     p.startsWith('export.') ||
-    p === 'agent.replyLanguage'
+    p === 'agent.replyLanguage' ||
+    p === 'probeHub.dashboardLayout' ||
+    p === 'probeHub.dashboardTheme'
   ) {
     return 'low';
   }
@@ -1040,6 +1043,16 @@ export function validateSettingsClient(raw: unknown): {
           !MONITOR_DASHBOARD_LAYOUTS.includes(ph.dashboardLayout)
         ) {
           errors.push('probeHub.dashboardLayout must be cards, compact, table, or atlas');
+        }
+      }
+      if (ph.dashboardTheme !== undefined && (ph.dashboardTheme as string) !== '') {
+        if (
+          typeof ph.dashboardTheme !== 'string' ||
+          !MONITOR_DASHBOARD_THEMES.includes(ph.dashboardTheme)
+        ) {
+          errors.push(
+            'probeHub.dashboardTheme must be sync, routehelm, lumina, horizon, atlas, or crt',
+          );
         }
       }
       if (ph.fallbackPort !== undefined && ph.fallbackPort !== 0) {
