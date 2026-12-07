@@ -194,7 +194,21 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
     expect(badLayoutRes.valid).toBe(false);
     expect(badLayoutRes.errors.join(' ')).toContain('probeHub.dashboardLayout');
 
-    for (const skin of ['sync', 'routehelm', 'lumina', 'horizon', 'atlas', 'crt'] as const) {
+    for (const skin of [
+      'sync',
+      'routehelm',
+      'lumina',
+      'horizon',
+      'atlas',
+      'crt',
+      'official-default',
+      'emerald',
+      'luminaplus',
+      'ascii-pond',
+      'stardew-monitor',
+      'glyphscape',
+      'custom',
+    ]) {
       const s = defaultSettings();
       s.probeHub = { ...s.probeHub, mode: 'cfsm', dashboardTheme: skin };
       expect(validateSettingsClient(s).valid).toBe(true);
@@ -204,21 +218,63 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
     badThemeSettings.probeHub = {
       ...badThemeSettings.probeHub,
       mode: 'cfsm',
-      dashboardTheme: 'neon-invalid' as 'sync',
+      dashboardTheme: '../bad theme!',
     };
     const badThemeRes = validateSettingsClient(badThemeSettings);
     expect(badThemeRes.valid).toBe(false);
     expect(badThemeRes.errors.join(' ')).toContain('probeHub.dashboardTheme');
 
+    const localThemeUrlSettings = defaultSettings();
+    localThemeUrlSettings.probeHub = {
+      ...localThemeUrlSettings.probeHub,
+      mode: 'cfsm',
+      localThemeUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist',
+    };
+    expect(validateSettingsClient(localThemeUrlSettings).valid).toBe(true);
+
+    const badLocalUrlSettings = defaultSettings();
+    badLocalUrlSettings.probeHub = {
+      ...badLocalUrlSettings.probeHub,
+      mode: 'cfsm',
+      localThemeUrl: 'http://insecure.example.com/theme',
+    };
+    const badLocalUrlRes = validateSettingsClient(badLocalUrlSettings);
+    expect(badLocalUrlRes.valid).toBe(false);
+    expect(badLocalUrlRes.errors.join(' ')).toContain('probeHub.localThemeUrl');
+
     expect(classifyPath('probeHub.dashboardLayout')).toBe('low');
     expect(classifyPath('probeHub.dashboardTheme')).toBe('low');
+    expect(classifyPath('probeHub.localThemeUrl')).toBe('low');
     expect(classifyPath('probeHub.endpoint')).toBe('high');
   });
 
-  it('standalone CFSM theme catalog aligns 1:1 with curated Go backend themes and populates activeThemeUrl/siteTitle', async () => {
+  it('standalone CFSM theme catalog has all 19 real themes (15 bundled, 4 on-demand) and supports getLocalPanelInfo/setLocalCFSMTheme', async () => {
     const initialThemes = await ProbeApi.listCFSMThemes();
-    const ids = initialThemes.themes.map((t) => t.id);
-    expect(ids).toEqual(['official-default', 'luminaplus', 'atlas', 'crt', 'horizon']);
+    expect(initialThemes.themes).toHaveLength(19);
+    expect(initialThemes.themes.filter((t) => t.bundled)).toHaveLength(15);
+    expect(initialThemes.themes.filter((t) => !t.bundled).map((t) => t.id)).toEqual([
+      'pulse',
+      'stardew-monitor',
+      'emerald-light',
+      'cfsmonond',
+    ]);
+
+    const initialLocal = await ProbeApi.getLocalPanelInfo();
+    expect(initialLocal.activeThemeId).toBe('official-default');
+    expect(initialLocal.iframeUrl).toBe('/__cfsm_preview/official-default/?v=1');
+    expect(initialLocal.bundledThemes).toHaveLength(15);
+
+    const switched = await ProbeApi.setLocalCFSMTheme({ themeId: 'luminaplus', persist: true });
+    expect(switched.applied).toBe(true);
+    expect(switched.info.activeThemeId).toBe('luminaplus');
+    expect(switched.info.themeSource).toBe('bundled');
+    expect(switched.info.iframeUrl).toBe('/__cfsm_preview/luminaplus/?v=2');
+
+    const aliased = await ProbeApi.setLocalCFSMTheme({ themeId: 'atlas', persist: true });
+    expect(aliased.info.activeThemeId).toBe('emerald');
+    expect(aliased.info.iframeUrl).toBe('/__cfsm_preview/emerald/?v=3');
+
+    await ProbeApi.setLocalCFSMTheme({ themeId: 'sync', persist: true });
 
     const horizon = initialThemes.themes.find((t) => t.id === 'horizon')!;
     await ProbeApi.applyCFSMTheme({
@@ -226,6 +282,10 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
       siteTitle: 'RouteHelm Edge Grid',
       saveAsDefault: true,
     });
+    const syncedLocal = await ProbeApi.getLocalPanelInfo();
+    expect(syncedLocal.activeThemeId).toBe('horizon');
+    expect(syncedLocal.iframeUrl).toContain('/__cfsm_preview/horizon/');
+
     const snap = await ProbeApi.getMonitorSnapshot();
     expect(snap.activeThemeUrl).toBe(horizon.themeUrl);
     expect(snap.activeThemeName).toBe('Horizon');

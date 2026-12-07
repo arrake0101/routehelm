@@ -18,6 +18,398 @@ export const MONITOR_DASHBOARD_LAYOUTS: MonitorDashboardLayout[] = [
 
 export type MonitorDashboardTheme = 'sync' | 'routehelm' | 'lumina' | 'horizon' | 'atlas' | 'crt';
 
+export type MonitorCFSMThemeId = MonitorDashboardTheme | (string & {});
+
+export const PROBE_DASHBOARD_THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const CFSM_THEME_ID_ALIASES: Record<string, string> = {
+  routehelm: 'official-default',
+  lumina: 'luminaplus',
+  atlas: 'emerald',
+};
+
+export function resolveCanonicalCFSMThemeId(raw?: string): string {
+  const clean = (raw || '').trim().toLowerCase();
+  if (!clean) return 'official-default';
+  return CFSM_THEME_ID_ALIASES[clean] ?? clean;
+}
+
+export type LocalCFSMThemeSource = 'bundled' | 'cached' | 'remote' | 'official';
+
+export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
+  {
+    id: 'official-default',
+    name: 'Official Default',
+    author: 'huilang-me',
+    repo: 'huilang-me/CF-Server-Monitor',
+    repoUrl: 'https://github.com/huilang-me/CF-Server-Monitor',
+    branch: 'main',
+    commit: '9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: '',
+    previewUrl: '',
+    description:
+      'Official built-in CF-Server-Monitor Web UI (Vue 3 + Chart.js with full bundled flags and OS icons).',
+    tags: ['Official', 'Builtin', 'Realtime'],
+    official: true,
+    source: 'builtin',
+  },
+  {
+    id: 'emerald',
+    name: 'Emerald',
+    author: 'Tokinx',
+    repo: 'Tokinx/cf-server-monitor-theme-emerald',
+    repoUrl: 'https://github.com/Tokinx/cf-server-monitor-theme-emerald',
+    branch: 'build',
+    commit: '0939eb9d6e7638ea301f9dd18a218eedba2420c2',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/Tokinx/cf-server-monitor-theme-emerald/tree/build',
+    previewUrl:
+      'https://raw.githubusercontent.com/Tokinx/cf-server-monitor-theme-emerald/main/docs/preview.png',
+    description: 'An emerald theme for CF Server Monitor.',
+    tags: ['Emerald', 'Earth'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'pulse',
+    name: 'Pulse',
+    author: 'loongkong',
+    repo: 'loongkong/cf-server-monitor-theme-pulse',
+    repoUrl: 'https://github.com/loongkong/cf-server-monitor-theme-pulse',
+    branch: 'main',
+    commit: '5823c0030ceaaf8ea5740f2b13dcfadd2a9b19ce',
+    license: '',
+    bundled: false,
+    cached: false,
+    themeUrl: 'https://github.com/loongkong/cf-server-monitor-theme-pulse/tree/main',
+    previewUrl:
+      'https://raw.githubusercontent.com/loongkong/cf-server-monitor-theme-pulse/main/docs/preview.svg',
+    description:
+      'A minimal CF Server Monitor theme. Realtime data on a unified 1s tick, bar/ring/table card modes, with price, expiry, traffic quota and remaining-value display.',
+    tags: ['Pulse', 'Minimal', 'Mono'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'luminaplus',
+    name: 'LuminaPlus',
+    author: 'volcano-1025',
+    repo: 'volcano-1025/CFSM-Theme-LuminaPlus',
+    repoUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus',
+    branch: 'dist',
+    commit: '55083aac558ab7eae4c757b4941fef7db4ac0cba',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/volcano-1025/CFSM-Theme-LuminaPlus/main/docs/preview.png',
+    description:
+      'A clean card-based theme. Four layouts (large / compact / mini / list), realtime updates, per-carrier latency and loss bars, plus price, expiry and traffic stats.',
+    tags: ['LuminaPlus', 'Cards', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'horizon',
+    name: 'Horizon',
+    author: 'akasls',
+    repo: 'akasls/Horizon-CF-Server-Monitor',
+    repoUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor',
+    branch: 'build',
+    commit: '6cd052bc441a3c6fc5c91e48278ad813645dac9c',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
+    previewUrl:
+      'https://raw.githubusercontent.com/akasls/Horizon-CF-Server-Monitor/main/docs/preview.png',
+    description: 'A flat, clean, modern, and precision dashboard theme for CF-Server-Monitor.',
+    tags: ['Horizon', 'Flat', 'Clean'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'junimo',
+    name: 'Junimo',
+    author: 'huilang-me',
+    repo: 'huilang-me/cfsm-junimo',
+    repoUrl: 'https://github.com/huilang-me/cfsm-junimo',
+    branch: 'build',
+    commit: 'eccf70118eb3fa339e342a5624d582e5fedf6c84',
+    license: 'Apache-2.0',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/huilang-me/cfsm-junimo/tree/build',
+    previewUrl: 'https://raw.githubusercontent.com/huilang-me/cfsm-junimo/main/preview.png',
+    description: 'A theme inspired by the game Stardew Valley.',
+    tags: ['Junimo', 'Game', 'Stardew Valley'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'shadcn',
+    name: 'Shadcn',
+    author: 'LanHuangJG',
+    repo: 'LanHuangJG/cf-server-monitor-theme-shadcn',
+    repoUrl: 'https://github.com/LanHuangJG/cf-server-monitor-theme-shadcn',
+    branch: 'build',
+    commit: '28c6440d471e2e9dba9fe401ec8f86e303bcab5d',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/LanHuangJG/cf-server-monitor-theme-shadcn/tree/build',
+    previewUrl:
+      'https://raw.githubusercontent.com/LanHuangJG/cf-server-monitor-theme-shadcn/master/docs/preview.png',
+    description:
+      'A React 19 + shadcn/ui theme with card/table/ring views, realtime WebSocket, per-carrier latency & loss, history charts, billing and remaining value, responsive skeletons and dark mode.',
+    tags: ['shadcn', 'React', 'Cards', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'glassmorphism',
+    name: 'Glassmorphism',
+    author: 'allury',
+    repo: 'allury/CFSM-Glassmorphism',
+    repoUrl: 'https://github.com/allury/CFSM-Glassmorphism',
+    branch: 'theme-dist',
+    commit: 'c377ebdd2bcd7db18f0ffe83c6fe6221cd5b451e',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/allury/CFSM-Glassmorphism/tree/theme-dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/allury/CFSM-Glassmorphism/main/docs/preview.webp',
+    description:
+      'A glassmorphism theme with three optional globe/map renderers, card and list views in four densities, per-node detail with info cards and history charts, and 48 built-in theme options.',
+    tags: ['Glassmorphism', 'Earth', 'Charts', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'win2000',
+    name: 'Win2000',
+    author: 'finch-xu',
+    repo: 'finch-xu/CF-Server-Monitor-theme-win2000',
+    repoUrl: 'https://github.com/finch-xu/CF-Server-Monitor-theme-win2000',
+    branch: 'build',
+    commit: '9c3f11bbec8426d94b7e28a4f1f5419599eeb255',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/finch-xu/CF-Server-Monitor-theme-win2000/tree/build',
+    previewUrl:
+      'https://raw.githubusercontent.com/finch-xu/CF-Server-Monitor-theme-win2000/main/docs/preview.png',
+    description:
+      'A Windows 2000 classic style theme with beveled gray windows, card/ring/table/map views, Task Manager style charts, light and dark palettes, per-carrier latency and pricing.',
+    tags: ['Win2000', 'Retro', 'Classic'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'sao',
+    name: 'SAO',
+    author: 'WAOR',
+    repo: 'WAOR/CFSM-SAO',
+    repoUrl: 'https://github.com/WAOR/CFSM-SAO',
+    branch: 'dist',
+    commit: 'da070420b2beb165f6459bcaecd47eca2f4cc5ae',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/WAOR/CFSM-SAO/tree/dist',
+    previewUrl: 'https://raw.githubusercontent.com/WAOR/CFSM-SAO/main/preview.png',
+    description:
+      'CFSM version of the SAO series probe theme with rich metric cards, throughput waveform charts, custom tag colors and real-time bandwidth rating badges.',
+    tags: ['SAO', 'Minimal', 'Modern', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'anotherluminaplus',
+    name: 'AnotherLuminaPlus',
+    author: 'Vegas7',
+    repo: 'Vegas7/CFSM-Theme-AnotherLuminaPlus',
+    repoUrl: 'https://github.com/Vegas7/CFSM-Theme-AnotherLuminaPlus',
+    branch: 'dist',
+    commit: 'a30b96f2579c871aceb44af660cf43e80ffad5b5',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/main/docs/preview.png',
+    description:
+      'A card-based theme forked from LuminaPlus with billing-cycle traffic and a combined latency/packet-loss chart on the detail page.',
+    tags: ['AnotherLuminaPlus', 'Cards', 'Realtime', 'Charts'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'hahaha',
+    name: 'hahaha',
+    author: 'ayingQAQ',
+    repo: 'ayingQAQ/cf-monitor-theme-hahaha',
+    repoUrl: 'https://github.com/ayingQAQ/cf-monitor-theme-hahaha',
+    branch: 'dist',
+    commit: '1c90a37edc3dde909a8d5054f5c94f47455e1b8e',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/ayingQAQ/cf-monitor-theme-hahaha/tree/dist',
+    previewUrl: 'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-theme-hahaha/main/preview.png',
+    description:
+      'A paper scrapbook theme with handwritten typography, hand-drawn charts and a rotating globe.',
+    tags: ['Handwritten', 'Paper', 'Earth', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'crt',
+    name: 'CRT',
+    author: 'huilang-me',
+    repo: 'huilang-me/CFSM-CRT',
+    repoUrl: 'https://github.com/huilang-me/CFSM-CRT',
+    branch: 'dist',
+    commit: 'cab34ee94adbae5b4c6901890895f2c3c2ef992c',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
+    previewUrl: 'https://raw.githubusercontent.com/huilang-me/CFSM-CRT/main/preview.png',
+    description:
+      'A terminal theme that turns your fleet into a tmux status bar, htop panes, a top table and CLI prompts with six colour schemes.',
+    tags: ['Terminal', 'Monospace', 'Retro', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'ascii-pond',
+    name: '锦鲤池塘 · Pond',
+    author: 'ayingQAQ',
+    repo: 'ayingQAQ/cf-monitor-ascii-pond',
+    repoUrl: 'https://github.com/ayingQAQ/cf-monitor-ascii-pond',
+    branch: 'dist',
+    commit: '8504b066f18d9a61bdbef3966d3d1dfab7121fd6',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/ayingQAQ/cf-monitor-ascii-pond/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-ascii-pond/main/previews/overview-light.png',
+    description:
+      'An ASCII koi monitoring theme with ambient and garden layouts, light and dark appearance, realtime metrics and combined latency charts.',
+    tags: ['ASCII', 'Koi', 'Paper', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'luminalite',
+    name: 'LuminaLite',
+    author: 'G1oow',
+    repo: 'G1oow/CFSM-Theme-LuminaLite',
+    repoUrl: 'https://github.com/G1oow/CFSM-Theme-LuminaLite',
+    branch: 'dist',
+    commit: '3595a050aa32b50f0c99894dc65078bcc7ac658f',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/G1oow/CFSM-Theme-LuminaLite/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/G1oow/CFSM-Theme-LuminaLite/main/docs/preview.png',
+    description:
+      'A card-based theme combining the LuminaPlus data layer with the SAO look, rack heatmap and up to 8 latency/loss probes.',
+    tags: ['LuminaLite', 'Cards', 'Charts', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'stardew-monitor',
+    name: '星谷哨站',
+    author: 'howbit',
+    repo: 'howbit/stardew-monitor',
+    repoUrl: 'https://github.com/howbit/stardew-monitor',
+    branch: 'dist',
+    commit: '5a3207b4d1063ce414cc06bc19d3ec6d62e8d015',
+    license: '',
+    bundled: false,
+    cached: false,
+    themeUrl: 'https://github.com/howbit/stardew-monitor/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/howbit/stardew-monitor/main/docs/screenshots/autumn-day.png',
+    description:
+      'A pixel-art farm monitoring theme inspired by Stardew Valley with dynamic seasons, day/night cycles, weather and ambient music.',
+    tags: ['Stardew Valley', 'Pixel Art', 'Farm', 'Monitoring', 'Realtime', 'Dark Mode'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'emerald-light',
+    name: 'Emerald Light',
+    author: 'tanpengsccd',
+    repo: 'tanpengsccd/cf-server-monitor-theme-emerald-light',
+    repoUrl: 'https://github.com/tanpengsccd/cf-server-monitor-theme-emerald-light',
+    branch: 'dist',
+    commit: 'a01319fb23ebcfc9f88c46e981cf0213c22db25b',
+    license: '',
+    bundled: false,
+    cached: false,
+    themeUrl: 'https://github.com/tanpengsccd/cf-server-monitor-theme-emerald-light/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/tanpengsccd/cf-server-monitor-theme-emerald-light/main/docs/screenshots/preview-light-showcase.png',
+    description:
+      'A lightweight, high-density theme styled after Emerald without heavy WebGL overhead, featuring freeze-pane compact/detail tables.',
+    tags: ['Emerald', 'Light', 'Table', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'cfsmonond',
+    name: 'CFSMonond',
+    author: 'sbich665',
+    repo: 'sbich665/CFSMonond',
+    repoUrl: 'https://github.com/sbich665/CFSMonond',
+    branch: 'dist',
+    commit: '6f6aa8bc46068eec37e9d3d47ef1595a46c84440',
+    license: '',
+    bundled: false,
+    cached: false,
+    themeUrl: 'https://github.com/sbich665/CFSMonond/tree/dist',
+    previewUrl: 'https://raw.githubusercontent.com/sbich665/CFSMonond/main/docs/preview.png',
+    description:
+      'An OS X Mountain Lion / iOS 6 silver-blue Aqua skeuomorphic theme with beveled windows, glossy controls and recessed metric panels.',
+    tags: ['Aqua', 'macOS', 'Skeuomorphic', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+  {
+    id: 'glyphscape',
+    name: '字景 · Glyphscape',
+    author: 'Sa3ura',
+    repo: 'Sa3ura/cfsm-theme-glyphscape',
+    repoUrl: 'https://github.com/Sa3ura/cfsm-theme-glyphscape',
+    branch: 'dist',
+    commit: '49fd47e1cf0438eaf3937171fafd604bc4ee0045',
+    license: 'MIT',
+    bundled: true,
+    cached: false,
+    themeUrl: 'https://github.com/Sa3ura/cfsm-theme-glyphscape/tree/dist',
+    previewUrl:
+      'https://raw.githubusercontent.com/Sa3ura/cfsm-theme-glyphscape/main/docs/screenshots/home-pond-light.png',
+    description:
+      'An ASCII-scene status theme with a switchable koi pond or ghost realm header and a dot-matrix globe.',
+    tags: ['ASCII', 'Koi', 'Globe', 'Realtime'],
+    official: false,
+    source: 'builtin',
+  },
+];
+
 export const MONITOR_DASHBOARD_THEMES: MonitorDashboardTheme[] = [
   'sync',
   'routehelm',
@@ -48,8 +440,9 @@ export interface ProbeHubSettings {
   appPasswordRef?: string;
   d1DatabaseId?: string;
   defaultThemeUrl?: string;
+  localThemeUrl?: string;
   dashboardLayout?: MonitorDashboardLayout;
-  dashboardTheme?: MonitorDashboardTheme;
+  dashboardTheme?: MonitorCFSMThemeId;
   cfAccountId?: string;
   cfTokenSecretRef?: string;
   cfWorkerName?: string;
@@ -72,6 +465,7 @@ export function defaultProbeHubSettings(): ProbeHubSettings {
     appPasswordRef: '',
     d1DatabaseId: '',
     defaultThemeUrl: '',
+    localThemeUrl: '',
     dashboardLayout: 'cards',
     dashboardTheme: 'sync',
     cfAccountId: '',
@@ -269,13 +663,48 @@ export interface CFSMThemeEntry {
   id: string;
   name: string;
   author?: string;
+  repo?: string;
   repoUrl?: string;
   branch?: string;
+  commit?: string;
+  license?: string;
+  bundled?: boolean;
+  cached?: boolean;
+  previewUrl?: string;
   themeUrl: string;
   description?: string;
   tags?: string[];
   official?: boolean;
   source: CFSMThemeSource | string;
+}
+
+export interface LocalPanelInfoDTO {
+  baseUrl: string;
+  token: string;
+  iframeUrl: string;
+  activeThemeId: string;
+  activeThemeUrl: string;
+  configuredTheme: string;
+  siteTitle: string;
+  themeSource: LocalCFSMThemeSource | string;
+  bundledThemes: string[];
+  cachedThemes: string[];
+  revision: number;
+}
+
+export interface SetLocalCFSMThemeRequest {
+  themeId?: string;
+  themeUrl?: string;
+  siteTitle?: string;
+  themeOptions?: Record<string, unknown>;
+  persist?: boolean;
+}
+
+export interface SetLocalCFSMThemeResult {
+  applied: boolean;
+  info: LocalPanelInfoDTO;
+  downloadedFiles?: number;
+  message?: string;
 }
 
 export interface CFSMThemeState {
@@ -554,13 +983,55 @@ export function normalizeCFSMThemeEntry(raw: CFSMThemeEntry): CFSMThemeEntry {
     id: raw.id || '',
     name: raw.name || raw.id || '',
     ...(raw.author ? { author: raw.author } : {}),
+    ...(raw.repo ? { repo: raw.repo } : {}),
     ...(raw.repoUrl ? { repoUrl: raw.repoUrl } : {}),
     ...(raw.branch ? { branch: raw.branch } : {}),
+    ...(raw.commit ? { commit: raw.commit } : {}),
+    ...(typeof raw.license === 'string' ? { license: raw.license } : {}),
+    ...(typeof raw.bundled === 'boolean' ? { bundled: raw.bundled } : {}),
+    ...(typeof raw.cached === 'boolean' ? { cached: raw.cached } : {}),
+    ...(raw.previewUrl ? { previewUrl: raw.previewUrl } : {}),
     themeUrl: raw.themeUrl || '',
     ...(raw.description ? { description: raw.description } : {}),
     ...(Array.isArray(raw.tags) ? { tags: raw.tags.filter((t): t is string => typeof t === 'string') } : {}),
     ...(typeof raw.official === 'boolean' ? { official: raw.official } : {}),
     source: raw.source || 'builtin',
+  };
+}
+
+export function normalizeLocalPanelInfo(raw: LocalPanelInfoDTO): LocalPanelInfoDTO {
+  const themeSourceRaw = typeof raw?.themeSource === 'string' ? raw.themeSource.trim() : '';
+  return {
+    baseUrl: typeof raw?.baseUrl === 'string' ? raw.baseUrl : '',
+    token: typeof raw?.token === 'string' ? raw.token : '',
+    iframeUrl: typeof raw?.iframeUrl === 'string' ? raw.iframeUrl : '',
+    activeThemeId: typeof raw?.activeThemeId === 'string' && raw.activeThemeId.trim()
+      ? raw.activeThemeId.trim()
+      : 'official-default',
+    activeThemeUrl: typeof raw?.activeThemeUrl === 'string' ? raw.activeThemeUrl : '',
+    configuredTheme: typeof raw?.configuredTheme === 'string' ? raw.configuredTheme : 'sync',
+    siteTitle: typeof raw?.siteTitle === 'string' ? raw.siteTitle : '',
+    themeSource: themeSourceRaw || 'official',
+    bundledThemes: Array.isArray(raw?.bundledThemes)
+      ? raw.bundledThemes.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [],
+    cachedThemes: Array.isArray(raw?.cachedThemes)
+      ? raw.cachedThemes.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [],
+    revision: typeof raw?.revision === 'number' && Number.isFinite(raw.revision) ? raw.revision : 1,
+  };
+}
+
+export function normalizeSetLocalCFSMThemeResult(
+  raw: SetLocalCFSMThemeResult,
+): SetLocalCFSMThemeResult {
+  return {
+    applied: Boolean(raw?.applied),
+    info: normalizeLocalPanelInfo(raw?.info ?? ({} as LocalPanelInfoDTO)),
+    ...(typeof raw?.downloadedFiles === 'number' && Number.isFinite(raw.downloadedFiles)
+      ? { downloadedFiles: raw.downloadedFiles }
+      : {}),
+    ...(typeof raw?.message === 'string' && raw.message ? { message: raw.message } : {}),
   };
 }
 

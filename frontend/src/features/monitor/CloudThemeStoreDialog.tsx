@@ -2,7 +2,10 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  CloudIcon,
+  DownloadCloudIcon,
   ExternalLinkIcon,
+  HardDriveIcon,
   Loader2,
   MonitorIcon,
   PaletteIcon,
@@ -32,26 +35,28 @@ import {
 } from '@/components/ui';
 import {
   ProbeApi,
+  resolveCanonicalCFSMThemeId,
   type ApplyCFSMThemeResult,
   type CFSMThemeEntry,
   type CFSMThemeState,
+  type MonitorCFSMThemeId,
   type MonitorDashboardLayout,
   type MonitorDashboardTheme,
+  type SetLocalCFSMThemeResult,
 } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
-import {
-  getSkinDefinition,
-  mapCloudThemeToSkin,
-  type ResolvedMonitorSkin,
-} from './monitorSkins';
+import type { ResolvedMonitorSkin } from './monitorSkins';
 import { isSafeHttpUrl, openExternalUrl } from './monitorUtils';
 
 export interface CloudThemeStoreDialogProps {
   open: boolean;
   locale: string;
-  activeLocalTheme?: MonitorDashboardTheme;
+  activeLocalTheme?: MonitorCFSMThemeId;
+  activeLocalThemeId?: string;
+  activeLocalThemeUrl?: string;
   resolvedLocalSkin?: ResolvedMonitorSkin;
   onOpenChange: (open: boolean) => void;
+  onLocalThemeApplied?: (result: SetLocalCFSMThemeResult) => void;
   onThemeApplied?: (result: ApplyCFSMThemeResult) => void;
   onThemeLoaded?: (state: CFSMThemeState) => void;
   onApplyLocalSkin?: (
@@ -60,188 +65,216 @@ export interface CloudThemeStoreDialogProps {
   ) => void;
 }
 
-type ThemeTagFilter = 'all' | 'official' | 'cards' | 'dial' | 'atlas' | 'terminal';
+type ThemeTagFilter = 'all' | 'bundled' | 'official' | 'cards' | 'minimal' | 'retro' | 'terminal';
 
-const THEME_TAG_FILTERS: ThemeTagFilter[] = ['all', 'official', 'cards', 'dial', 'atlas', 'terminal'];
+const THEME_TAG_FILTERS: ThemeTagFilter[] = [
+  'all',
+  'bundled',
+  'official',
+  'cards',
+  'minimal',
+  'retro',
+  'terminal',
+];
 
 function matchesThemeTag(entry: CFSMThemeEntry, tag: ThemeTagFilter): boolean {
   if (tag === 'all') return true;
-  const skin = mapCloudThemeToSkin(entry.themeUrl, entry.name, entry.id);
+  if (tag === 'bundled') return Boolean(entry.bundled);
+  if (tag === 'official') return Boolean(entry.official) || entry.id === 'official-default';
   const entryTags = (entry.tags ?? []).map((t) => t.toLowerCase()).join(' ');
   const hay = `${entry.id} ${entry.name} ${entry.description ?? ''} ${entryTags}`.toLowerCase();
-  if (tag === 'official') return Boolean(entry.official) || !entry.themeUrl;
-  if (tag === 'cards') return skin === 'lumina' || skin === 'routehelm' || /card|bento|glass|modern/.test(hay);
-  if (tag === 'dial') return skin === 'horizon' || /dial|ring|horizon|flat|gauge/.test(hay);
-  if (tag === 'atlas') return skin === 'atlas' || /atlas|minimal|table|ops|emerald/.test(hay);
-  if (tag === 'terminal') return skin === 'crt' || /crt|terminal|retro|geek|ascii/.test(hay);
+  if (tag === 'cards') {
+    return /card|lumina|glass|shadcn|sao|emerald/.test(hay);
+  }
+  if (tag === 'minimal') {
+    return /minimal|flat|clean|horizon|pulse|light|table/.test(hay);
+  }
+  if (tag === 'retro') {
+    return /retro|classic|win2000|aqua|macos|game|stardew|junimo|pixel|paper|handwritten|pond|koi|glyph/.test(
+      hay,
+    );
+  }
+  if (tag === 'terminal') {
+    return /crt|terminal|monospace|ascii|glyph|mono/.test(hay);
+  }
   return true;
 }
 
-function ThemeMiniaturePreview({
-  entry,
-  skin,
-}: {
-  entry: CFSMThemeEntry;
-  skin: ResolvedMonitorSkin;
-}): React.ReactElement {
-  if (skin === 'lumina') {
-    return (
-      <div
-        data-monitor-skin="lumina"
-        className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2"
-      >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-1.5">
-            <span className="h-1.5 w-12 rounded-full bg-[var(--rh-mon-accent)]" />
-            <span className="h-1.5 w-6 rounded-full bg-[var(--rh-mon-chip-bg)]" />
-          </div>
-          <span className="h-2 w-2 rounded-full bg-[var(--rh-success)]" />
-        </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          {[68, 44, 82].map((w, idx) => (
-            <div
-              key={idx}
-              className="flex h-8 flex-col justify-between rounded-[6px] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1.5 shadow-2xs"
-            >
-              <span className="h-1 w-6 rounded bg-[var(--rh-text-muted)]/40" />
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--rh-bg-muted)]">
-                <div
-                  className="h-full rounded-full bg-[var(--rh-mon-accent)]"
-                  style={{ width: `${w}%` }}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
-  }
+type PreviewPalette = {
+  bg: string;
+  surface: string;
+  border: string;
+  accent: string;
+  secondary: string;
+  label: string;
+  mono?: boolean;
+};
 
-  if (skin === 'crt') {
-    return (
-      <div
-        data-monitor-skin="crt"
-        className="mono flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2 text-[9px] leading-tight text-[var(--rh-mon-accent)]"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--rh-mon-border)] pb-0.5">
-          <span>SYS://CFSM</span>
-          <span>[OK]</span>
-        </div>
-        <div className="flex flex-col gap-0.5 text-[8.5px] text-[var(--rh-text-secondary)]">
-          <span>CPU [######----] 62%</span>
-          <span>MEM [####------] 41%</span>
-          <span className="text-[var(--rh-mon-rx)]">NET 14.2M / 9.8M</span>
-        </div>
-      </div>
-    );
+function getThemePreviewPalette(entry: CFSMThemeEntry): PreviewPalette {
+  const id = entry.id.toLowerCase();
+  if (id === 'crt') {
+    return {
+      bg: '#0d1512',
+      surface: '#14211c',
+      border: '#244034',
+      accent: '#34d399',
+      secondary: '#6ee7b7',
+      label: 'CRT://TMUX',
+      mono: true,
+    };
   }
-
-  if (skin === 'atlas') {
-    return (
-      <div
-        data-monitor-skin="atlas"
-        className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2 text-[var(--rh-text-primary)]"
-      >
-        <div className="flex items-center justify-between border-b border-[var(--rh-mon-border)] pb-0.5">
-          <span className="mono text-[9px] font-semibold tracking-wider text-[var(--rh-mon-accent)]">
-            ATLAS
-          </span>
-          <span className="h-1.5 w-8 bg-[var(--rh-mon-accent)]" />
-        </div>
-        <div className="grid grid-cols-2 gap-1.5">
-          <div className="h-8 border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1">
-            <svg viewBox="0 0 80 22" className="h-full w-full" aria-hidden="true">
-              <path
-                d="M 2 16 L 16 14 L 30 15 L 44 9 L 58 11 L 78 6"
-                fill="none"
-                stroke="var(--rh-mon-ct)"
-                strokeWidth="1.6"
-              />
-            </svg>
-          </div>
-          <div className="h-8 border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)] p-1">
-            <svg viewBox="0 0 80 22" className="h-full w-full" aria-hidden="true">
-              <path
-                d="M 2 14 L 18 11 L 34 12 L 50 7 L 64 10 L 78 8"
-                fill="none"
-                stroke="var(--rh-mon-cu)"
-                strokeWidth="1.6"
-              />
-            </svg>
-          </div>
-        </div>
-      </div>
-    );
+  if (id === 'ascii-pond' || id === 'glyphscape') {
+    return {
+      bg: '#f5f2ea',
+      surface: '#fffdf8',
+      border: '#d6cfc0',
+      accent: '#b45309',
+      secondary: '#0f766e',
+      label: id === 'ascii-pond' ? 'ASCII::KOI' : 'GLYPH::MAP',
+      mono: true,
+    };
   }
-
-  if (skin === 'horizon') {
-    const r = 11;
-    const c = 2 * Math.PI * r;
-    return (
-      <div
-        data-monitor-skin="horizon"
-        className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2"
-      >
-        <div className="flex items-center justify-between">
-          <span className="h-1.5 w-12 rounded-full bg-[var(--rh-mon-accent)]" />
-          <span className="h-1.5 w-7 rounded-full bg-[var(--rh-mon-chip-bg)]" />
-        </div>
-        <div className="grid grid-cols-3 gap-1.5">
-          {[58, 42, 74].map((pct, idx) => (
-            <div
-              key={idx}
-              className="flex h-9 items-center justify-center rounded-[7px] border border-[var(--rh-mon-border)] bg-[var(--rh-mon-surface)]"
-            >
-              <svg width="28" height="28" viewBox="0 0 28 28" className="-rotate-90" aria-hidden="true">
-                <circle
-                  cx="14"
-                  cy="14"
-                  r={r}
-                  fill="none"
-                  stroke="var(--rh-bg-muted)"
-                  strokeWidth="3"
-                />
-                <circle
-                  cx="14"
-                  cy="14"
-                  r={r}
-                  fill="none"
-                  stroke={idx === 2 ? 'var(--rh-mon-tx)' : 'var(--rh-mon-accent)'}
-                  strokeWidth="3"
-                  strokeLinecap="round"
-                  strokeDasharray={c}
-                  strokeDashoffset={c * (1 - pct / 100)}
-                />
-              </svg>
-            </div>
-          ))}
-        </div>
-      </div>
-    );
+  if (id === 'win2000') {
+    return {
+      bg: '#3a6ea5',
+      surface: '#d4d0c8',
+      border: '#808080',
+      accent: '#0a246a',
+      secondary: '#008080',
+      label: 'WIN2000',
+      mono: true,
+    };
   }
+  if (id === 'cfsmonond') {
+    return {
+      bg: '#dde6f0',
+      surface: '#f5f8fc',
+      border: '#9db4cc',
+      accent: '#2563eb',
+      secondary: '#60a5fa',
+      label: 'AQUA OS X',
+    };
+  }
+  if (id === 'junimo' || id === 'stardew-monitor') {
+    return {
+      bg: '#233227',
+      surface: '#f6e7c8',
+      border: '#8c5a2b',
+      accent: '#5ca941',
+      secondary: '#d97706',
+      label: id === 'junimo' ? 'JUNIMO' : 'STARDEW',
+    };
+  }
+  if (id === 'hahaha') {
+    return {
+      bg: '#faf6ee',
+      surface: '#ffffff',
+      border: '#c7b8a1',
+      accent: '#e11d48',
+      secondary: '#2563eb',
+      label: 'SKETCH',
+    };
+  }
+  if (id === 'emerald' || id === 'emerald-light') {
+    return {
+      bg: id === 'emerald-light' ? '#f0fdf4' : '#0b1d17',
+      surface: id === 'emerald-light' ? '#ffffff' : '#112a22',
+      border: id === 'emerald-light' ? '#bbf7d0' : '#1d4d3e',
+      accent: '#10b981',
+      secondary: '#34d399',
+      label: 'EMERALD',
+    };
+  }
+  if (id === 'glassmorphism') {
+    return {
+      bg: '#0f172a',
+      surface: 'rgba(148, 163, 184, 0.18)',
+      border: 'rgba(148, 163, 184, 0.38)',
+      accent: '#38bdf8',
+      secondary: '#a78bfa',
+      label: 'GLASS 3D',
+    };
+  }
+  if (id === 'horizon') {
+    return {
+      bg: '#f0fdfa',
+      surface: '#ffffff',
+      border: '#99f6e4',
+      accent: '#0f766e',
+      secondary: '#14b8a6',
+      label: 'HORIZON',
+    };
+  }
+  if (id === 'shadcn' || id === 'pulse') {
+    return {
+      bg: '#fafafa',
+      surface: '#ffffff',
+      border: '#e4e4e7',
+      accent: '#18181b',
+      secondary: '#52525b',
+      label: id === 'shadcn' ? 'SHADCN' : 'PULSE',
+    };
+  }
+  if (id === 'sao' || id === 'luminalite' || id === 'luminaplus' || id === 'anotherluminaplus') {
+    return {
+      bg: '#f1f5f9',
+      surface: '#ffffff',
+      border: '#cbd5e1',
+      accent: '#0284c7',
+      secondary: '#22c55e',
+      label: id.toUpperCase().slice(0, 10),
+    };
+  }
+  return {
+    bg: '#f4f6f8',
+    surface: '#ffffff',
+    border: '#d0d7de',
+    accent: '#2563eb',
+    secondary: '#16a34a',
+    label: entry.official ? 'OFFICIAL' : 'CFSM',
+  };
+}
 
+function ThemeMiniaturePreview({ entry }: { entry: CFSMThemeEntry }): React.ReactElement {
+  const p = getThemePreviewPalette(entry);
   return (
     <div
-      data-monitor-skin="routehelm"
-      className="flex h-[70px] flex-col justify-between overflow-hidden border-b border-[var(--rh-mon-border)] bg-[var(--rh-mon-canvas)] p-2"
+      className={cn(
+        'flex h-[62px] flex-col justify-between overflow-hidden border-b p-2',
+        p.mono && 'mono',
+      )}
+      style={{ background: p.bg, borderColor: p.border }}
     >
-      <div className="flex items-center justify-between">
-        <span className="h-1.5 w-14 rounded bg-[var(--rh-text-primary)]/70" />
-        <span className="mono text-[9px] text-[var(--rh-text-muted)]">
-          {entry.official ? 'OFFICIAL' : 'NATIVE'}
+      <div className="flex items-center justify-between gap-2">
+        <span
+          className="h-1.5 w-12 rounded-full"
+          style={{ background: p.accent }}
+        />
+        <span
+          className="mono text-[9px] font-semibold tracking-wider opacity-85"
+          style={{ color: p.accent }}
+        >
+          {p.label}
         </span>
       </div>
       <div className="grid grid-cols-3 gap-1.5">
-        {[55, 72, 38].map((w, idx) => (
+        {[64, 42, 78].map((pct, idx) => (
           <div
             key={idx}
-            className="flex h-8 flex-col justify-between rounded-[4px] border border-[var(--rh-mon-border)] border-l-2 border-l-[var(--rh-success)] bg-[var(--rh-mon-surface)] p-1.5"
+            className="flex h-7 flex-col justify-between rounded-[4px] border p-1"
+            style={{ background: p.surface, borderColor: p.border }}
           >
-            <span className="h-1 w-7 rounded bg-[var(--rh-text-muted)]/40" />
-            <div className="h-1.5 w-full rounded bg-[var(--rh-bg-muted)]">
+            <span
+              className="h-1 w-6 rounded-full opacity-45"
+              style={{ background: p.accent }}
+            />
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/10">
               <div
-                className="h-full rounded bg-[var(--rh-mon-accent)]"
-                style={{ width: `${w}%` }}
+                className="h-full rounded-full"
+                style={{
+                  width: `${pct}%`,
+                  background: idx === 1 ? p.secondary : p.accent,
+                }}
               />
             </div>
           </div>
@@ -255,8 +288,10 @@ export function CloudThemeStoreDialog({
   open,
   locale,
   activeLocalTheme = 'sync',
-  resolvedLocalSkin = 'routehelm',
+  activeLocalThemeId = 'official-default',
+  activeLocalThemeUrl = '',
   onOpenChange,
+  onLocalThemeApplied,
   onThemeApplied,
   onThemeLoaded,
   onApplyLocalSkin,
@@ -267,14 +302,19 @@ export function CloudThemeStoreDialog({
 
   const [themeState, setThemeState] = useState<CFSMThemeState | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busyAction, setBusyAction] = useState<'apply' | 'preview' | 'reset' | null>(null);
+  const [busyAction, setBusyAction] = useState<'local' | 'apply' | 'preview' | 'reset' | null>(
+    null,
+  );
   const [errorMsg, setErrorMsg] = useState('');
   const [noticeMsg, setNoticeMsg] = useState('');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [tagFilter, setTagFilter] = useState<ThemeTagFilter>('all');
 
-  const [selectedUrl, setSelectedUrl] = useState('');
+  const [selectedThemeId, setSelectedThemeId] = useState<string>(
+    resolveCanonicalCFSMThemeId(activeLocalThemeId),
+  );
+  const [selectedUrl, setSelectedUrl] = useState(activeLocalThemeUrl || '');
   const [siteTitle, setSiteTitle] = useState('');
   const [showOptions, setShowOptions] = useState(false);
   const [optionsJson, setOptionsJson] = useState('');
@@ -288,7 +328,18 @@ export function CloudThemeStoreDialog({
       const st = await ProbeApi.listCFSMThemes();
       setThemeState(st);
       onThemeLoadedRef.current?.(st);
-      setSelectedUrl(st.activeThemeUrl || '');
+      const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeId);
+      const localMatch =
+        st.themes.find((item) => item.id === preferredId) ??
+        st.themes.find((item) => (item.themeUrl || '').trim() === (activeLocalThemeUrl || '').trim()) ??
+        st.themes.find((item) => (item.themeUrl || '').trim() === (st.activeThemeUrl || '').trim());
+      if (localMatch) {
+        setSelectedThemeId(localMatch.id);
+        setSelectedUrl(localMatch.themeUrl || '');
+      } else {
+        setSelectedThemeId('custom');
+        setSelectedUrl(activeLocalThemeUrl || st.activeThemeUrl || '');
+      }
       setSiteTitle(st.siteTitle || '');
       if (st.themeOptions && Object.keys(st.themeOptions).length > 0) {
         setOptionsJson(JSON.stringify(st.themeOptions, null, 2));
@@ -301,7 +352,7 @@ export function CloudThemeStoreDialog({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeLocalThemeId, activeLocalThemeUrl]);
 
   useEffect(() => {
     if (!open) return;
@@ -326,21 +377,35 @@ export function CloudThemeStoreDialog({
     }
   }, [optionsJson]);
 
-  const selectedEntry = useMemo(
-    () => themeState?.themes.find((item) => (item.themeUrl || '').trim() === selectedUrl.trim()) ?? null,
-    [selectedUrl, themeState?.themes],
-  );
+  const selectedEntry = useMemo(() => {
+    const list = themeState?.themes ?? [];
+    if (selectedThemeId && selectedThemeId !== 'custom') {
+      const byId = list.find((item) => item.id === selectedThemeId);
+      if (byId && (byId.themeUrl || '').trim() === selectedUrl.trim()) {
+        return byId;
+      }
+    }
+    return list.find((item) => (item.themeUrl || '').trim() === selectedUrl.trim()) ?? null;
+  }, [selectedThemeId, selectedUrl, themeState?.themes]);
 
   const selectedThemeName = useMemo(() => {
-    const trimmed = selectedUrl.trim();
-    if (!trimmed) return t('core.monitor.themeStore.officialDefault');
-    return selectedEntry?.name || t('core.monitor.themeStore.customThemeLabel');
-  }, [selectedUrl, selectedEntry, locale]);
+    if (selectedEntry) {
+      return selectedEntry.official
+        ? t('core.monitor.themeStore.officialDefault')
+        : selectedEntry.name;
+    }
+    if (!selectedUrl.trim()) return t('core.monitor.themeStore.officialDefault');
+    return t('core.monitor.themeStore.customThemeLabel');
+  }, [selectedEntry, selectedUrl, locale]);
 
-  const selectedMappedSkin = useMemo(
-    () => mapCloudThemeToSkin(selectedUrl, selectedEntry?.name, selectedEntry?.id),
-    [selectedUrl, selectedEntry],
-  );
+  const activeLocalDisplayName = useMemo(() => {
+    const canonical = resolveCanonicalCFSMThemeId(activeLocalThemeId);
+    if (canonical === 'official-default') {
+      return t('core.monitor.themeStore.officialDefault');
+    }
+    const found = themeState?.themes.find((item) => item.id === canonical);
+    return found?.name || canonical;
+  }, [activeLocalThemeId, themeState?.themes, locale]);
 
   const filteredThemes = useMemo(() => {
     const list = themeState?.themes ?? [];
@@ -353,6 +418,7 @@ export function CloudThemeStoreDialog({
         entry.name,
         entry.description ?? '',
         entry.author ?? '',
+        entry.license ?? '',
         ...(entry.tags ?? []),
       ]
         .join(' ')
@@ -361,8 +427,16 @@ export function CloudThemeStoreDialog({
     });
   }, [themeState?.themes, searchQuery, tagFilter]);
 
+  const bundledCount = useMemo(
+    () => (themeState?.themes ?? []).filter((item) => item.bundled).length,
+    [themeState?.themes],
+  );
   const canManage = themeState?.canManage ?? false;
-  const activeLocalSkinDef = getSkinDefinition(resolvedLocalSkin);
+
+  const handleSelectCard = (entry: CFSMThemeEntry) => {
+    setSelectedThemeId(entry.id);
+    setSelectedUrl(entry.themeUrl || '');
+  };
 
   const handlePreview = async (targetUrl?: string) => {
     const url = (targetUrl ?? selectedUrl).trim();
@@ -387,19 +461,48 @@ export function CloudThemeStoreDialog({
     }
   };
 
-  const handleApplyLocal = () => {
-    if (!onApplyLocalSkin) return;
-    const def = getSkinDefinition(selectedMappedSkin);
+  const handleApplyLocal = async () => {
+    if (!parsedOptions.valid) {
+      setErrorMsg(t('core.monitor.themeStore.optionsInvalidJson'));
+      return;
+    }
     setErrorMsg('');
-    onApplyLocalSkin(selectedMappedSkin);
-    setNoticeMsg(
-      t('core.monitor.themeStore.appliedLocalNotice', {
-        skin: t(def.nameKey),
-      }),
-    );
+    setNoticeMsg('');
+    setBusyAction('local');
+    try {
+      const trimmedUrl = selectedUrl.trim();
+      const targetThemeId = selectedEntry ? selectedEntry.id : trimmedUrl ? 'custom' : 'official-default';
+      const res = await ProbeApi.setLocalCFSMTheme({
+        themeId: targetThemeId,
+        themeUrl: trimmedUrl,
+        ...(siteTitle.trim() ? { siteTitle: siteTitle.trim() } : {}),
+        ...(parsedOptions.value ? { themeOptions: parsedOptions.value } : {}),
+        persist: true,
+      });
+      onLocalThemeApplied?.(res);
+      if (onApplyLocalSkin) {
+        onApplyLocalSkin(targetThemeId as MonitorDashboardTheme);
+      }
+      const downloaded =
+        typeof res.downloadedFiles === 'number' && res.downloadedFiles > 0
+          ? ` (${res.downloadedFiles} files cached)`
+          : '';
+      setNoticeMsg(
+        res.message
+          ? `${res.message}${downloaded}`
+          : t('core.monitor.themeStore.appliedLocalNotice', { skin: selectedThemeName }),
+      );
+      if (!selectedEntry?.bundled) {
+        await loadThemes();
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
   };
 
-  const handleApply = async (overrideUrl?: string) => {
+  const handleApplyCloud = async (overrideUrl?: string) => {
     if (!canManage) return;
     if (!parsedOptions.valid) {
       setErrorMsg(t('core.monitor.themeStore.optionsInvalidJson'));
@@ -419,10 +522,23 @@ export function CloudThemeStoreDialog({
       });
       setSelectedUrl(res.activeThemeUrl || '');
       const displayName = res.activeThemeName || t('core.monitor.themeStore.officialDefault');
-      setNoticeMsg(t('core.monitor.themeStore.appliedNotice', { name: displayName }));
-      if (syncLocalOnApply && onApplyLocalSkin) {
-        onApplyLocalSkin('sync');
+      if (syncLocalOnApply) {
+        const matched = themeState?.themes.find(
+          (item) => (item.themeUrl || '').trim() === (res.activeThemeUrl || '').trim(),
+        );
+        const localRes = await ProbeApi.setLocalCFSMTheme({
+          themeId: isReset ? 'official-default' : matched?.id || (targetUrl ? 'custom' : 'official-default'),
+          themeUrl: res.activeThemeUrl || '',
+          ...(siteTitle.trim() ? { siteTitle: siteTitle.trim() } : {}),
+          ...(parsedOptions.value ? { themeOptions: parsedOptions.value } : {}),
+          persist: true,
+        });
+        onLocalThemeApplied?.(localRes);
+        if (onApplyLocalSkin) {
+          onApplyLocalSkin('sync');
+        }
       }
+      setNoticeMsg(t('core.monitor.themeStore.appliedNotice', { name: displayName }));
       onThemeApplied?.(res);
       await loadThemes();
     } catch (err) {
@@ -435,7 +551,7 @@ export function CloudThemeStoreDialog({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup
-        className="flex max-h-[88vh] w-[94vw] max-w-[900px] flex-col overflow-hidden"
+        className="flex max-h-[88vh] w-[95vw] max-w-[960px] flex-col overflow-hidden"
         closeLabel={t('core.agent.drawer.close')}
         data-testid="cloud-theme-store-dialog"
       >
@@ -448,9 +564,9 @@ export function CloudThemeStoreDialog({
             <Badge variant="primary" className="mono text-[10px]">
               CFSM-Theme-Store
             </Badge>
-            {themeState?.catalogSource && (
-              <Badge variant="neutral" className="mono text-[10px]">
-                {stripCjkInMono(themeState.catalogSource)}
+            {themeState && (
+              <Badge variant="neutral" className="mono text-[10px]" data-testid="theme-store-count-badge">
+                {`${themeState.themes.length} themes · ${bundledCount} bundled`}
               </Badge>
             )}
           </div>
@@ -460,37 +576,41 @@ export function CloudThemeStoreDialog({
         <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto px-4 py-2.5 text-[12px]">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/60 px-3 py-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[11.5px] text-[var(--rh-text-muted)]">
-                {t('core.monitor.themeStore.activeLabel')}:
-              </span>
-              <span
-                className="font-semibold text-[var(--rh-text-primary)]"
-                data-testid="theme-store-active-name"
-              >
-                {themeState?.activeThemeName || t('core.monitor.themeStore.officialDefault')}
-              </span>
               <Badge
-                variant="neutral"
+                variant="primary"
                 data-testid="theme-store-local-skin-badge"
-                className="gap-1 px-1.5 py-0 text-[10px]"
+                className="gap-1 px-1.5 py-0 text-[10.5px]"
               >
-                <MonitorIcon className="h-2.5 w-2.5 text-[var(--rh-brand-text)]" />
+                <MonitorIcon className="h-2.5 w-2.5" />
                 <span>
                   {t('core.monitor.themeStore.localSkinPrefix')}:{' '}
                   {activeLocalTheme === 'sync'
-                    ? `${t('core.monitor.skin.sync')} · ${t(activeLocalSkinDef.nameKey)}`
-                    : t(activeLocalSkinDef.nameKey)}
+                    ? `${t('core.monitor.themeSwitcher.followCloud')} · ${activeLocalDisplayName}`
+                    : activeLocalDisplayName}
                 </span>
               </Badge>
-              {themeState?.panelUrl && isSafeHttpUrl(themeState.panelUrl) && (
-                <button
-                  type="button"
-                  onClick={() => void openExternalUrl(themeState.panelUrl)}
-                  className="mono inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-[var(--rh-brand-text)] hover:underline"
-                >
-                  <span>{stripCjkInMono(themeState.panelUrl)}</span>
-                  <ExternalLinkIcon className="h-3 w-3" />
-                </button>
+              {themeState?.panelUrl && (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--rh-text-muted)]">
+                    {t('core.monitor.themeStore.activeLabel')}:
+                  </span>
+                  <span
+                    className="font-semibold text-[var(--rh-text-primary)]"
+                    data-testid="theme-store-active-name"
+                  >
+                    {themeState.activeThemeName || t('core.monitor.themeStore.officialDefault')}
+                  </span>
+                  {isSafeHttpUrl(themeState.panelUrl) && (
+                    <button
+                      type="button"
+                      onClick={() => void openExternalUrl(themeState.panelUrl)}
+                      className="mono inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[11px] text-[var(--rh-brand-text)] hover:underline"
+                    >
+                      <span>{stripCjkInMono(themeState.panelUrl)}</span>
+                      <ExternalLinkIcon className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
               )}
             </div>
             <Button
@@ -603,14 +723,14 @@ export function CloudThemeStoreDialog({
               data-testid="theme-store-grid"
             >
               {filteredThemes.map((entry) => {
-                const isSelected = (selectedUrl || '').trim() === (entry.themeUrl || '').trim();
-                const isActive =
+                const isSelected = selectedEntry?.id === entry.id;
+                const isLocalActive = resolveCanonicalCFSMThemeId(activeLocalThemeId) === entry.id;
+                const isCloudActive =
+                  Boolean(themeState?.panelUrl) &&
                   (themeState?.activeThemeUrl || '').trim() === (entry.themeUrl || '').trim();
                 const isDefault =
                   Boolean(entry.themeUrl) &&
                   (themeState?.defaultThemeUrl || '').trim() === entry.themeUrl.trim();
-                const mappedSkin = mapCloudThemeToSkin(entry.themeUrl, entry.name, entry.id);
-                const mappedSkinDef = getSkinDefinition(mappedSkin);
 
                 return (
                   <div
@@ -619,11 +739,11 @@ export function CloudThemeStoreDialog({
                     tabIndex={0}
                     data-testid={`theme-card-${entry.id}`}
                     data-selected={isSelected ? 'true' : undefined}
-                    onClick={() => setSelectedUrl(entry.themeUrl || '')}
+                    onClick={() => handleSelectCard(entry)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setSelectedUrl(entry.themeUrl || '');
+                        handleSelectCard(entry);
                       }
                     }}
                     className={cn(
@@ -633,7 +753,7 @@ export function CloudThemeStoreDialog({
                         : 'border-[var(--rh-border-default)] hover:border-[var(--rh-primary-border)]',
                     )}
                   >
-                    <ThemeMiniaturePreview entry={entry} skin={mappedSkin} />
+                    <ThemeMiniaturePreview entry={entry} />
                     <div className="flex flex-1 flex-col gap-1 p-2">
                       <div className="flex items-start justify-between gap-1.5">
                         <span className="truncate text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
@@ -642,13 +762,17 @@ export function CloudThemeStoreDialog({
                             : entry.name}
                         </span>
                         <div className="flex shrink-0 flex-wrap items-center gap-1">
-                          {entry.official && (
-                            <Badge variant="primary" className="px-1.5 py-0 text-[9.5px]">
-                              {t('core.monitor.themeStore.officialBadge')}
+                          {isLocalActive && (
+                            <Badge
+                              variant="success"
+                              data-testid={`theme-active-local-${entry.id}`}
+                              className="px-1.5 py-0 text-[9.5px]"
+                            >
+                              {t('core.monitor.themeStore.activeLocalBadge')}
                             </Badge>
                           )}
-                          {isActive && (
-                            <Badge variant="success" className="px-1.5 py-0 text-[9.5px]">
+                          {isCloudActive && !isLocalActive && (
+                            <Badge variant="primary" className="px-1.5 py-0 text-[9.5px]">
                               {t('core.monitor.themeStore.activeBadge')}
                             </Badge>
                           )}
@@ -667,18 +791,52 @@ export function CloudThemeStoreDialog({
                       )}
 
                       <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                        <Badge
-                          variant="neutral"
-                          data-testid={`theme-compat-${entry.id}`}
-                          className="gap-1 px-1.5 py-0 text-[9.5px]"
-                        >
-                          <MonitorIcon className="h-2.5 w-2.5 text-[var(--rh-brand-text)]" />
-                          <span>
-                            {t('core.monitor.themeStore.localCompatBadge', {
-                              skin: t(mappedSkinDef.nameKey),
-                            })}
-                          </span>
-                        </Badge>
+                        {entry.official ? (
+                          <Badge
+                            variant="primary"
+                            data-testid={`theme-status-${entry.id}`}
+                            className="gap-1 px-1.5 py-0 text-[9.5px]"
+                          >
+                            <HardDriveIcon className="h-2.5 w-2.5" />
+                            <span>{t('core.monitor.themeStore.officialBadge')}</span>
+                          </Badge>
+                        ) : entry.bundled ? (
+                          <Badge
+                            variant="success"
+                            data-testid={`theme-status-${entry.id}`}
+                            className="gap-1 px-1.5 py-0 text-[9.5px]"
+                          >
+                            <HardDriveIcon className="h-2.5 w-2.5" />
+                            <span>{t('core.monitor.themeStore.bundledBadge')}</span>
+                          </Badge>
+                        ) : entry.cached ? (
+                          <Badge
+                            variant="primary"
+                            data-testid={`theme-status-${entry.id}`}
+                            className="gap-1 px-1.5 py-0 text-[9.5px]"
+                          >
+                            <HardDriveIcon className="h-2.5 w-2.5" />
+                            <span>{t('core.monitor.themeStore.cachedBadge')}</span>
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="warning"
+                            data-testid={`theme-status-${entry.id}`}
+                            className="gap-1 px-1.5 py-0 text-[9.5px]"
+                          >
+                            <DownloadCloudIcon className="h-2.5 w-2.5" />
+                            <span>{t('core.monitor.themeStore.onDemandBadge')}</span>
+                          </Badge>
+                        )}
+                        {entry.license && (
+                          <Badge
+                            variant="neutral"
+                            data-testid={`theme-license-${entry.id}`}
+                            className="mono px-1.5 py-0 text-[9.5px]"
+                          >
+                            {stripCjkInMono(entry.license)}
+                          </Badge>
+                        )}
                       </div>
 
                       <div className="mt-auto flex items-center justify-between gap-1 pt-1">
@@ -712,7 +870,13 @@ export function CloudThemeStoreDialog({
                 <span>{t('core.monitor.themeStore.customUrlLabel')}</span>
                 <Input
                   value={selectedUrl}
-                  onChange={(e) => setSelectedUrl(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedUrl(e.target.value);
+                    const matched = themeState?.themes.find(
+                      (item) => (item.themeUrl || '').trim() === e.target.value.trim(),
+                    );
+                    setSelectedThemeId(matched ? matched.id : 'custom');
+                  }}
                   placeholder={t('core.monitor.themeStore.customUrlPlaceholder')}
                   aria-label={t('core.monitor.themeStore.customUrlLabel')}
                   className="mono text-[11.5px]"
@@ -780,17 +944,15 @@ export function CloudThemeStoreDialog({
                 />
                 <span>{t('core.monitor.themeStore.saveAsDefaultLabel')}</span>
               </label>
-              {onApplyLocalSkin && (
-                <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-[var(--rh-text-secondary)]">
-                  <Checkbox
-                    checked={syncLocalOnApply}
-                    aria-label={t('core.monitor.themeStore.syncLocalLabel')}
-                    data-testid="theme-store-sync-local-check"
-                    onCheckedChange={(checked) => setSyncLocalOnApply(Boolean(checked))}
-                  />
-                  <span>{t('core.monitor.themeStore.syncLocalLabel')}</span>
-                </label>
-              )}
+              <label className="flex cursor-pointer items-center gap-2 text-[11.5px] text-[var(--rh-text-secondary)]">
+                <Checkbox
+                  checked={syncLocalOnApply}
+                  aria-label={t('core.monitor.themeStore.syncLocalLabel')}
+                  data-testid="theme-store-sync-local-check"
+                  onCheckedChange={(checked) => setSyncLocalOnApply(Boolean(checked))}
+                />
+                <span>{t('core.monitor.themeStore.syncLocalLabel')}</span>
+              </label>
             </div>
           </div>
         </div>
@@ -806,7 +968,7 @@ export function CloudThemeStoreDialog({
                 variant="ghost"
                 disabled={Boolean(busyAction)}
                 data-testid="theme-store-reset-btn"
-                onClick={() => void handleApply('')}
+                onClick={() => void handleApplyCloud('')}
               >
                 <RotateCcwIcon className="h-3 w-3" />
                 <span>{t('core.monitor.themeStore.resetOfficialBtn')}</span>
@@ -815,46 +977,56 @@ export function CloudThemeStoreDialog({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onApplyLocalSkin && (
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              disabled={!parsedOptions.valid || Boolean(busyAction)}
+              data-testid="theme-store-apply-local-btn"
+              onClick={() => void handleApplyLocal()}
+            >
+              {busyAction === 'local' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <MonitorIcon className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {busyAction === 'local'
+                  ? t('core.monitor.themeStore.applyingLocalBtn')
+                  : t('core.monitor.themeStore.applyLocalBtn')}
+              </span>
+            </Button>
+
+            {themeState?.panelUrl && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
                 disabled={Boolean(busyAction)}
-                data-testid="theme-store-apply-local-btn"
-                onClick={handleApplyLocal}
+                data-testid="theme-store-preview-btn"
+                onClick={() => void handlePreview()}
               >
-                <MonitorIcon className="h-3.5 w-3.5 text-[var(--rh-brand-text)]" />
-                <span>{t('core.monitor.themeStore.applyLocalBtn')}</span>
+                {busyAction === 'preview' ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <ExternalLinkIcon className="h-3.5 w-3.5" />
+                )}
+                <span>{t('core.monitor.themeStore.previewBtn')}</span>
               </Button>
             )}
+
             <Button
               type="button"
               size="sm"
               variant="outline"
-              disabled={Boolean(busyAction) || !themeState?.panelUrl}
-              data-testid="theme-store-preview-btn"
-              onClick={() => void handlePreview()}
-            >
-              {busyAction === 'preview' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <ExternalLinkIcon className="h-3.5 w-3.5" />
-              )}
-              <span>{t('core.monitor.themeStore.previewBtn')}</span>
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
               disabled={!canManage || !parsedOptions.valid || Boolean(busyAction)}
               data-testid="theme-store-apply-btn"
-              onClick={() => void handleApply()}
+              onClick={() => void handleApplyCloud()}
             >
               {busyAction === 'apply' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <CheckIcon className="h-3.5 w-3.5" />
+                <CloudIcon className="h-3.5 w-3.5" />
               )}
               <span>
                 {busyAction === 'apply'

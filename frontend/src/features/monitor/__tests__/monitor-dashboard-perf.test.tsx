@@ -1,10 +1,11 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   HostsApi,
   ProbeApi,
   SubscriptionsApi,
   type HostRecord,
+  type LocalPanelInfoDTO,
   type MonitorSnapshotDTO,
 } from '@/lib/bridge';
 import {
@@ -13,7 +14,7 @@ import {
   setHostsSnapshot,
 } from '@/lib/runtime-stores';
 import { defaultSettings } from '@/lib/settings-schema';
-import { MonitorDashboard } from '../MonitorDashboard';
+import { MonitorDashboard, resetCachedLocalPanelInfo } from '../MonitorDashboard';
 
 function makeHost(id: string, name: string, ip: string): HostRecord {
   return {
@@ -44,6 +45,23 @@ function makeHost(id: string, name: string, ip: string): HostRecord {
     notes: '',
     createdAt: '2026-12-01T00:00:00Z',
     updatedAt: '2026-12-04T00:00:00Z',
+  };
+}
+
+function makeLocalPanelInfo(overrides: Partial<LocalPanelInfoDTO> = {}): LocalPanelInfoDTO {
+  return {
+    baseUrl: '',
+    token: '',
+    iframeUrl: '/__cfsm_preview/luminaplus/?v=1',
+    activeThemeId: 'luminaplus',
+    activeThemeUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist',
+    configuredTheme: 'luminaplus',
+    siteTitle: 'RouteHelm Edge',
+    themeSource: 'bundled',
+    bundledThemes: ['official-default', 'luminaplus', 'crt'],
+    cachedThemes: [],
+    revision: 1,
+    ...overrides,
   };
 }
 
@@ -118,27 +136,24 @@ function makeCachedSnapshot(overrides: Partial<MonitorSnapshotDTO> = {}): Monito
     panelServersUpdatedAt: '2026-12-04T02:00:00Z',
     panelServersStale: true,
     syncing: true,
-    activeThemeName: 'Lumina',
+    activeThemeName: 'LuminaPlus',
     seq: 12,
     ...overrides,
   };
 }
 
-describe('MonitorDashboard — Zero-Stall First Paint & Non-Blocking SWR', () => {
+describe('MonitorDashboard — Zero-Stall Embedded CFSM Iframe & Non-Blocking SWR', () => {
   afterEach(() => {
     cleanup();
     resetRuntimeStores();
+    resetCachedLocalPanelInfo();
     vi.restoreAllMocks();
   });
 
-  it('renders cached hosts + unbound panel servers immediately (<50ms) even if listPanelServers/listCFSMThemes hang forever, and NEVER calls listCFSMThemes on mount or hostsRefreshTick', async () => {
+  it('paints embedded CFSM iframe synchronously without blocking on listCFSMThemes or listPanelServers and supports Quick Ops adoption', async () => {
     const neverResolving = new Promise<never>(() => {});
-    const listThemesSpy = vi
-      .spyOn(ProbeApi, 'listCFSMThemes')
-      .mockReturnValue(neverResolving);
-    const listPanelServersSpy = vi
-      .spyOn(ProbeApi, 'listPanelServers')
-      .mockReturnValue(neverResolving);
+    const listThemesSpy = vi.spyOn(ProbeApi, 'listCFSMThemes').mockReturnValue(neverResolving);
+    const listPanelServersSpy = vi.spyOn(ProbeApi, 'listPanelServers').mockReturnValue(neverResolving);
 
     const mockHosts = [makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10')];
     vi.spyOn(HostsApi, 'list').mockResolvedValue(mockHosts);
@@ -149,6 +164,7 @@ describe('MonitorDashboard — Zero-Stall First Paint & Non-Blocking SWR', () =>
     const refreshMonitorSpy = vi
       .spyOn(ProbeApi, 'refreshMonitor')
       .mockResolvedValue(makeCachedSnapshot({ syncing: true }));
+    vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(makeLocalPanelInfo());
 
     const baseSettings = defaultSettings();
     const settings = {
@@ -164,23 +180,30 @@ describe('MonitorDashboard — Zero-Stall First Paint & Non-Blocking SWR', () =>
       <MonitorDashboard locale="en-US" settings={settings} hostsRefreshTick={0} />,
     );
 
+    expect(screen.getByTestId('cfsm-panel-iframe')).toBeInTheDocument();
+
     await waitFor(() => {
-      expect(screen.getByTestId('monitor-card-jp-01')).toBeInTheDocument();
-      expect(screen.getByTestId('monitor-card-srv-unbound-sg')).toBeInTheDocument();
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+        'src',
+        '/__cfsm_preview/luminaplus/?v=1',
+      );
+      expect(screen.getByTestId('monitor-online-badge').textContent).toBe('2/2');
     });
 
-    // Subtle non-blocking staleness/syncing badge visible alongside live cards
     expect(screen.getByTestId('monitor-sync-badge')).toBeInTheDocument();
     expect(screen.getByTestId('monitor-sync-badge').textContent).toContain('Cached');
-    expect(screen.queryByTestId('monitor-empty-no-devices')).not.toBeInTheDocument();
 
-    // ZERO calls to remote-blocking listCFSMThemes or listPanelServers!
     expect(listThemesSpy).not.toHaveBeenCalled();
     expect(listPanelServersSpy).not.toHaveBeenCalled();
     expect(getSnapshotSpy).toHaveBeenCalledTimes(1);
     expect(refreshMonitorSpy).toHaveBeenCalledTimes(1);
 
-    // Incrementing hostsRefreshTick MUST NOT trigger listCFSMThemes or listPanelServers or refreshMonitor!
+    fireEvent.click(screen.getByTestId('monitor-quick-ops-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('quick-ops-item-jp-01')).toBeInTheDocument();
+      expect(screen.getByTestId('quick-ops-unbound-srv-unbound-sg')).toBeInTheDocument();
+    });
+
     rerender(<MonitorDashboard locale="en-US" settings={settings} hostsRefreshTick={1} />);
     await waitFor(() => {
       expect(getSnapshotSpy).toHaveBeenCalledTimes(2);
@@ -189,7 +212,6 @@ describe('MonitorDashboard — Zero-Stall First Paint & Non-Blocking SWR', () =>
     expect(listPanelServersSpy).not.toHaveBeenCalled();
     expect(refreshMonitorSpy).toHaveBeenCalledTimes(1);
 
-    // Live push clears staleness & syncing badge cleanly
     act(() => {
       applyTelemetryEvent({
         eventType: 'snapshot_init',
@@ -207,13 +229,14 @@ describe('MonitorDashboard — Zero-Stall First Paint & Non-Blocking SWR', () =>
       expect(screen.queryByTestId('monitor-sync-badge')).not.toBeInTheDocument();
     });
 
-    // Unmount and remount: paints synchronously at 0ms from runtime-stores with zero skeleton flash!
     unmount();
     setHostsSnapshot(mockHosts);
     render(<MonitorDashboard locale="en-US" settings={settings} hostsRefreshTick={1} />);
-    expect(screen.queryByTestId('monitor-loading-skeleton')).not.toBeInTheDocument();
-    expect(screen.getByTestId('monitor-card-jp-01')).toBeInTheDocument();
-    expect(screen.getByTestId('monitor-card-srv-unbound-sg')).toBeInTheDocument();
+    expect(screen.queryByTestId('cfsm-panel-connecting')).not.toBeInTheDocument();
+    expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+      'src',
+      '/__cfsm_preview/luminaplus/?v=1',
+    );
     await waitFor(() => {
       expect(getSnapshotSpy).toHaveBeenCalledTimes(3);
     });

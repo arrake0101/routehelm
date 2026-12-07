@@ -32,8 +32,8 @@ import {
   type GuardChoice,
   type HostRecord,
   type LogEntry,
+  type MonitorCFSMThemeId,
   type MonitorDashboardLayout,
-  type MonitorDashboardTheme,
   type ProxyRuntimeStatus,
   type ProxyTrafficSample,
   type QuitGuardStatus,
@@ -1073,11 +1073,17 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   );
 
   const handleSaveMonitorDashboardTheme = useCallback(
-    async (theme: MonitorDashboardTheme) => {
+    async (theme: MonitorCFSMThemeId, localThemeUrl?: string) => {
       await enqueueSettingsMutation(async () => {
+        const ops: Array<{ path: string; value: string }> = [
+          { path: 'probeHub.dashboardTheme', value: theme },
+        ];
+        if (localThemeUrl !== undefined) {
+          ops.push({ path: 'probeHub.localThemeUrl', value: localThemeUrl });
+        }
         const res = await SettingsApi.patch({
           caller: 'user',
-          ops: [{ path: 'probeHub.dashboardTheme', value: theme }],
+          ops,
         });
         if (res.applied && res.settings) {
           userCommittedSettingsRef.current = true;
