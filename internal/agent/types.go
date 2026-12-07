@@ -108,6 +108,7 @@ type SessionDTO struct {
 	ModelID          string   `json:"modelId,omitempty"`
 	CompactedSummary string   `json:"compactedSummary,omitempty"`
 	MessageCount     int      `json:"messageCount"`
+	ActiveRunID      string   `json:"activeRunId,omitempty"`
 	CreatedAt        string   `json:"createdAt"`
 	UpdatedAt        string   `json:"updatedAt"`
 }

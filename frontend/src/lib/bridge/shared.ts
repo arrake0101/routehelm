@@ -729,6 +729,109 @@ export const standalone: StandaloneState = {
         },
       ],
     ],
+    [
+      'sess-demo-cron',
+      [
+        {
+          id: 'msg-demo-cron-1',
+          sessionId: 'sess-demo-cron',
+          seq: 1,
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc-cron-1',
+              toolName: 'probe_telemetry_read',
+              args: { hostId: 'sg-bgp-02', window: '1h' },
+              status: 'ok',
+              durationMs: 280,
+              readOnly: true,
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-cron-1',
+              toolName: 'probe_telemetry_read',
+              result: { hostId: 'sg-bgp-02', p50Ms: 54, p95Ms: 118, lossPct: 0.4 },
+              durationMs: 280,
+              readOnly: true,
+            },
+            {
+              type: 'text',
+              text: 'Hourly patrol detected a brief RTT spike on SG-BGP-02 (p95 118ms, 0.4% loss) that recovered to 54ms. No service restarts required.',
+            },
+          ],
+          plainText:
+            'Hourly patrol detected a brief RTT spike on SG-BGP-02 (p95 118ms, 0.4% loss) that recovered to 54ms. No service restarts required.',
+          providerId: 'magpie-local',
+          modelId: 'magpie/llama3.3-8b',
+          latencyMs: 520,
+          createdAt: '2026-11-27T21:05:00Z',
+        },
+      ],
+    ],
+    [
+      'sess-demo-diag',
+      [
+        {
+          id: 'msg-demo-diag-1',
+          sessionId: 'sess-demo-diag',
+          seq: 1,
+          role: 'assistant',
+          parts: [
+            {
+              type: 'tool-call',
+              toolCallId: 'tc-diag-1',
+              toolName: 'vps.facts.read',
+              args: { hostId: 'bad-vps-04' },
+              status: 'ok',
+              durationMs: 410,
+              readOnly: true,
+            },
+            {
+              type: 'tool-result',
+              toolCallId: 'tc-diag-1',
+              toolName: 'vps.facts.read',
+              result: { hostId: 'bad-vps-04', fraudScore: 88, lossPct: 12.5, rttMs: 310 },
+              durationMs: 410,
+              readOnly: true,
+            },
+            {
+              type: 'text',
+              text: 'Auto-Diag summary: Bad-VPS-04 tripped the fraud/loss circuit breaker (fraudScore=88, loss=12.5%, RTT=310ms). Recommended fallback is US-LAX-03.',
+            },
+          ],
+          plainText:
+            'Auto-Diag summary: Bad-VPS-04 tripped the fraud/loss circuit breaker (fraudScore=88, loss=12.5%, RTT=310ms). Recommended fallback is US-LAX-03.',
+          providerId: 'opencode-go',
+          modelId: 'glm-5',
+          latencyMs: 780,
+          createdAt: '2026-11-27T19:35:00Z',
+        },
+      ],
+    ],
+    [
+      'sess-demo-multihost',
+      [
+        {
+          id: 'msg-demo-mh-1',
+          sessionId: 'sess-demo-multihost',
+          seq: 1,
+          role: 'assistant',
+          parts: [
+            {
+              type: 'text',
+              text: 'Canary plan ready for JP-Tokyo-01 and SG-BGP-02: validate `/etc/sing-box/config.json` with `sing-box check`, reload JP-Tokyo-01 first, verify RTT < 60ms, then proceed to SG-BGP-02.',
+            },
+          ],
+          plainText:
+            'Canary plan ready for JP-Tokyo-01 and SG-BGP-02: validate /etc/sing-box/config.json with sing-box check, reload JP-Tokyo-01 first, verify RTT < 60ms, then proceed to SG-BGP-02.',
+          providerId: 'magpie-local',
+          modelId: 'magpie/qwen3-32b',
+          latencyMs: 610,
+          createdAt: '2026-11-27T18:15:00Z',
+        },
+      ],
+    ],
   ]),
   agentHitl: new Map(),
   agentSecretPrompts: new Map(),

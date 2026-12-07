@@ -18,6 +18,8 @@ import { cn } from './cn';
 
 const AWAY_THRESHOLD_PX = 72;
 const BOTTOM_REENGAGE_PX = 24;
+const UPWARD_ESCAPE_DELTA_PX = 4;
+const SETTLE_WINDOW_MS = 300;
 
 function readPrefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -48,30 +50,32 @@ export function useChatContainerContext(): ChatContainerContextValue {
 }
 
 export interface ChatContainerRootProps extends React.HTMLAttributes<HTMLDivElement> {
-  /** Animation used when content grows while stuck to bottom. Defaults to 'smooth' (or 'instant' under prefers-reduced-motion). */
   resize?: Animation;
-  /** Initial scroll animation on mount. Defaults to 'instant'. */
   initial?: Animation | boolean;
+  settleKey?: string | number;
+  onScrollSnapshot?: (scrollTop: number, isAtBottom: boolean) => void;
 }
 
-/**
- * ChatContainerRoot — prompt-kit inspired chat scroll container powered by `use-stick-to-bottom`.
- * Smoothly sticks to bottom during AI streaming, immediately yields when the user scrolls or wheels up,
- * obeys `prefers-reduced-motion`, and preserves 376px drawer / 100vh split-pane constraints.
- */
 export function ChatContainerRoot({
   children,
   className,
   resize = 'smooth',
   initial = 'instant',
+  settleKey,
+  onScrollSnapshot,
   ...props
 }: ChatContainerRootProps): React.ReactElement {
   const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(
     readPrefersReducedMotion,
   );
   const [userScrolledAway, setUserScrolledAway] = useState<boolean>(false);
+  const userScrolledAwayRef = useRef<boolean>(false);
+  userScrolledAwayRef.current = userScrolledAway;
   const scrollElementRef = useRef<HTMLDivElement | null>(null);
+  const contentElementRef = useRef<HTMLDivElement | null>(null);
   const lastObservedScrollTopRef = useRef<number | null>(null);
+  const onScrollSnapshotRef = useRef(onScrollSnapshot);
+  onScrollSnapshotRef.current = onScrollSnapshot;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -116,12 +120,14 @@ export function ChatContainerRoot({
 
     if (overflow <= 2) {
       setUserScrolledAway(false);
+      onScrollSnapshotRef.current?.(currentTop, true);
       return;
     }
 
     const distFromBottom = overflow - currentTop;
     if (distFromBottom <= BOTTOM_REENGAGE_PX) {
       setUserScrolledAway(false);
+      onScrollSnapshotRef.current?.(currentTop, true);
       return;
     }
 
@@ -130,13 +136,19 @@ export function ChatContainerRoot({
       instance.state.resizeDifference !== 0;
     const isAnimatingDown =
       Boolean(instance.state.animation) && (prevTop === null || currentTop >= prevTop - 1);
+    const scrolledUp = prevTop !== null && currentTop < prevTop - UPWARD_ESCAPE_DELTA_PX;
 
-    if (!isIgnoredProgrammatic && !isAnimatingDown && distFromBottom > AWAY_THRESHOLD_PX) {
+    if (
+      !isIgnoredProgrammatic &&
+      !isAnimatingDown &&
+      (distFromBottom > AWAY_THRESHOLD_PX || scrolledUp)
+    ) {
       if (!instance.state.animation?.ignoreEscapes) {
         instance.stopScroll();
         setUserScrolledAway(true);
       }
     }
+    onScrollSnapshotRef.current?.(currentTop, false);
   }, [instance]);
 
   const listenerElRef = useRef<HTMLDivElement | null>(null);
@@ -150,7 +162,6 @@ export function ChatContainerRoot({
       scrollElementRef.current = el;
       listenerElRef.current = el;
       lastObservedScrollTopRef.current = el ? el.scrollTop : null;
-      // Attach before instance.scrollRef so our scroll listener inspects ignoreScrollToTop before use-stick-to-bottom clears it
       if (el) {
         el.addEventListener('wheel', handleViewportWheel, { passive: true });
         el.addEventListener('scroll', handleViewportScroll, { passive: true });
@@ -172,7 +183,7 @@ export function ChatContainerRoot({
 
   const attachContentRef = useCallback(
     (el: HTMLDivElement | null) => {
-      // Guard jsdom / environments lacking ResizeObserver without polluting globalThis
+      contentElementRef.current = el;
       if (typeof globalThis.ResizeObserver === 'function') {
         instance.contentRef(el);
       } else {
@@ -181,6 +192,32 @@ export function ChatContainerRoot({
     },
     [instance],
   );
+
+  useEffect(() => {
+    if (settleKey === undefined || typeof globalThis.ResizeObserver !== 'function') return;
+    const contentEl = contentElementRef.current;
+    if (!contentEl) return;
+    let active = true;
+    const ro = new globalThis.ResizeObserver(() => {
+      if (!active || userScrolledAwayRef.current) return;
+      const el = scrollElementRef.current;
+      if (!el) return;
+      const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
+      instance.state.ignoreScrollToTop = maxTop;
+      el.scrollTop = maxTop;
+      lastObservedScrollTopRef.current = maxTop;
+    });
+    ro.observe(contentEl);
+    const timer = setTimeout(() => {
+      active = false;
+      ro.disconnect();
+    }, SETTLE_WINDOW_MS);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [instance, settleKey]);
 
   const scrollToBottom = useCallback(
     (options?: ScrollToBottomOptions) => {
@@ -196,6 +233,7 @@ export function ChatContainerRoot({
         const maxTop = Math.max(0, el.scrollHeight - el.clientHeight);
         instance.state.ignoreScrollToTop = maxTop;
         el.scrollTop = maxTop;
+        lastObservedScrollTopRef.current = maxTop;
       }
       return instance.scrollToBottom(resolvedOptions);
     },
@@ -253,11 +291,6 @@ export interface ChatContainerContentProps extends React.HTMLAttributes<HTMLDivE
   viewportTestId?: string;
 }
 
-/**
- * ChatContainerContent — scrollable viewport (`overflow-auto`) wrapping an inner
- * `overflow-x-hidden max-w-full` content column so `use-stick-to-bottom` detects wheel-up
- * reliably while keeping 376px drawer horizontal overflow strictly at zero.
- */
 export function ChatContainerContent({
   children,
   className,
@@ -308,15 +341,15 @@ export function ChatContainerScrollAnchor({
 export interface ScrollButtonProps
   extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
   label?: string;
+  streaming?: boolean;
+  streamingLabel?: string;
 }
 
-/**
- * ScrollButton — restrained circular floating button anchored to the bottom-right of ChatContainerRoot.
- * Appears only when the user has scrolled away from the latest message; clicking smoothly scrolls to bottom.
- */
 export function ScrollButton({
   className,
   label = 'Scroll to bottom',
+  streaming = false,
+  streamingLabel,
   onClick,
   ...props
 }: ScrollButtonProps): React.ReactElement | null {
@@ -325,6 +358,8 @@ export function ScrollButton({
   if (isAtBottom) {
     return null;
   }
+
+  const showStreamingPill = streaming && Boolean(streamingLabel);
 
   return (
     <button
@@ -340,7 +375,8 @@ export function ScrollButton({
         }
       }}
       className={cn(
-        'absolute right-3 bottom-3 z-20 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full',
+        'absolute right-3 bottom-9 z-20 inline-flex cursor-pointer items-center justify-center rounded-full',
+        showStreamingPill ? 'h-7 gap-1.5 px-2.5 text-[11px] font-medium' : 'h-8 w-8',
         'border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]/95 text-[var(--rh-text-secondary)]',
         'shadow-[var(--rh-shadow-card)] backdrop-blur-sm outline-none',
         'transition-[border-color,background-color,color,transform,box-shadow] duration-150 motion-reduce:transition-none',
@@ -351,6 +387,15 @@ export function ScrollButton({
       )}
       {...props}
     >
+      {showStreamingPill && (
+        <span
+          data-testid="agent-scroll-new-output"
+          className="inline-flex items-center gap-1.5 text-[var(--rh-agent-text)]"
+        >
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-agent)]" />
+          <span>{streamingLabel}</span>
+        </span>
+      )}
       <ChevronDownIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
     </button>
   );

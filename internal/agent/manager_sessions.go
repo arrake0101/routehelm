@@ -43,9 +43,12 @@ func (m *Manager) ListSessions(ctx context.Context, filter SessionFilter) ([]Ses
 	if err != nil {
 		return nil, err
 	}
+	activeBySession := m.activeRunIDsBySession()
 	out := make([]SessionDTO, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, sessionRecordToDTO(r))
+		dto := sessionRecordToDTO(r)
+		dto.ActiveRunID = activeBySession[r.ID]
+		out = append(out, dto)
 	}
 	return out, nil
 }
@@ -72,10 +75,13 @@ func (m *Manager) GetSession(ctx context.Context, sessionID string) (SessionDeta
 		}
 		dtoMsgs = append(dtoMsgs, messageRecordToDTO(msg))
 	}
+	activeRunID := m.activeRunIDForSession(sessionID)
+	dto := sessionRecordToDTO(rec)
+	dto.ActiveRunID = activeRunID
 	return SessionDetail{
-		Session:     sessionRecordToDTO(rec),
+		Session:     dto,
 		Messages:    dtoMsgs,
-		ActiveRunID: m.activeRunIDForSession(sessionID),
+		ActiveRunID: activeRunID,
 	}, nil
 }
 
@@ -201,6 +207,28 @@ func (m *Manager) ForkSession(ctx context.Context, sessionID, messageID, newTitl
 	}
 	m.emit("agent:session", map[string]any{"action": "forked", "session": sessionRecordToDTO(rec)})
 	return m.GetSession(ctx, rec.ID)
+}
+
+func (m *Manager) activeRunIDsBySession() map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.activeRuns) == 0 {
+		return nil
+	}
+	bestBySession := make(map[string]*activeRun, len(m.activeRuns))
+	for _, ar := range m.activeRuns {
+		if ar == nil || ar.sessionID == "" {
+			continue
+		}
+		if prev := bestBySession[ar.sessionID]; prev == nil || ar.createdSeq > prev.createdSeq {
+			bestBySession[ar.sessionID] = ar
+		}
+	}
+	out := make(map[string]string, len(bestBySession))
+	for sid, ar := range bestBySession {
+		out[sid] = ar.id
+	}
+	return out
 }
 
 func (m *Manager) activeRunIDForSession(sessionID string) string {

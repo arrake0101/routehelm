@@ -4,6 +4,7 @@ import {
   CheckIcon,
   HistoryIcon,
   Maximize2Icon,
+  Minimize2Icon,
   PencilIcon,
   PlusIcon,
   Settings2Icon,
@@ -14,6 +15,7 @@ import type * as React from 'react';
 import { Alert, Badge, Button, Input } from '@/components/ui';
 import { translate } from '@/lib/i18n';
 import { toStrictAsciiMono } from '@/lib/runbook-utils';
+import { isImeComposingKeyEvent } from './agentSessionStore';
 
 export interface AgentDrawerHeaderProps {
   isWorkspace: boolean;
@@ -24,9 +26,12 @@ export interface AgentDrawerHeaderProps {
   editingTitle: boolean;
   titleDraft: string;
   renamingTitle: boolean;
+  compacting?: boolean;
   titleInputRef: React.RefObject<HTMLInputElement | null>;
   hideDesktopNewChat: boolean;
+  hideDesktopHistoryToggle?: boolean;
   mobileHeaderLeft?: React.ReactNode;
+  desktopHeaderLeft?: React.ReactNode;
   unreadCron: number;
   resolvedActiveFlow: { id: string; name: string } | null;
   rescueContext: { flowSlug: string; flowRunId?: string; flowStepId?: string } | null;
@@ -38,6 +43,8 @@ export interface AgentDrawerHeaderProps {
   onCancelInlineRename: () => void;
   onCommitInlineRename: () => void;
   onStartNewChat: () => void;
+  onCompactActive?: () => void;
+  onDismissExportBanner?: () => void;
   onExpandToWorkspace?: () => void;
   onClose: () => void;
   onDismissRescueContext: () => void;
@@ -53,9 +60,12 @@ export function AgentDrawerHeader({
   editingTitle,
   titleDraft,
   renamingTitle,
+  compacting = false,
   titleInputRef,
   hideDesktopNewChat,
+  hideDesktopHistoryToggle = false,
   mobileHeaderLeft,
+  desktopHeaderLeft,
   unreadCron,
   resolvedActiveFlow,
   rescueContext,
@@ -67,12 +77,23 @@ export function AgentDrawerHeader({
   onCancelInlineRename,
   onCommitInlineRename,
   onStartNewChat,
+  onCompactActive,
+  onDismissExportBanner,
   onExpandToWorkspace,
   onClose,
   onDismissRescueContext,
   onOpenAgentSettings,
 }: AgentDrawerHeaderProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
+
+  const handleTitleBlur = () => {
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === headerTitle.trim()) {
+      onCancelInlineRename();
+      return;
+    }
+    onCommitInlineRename();
+  };
 
   return (
     <>
@@ -97,7 +118,10 @@ export function AgentDrawerHeader({
               <ArrowLeftIcon className="h-3.5 w-3.5" />
             </Button>
           ) : isWorkspace ? (
-            mobileHeaderLeft ?? null
+            <>
+              {mobileHeaderLeft ?? null}
+              {desktopHeaderLeft ?? null}
+            </>
           ) : (
             <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--rh-agent)]" />
           )}
@@ -109,13 +133,15 @@ export function AgentDrawerHeader({
               aria-label={t('core.agent.history.renameInputLabel')}
               data-testid="agent-session-title-input"
               onChange={(e) => onTitleDraftChange(e.target.value)}
-              onBlur={onCancelInlineRename}
+              onBlur={handleTitleBlur}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === 'Enter') {
                   e.preventDefault();
                   onCommitInlineRename();
                 } else if (e.key === 'Escape') {
                   e.preventDefault();
+                  e.stopPropagation();
                   onCancelInlineRename();
                 }
               }}
@@ -170,7 +196,35 @@ export function AgentDrawerHeader({
               </Button>
             </>
           ) : isWorkspace ? (
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {view === 'chat' && activeSessionId && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('core.agent.drawer.renameTitle')}
+                  title={t('core.agent.drawer.renameTitle')}
+                  data-testid="agent-rename-session-btn"
+                  onClick={onStartInlineRename}
+                  className="h-7 w-7 text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
+                >
+                  <PencilIcon className="h-3.5 w-3.5" />
+                </Button>
+              )}
+              {view === 'chat' && activeSessionId && onCompactActive && (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={compacting}
+                  aria-label={t('core.agent.drawer.compact')}
+                  title={t('core.agent.drawer.compact')}
+                  data-testid="agent-compact-context-btn"
+                  onClick={onCompactActive}
+                  className="h-7 gap-1 px-2 text-[11.5px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
+                >
+                  <Minimize2Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="hidden lg:inline">{t('core.agent.drawer.compact')}</span>
+                </Button>
+              )}
               <button
                 type="button"
                 aria-label={t('core.agent.drawer.newChat')}
@@ -188,7 +242,9 @@ export function AgentDrawerHeader({
                 aria-label={t('core.agent.drawer.history')}
                 data-testid="agent-history-toggle-btn"
                 onClick={() => onSetView((v) => (v === 'history' ? 'chat' : 'history'))}
-                className={`relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[12px] font-normal transition-colors ${
+                className={`${
+                  hideDesktopHistoryToggle && view !== 'history' ? 'md:hidden ' : ''
+                }relative inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[12px] font-normal transition-colors ${
                   view === 'history'
                     ? 'border-[var(--rh-border-strong)] bg-[var(--rh-bg-muted)] text-[var(--rh-text-primary)]'
                     : 'border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
@@ -213,16 +269,31 @@ export function AgentDrawerHeader({
                   variant="ghost"
                   disabled={!activeSessionId}
                   aria-label={t('core.agent.drawer.renameTitle')}
+                  title={t('core.agent.drawer.renameTitle')}
                   data-testid="agent-rename-session-btn"
                   onClick={onStartInlineRename}
                 >
                   <PencilIcon className="h-3.5 w-3.5" />
                 </Button>
               )}
+              {view === 'chat' && activeSessionId && onCompactActive && (
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  disabled={compacting}
+                  aria-label={t('core.agent.drawer.compact')}
+                  title={t('core.agent.drawer.compact')}
+                  data-testid="agent-compact-context-btn"
+                  onClick={onCompactActive}
+                >
+                  <Minimize2Icon className="h-3.5 w-3.5" />
+                </Button>
+              )}
               <Button
                 size="icon"
                 variant="ghost"
                 aria-label={t('core.agent.drawer.newChat')}
+                title={t('core.agent.drawer.newChat')}
                 data-testid="agent-new-chat-btn"
                 onClick={onStartNewChat}
               >
@@ -232,6 +303,7 @@ export function AgentDrawerHeader({
                 size="icon"
                 variant={view === 'history' ? 'agent' : 'ghost'}
                 aria-label={t('core.agent.drawer.history')}
+                title={t('core.agent.drawer.history')}
                 data-testid="agent-history-toggle-btn"
                 onClick={() => onSetView((v) => (v === 'history' ? 'chat' : 'history'))}
                 className="relative"
@@ -261,6 +333,7 @@ export function AgentDrawerHeader({
                 size="icon"
                 variant="ghost"
                 aria-label={t('core.agent.drawer.close')}
+                title={t('core.agent.drawer.close')}
                 data-testid="agent-close-btn"
                 onClick={onClose}
               >
@@ -322,16 +395,41 @@ export function AgentDrawerHeader({
       )}
 
       {exportBanner && (
-        <div className={isWorkspace ? 'mx-auto w-full max-w-[680px] shrink-0 px-5 pt-2' : 'shrink-0 px-2.5 pt-2'}>
-          <Alert variant="success" className="py-1 text-[11px]" data-testid="agent-export-alert">
-            {exportBanner}
+        <div
+          className={
+            isWorkspace
+              ? 'mx-auto w-full max-w-[780px] shrink-0 px-5 pt-2'
+              : 'shrink-0 px-2.5 pt-2'
+          }
+        >
+          <Alert
+            variant="success"
+            className="flex items-center justify-between gap-2 py-1 pr-1.5 pl-2.5 text-[11px]"
+            data-testid="agent-export-alert"
+          >
+            <span className="min-w-0 truncate">{exportBanner}</span>
+            {onDismissExportBanner && (
+              <button
+                type="button"
+                aria-label={t('agent.drawer.dismiss')}
+                data-testid="agent-export-dismiss-btn"
+                onClick={onDismissExportBanner}
+                className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+              >
+                <XIcon className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
           </Alert>
         </div>
       )}
 
       {view === 'chat' && showOfflineModelBanner && (
         <div
-          className={isWorkspace ? 'mx-auto w-full max-w-[680px] shrink-0 px-5 pt-2' : 'shrink-0 px-2.5 pt-2'}
+          className={
+            isWorkspace
+              ? 'mx-auto w-full max-w-[780px] shrink-0 px-5 pt-2'
+              : 'shrink-0 px-2.5 pt-2'
+          }
           data-testid="agent-offline-model-banner"
         >
           <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)] px-2.5 py-1.5 text-[11px] text-[var(--rh-warning)]">

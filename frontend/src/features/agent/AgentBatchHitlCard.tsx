@@ -1,12 +1,15 @@
 import {
   AlertTriangleIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   PlayIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
+import { useState } from 'react';
 import { Badge, Button, Checkbox } from '@/components/ui';
 import { hasCjk, translate, translateWithFallback } from '@/lib/i18n';
 import { toStrictAsciiMono } from '@/lib/runbook-utils';
@@ -43,7 +46,8 @@ export function AgentBatchHitlCard({
   onContinueTruncated,
   onDismissTruncated,
 }: AgentBatchHitlCardProps): React.ReactElement {
-  const t = (k: string) => translate(locale, k);
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   const selectedItems = pendingBatchApprovals.filter(
     (p) => p.approvalId && !batchExcludedIds.has(p.approvalId),
@@ -51,197 +55,286 @@ export function AgentBatchHitlCard({
   const selectedIds = selectedItems
     .map((p) => p.approvalId)
     .filter((id): id is string => Boolean(id));
+  const totalCount = pendingBatchApprovals.length;
+  const isSubset = selectedIds.length > 0 && selectedIds.length < totalCount;
   const allSelectedAreL1SessionGrantable =
     selectedItems.length > 0 &&
     selectedItems.every((p) => p.riskTier === 'L1' && Boolean(p.canGrantSessionHost));
   const hasAnyL2 = pendingBatchApprovals.some((p) => p.riskTier === 'L2');
 
+  const toggleExpand = (aid: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(aid)) next.delete(aid);
+      else next.add(aid);
+      return next;
+    });
+  };
+
+  const renderDetailBlock = (item: ExtendedHitlPart) => {
+    const lines: string[] = [];
+    const cmd = (item.editedCommand || item.command || '').trim();
+    if (cmd) lines.push(cmd);
+    if (item.remotePath) lines.push(`path: ${item.remotePath}`);
+    if (item.hostIds && item.hostIds.length > 0) lines.push(`hosts: ${item.hostIds.join(', ')}`);
+    if (item.connectorPreview?.url) {
+      const method = (item.connectorPreview.method || 'GET').toUpperCase();
+      lines.push(`${method} ${item.connectorPreview.url}`);
+    }
+    if (item.connectorPreview?.bodyPreview) {
+      lines.push(item.connectorPreview.bodyPreview);
+    }
+    if (item.diffCard?.diffs && item.diffCard.diffs.length > 0) {
+      for (const ch of item.diffCard.diffs.slice(0, 6)) {
+        lines.push(`${ch.path}: ${String(ch.oldValue ?? '')} -> ${String(ch.newValue ?? '')}`);
+      }
+    } else if (item.diffCard?.unifiedDiff) {
+      lines.push(item.diffCard.unifiedDiff);
+    }
+    if (lines.length === 0) return null;
+    const text = lines.join('\n');
+    const cjk = hasCjk(text);
+    return (
+      <div
+        data-testid={`agent-batch-hitl-detail-${item.approvalId}`}
+        className={`mt-1.5 max-h-[120px] overflow-auto rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2 py-1.5 text-[10.5px] whitespace-pre-wrap break-all text-[var(--rh-text-secondary)] ${
+          cjk ? '' : 'mono'
+        }`}
+      >
+        {cjk ? text : toStrictAsciiMono(text)}
+      </div>
+    );
+  };
+
+  const hasDetailContent = (item: ExtendedHitlPart): boolean =>
+    Boolean(
+      (item.editedCommand || item.command || '').trim() ||
+        item.remotePath ||
+        (item.hostIds && item.hostIds.length > 0) ||
+        item.connectorPreview?.url ||
+        item.connectorPreview?.bodyPreview ||
+        (item.diffCard?.diffs && item.diffCard.diffs.length > 0) ||
+        Boolean(item.diffCard?.unifiedDiff),
+    );
+
   return (
     <>
       {pendingBatchApprovals.length >= 2 && (
-        <div
-          data-testid="agent-batch-hitl-card"
-          className={
-            isWorkspace
-              ? 'mx-auto mb-2 flex w-full max-w-[680px] shrink-0 flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)]'
-              : 'mx-2.5 mb-1.5 flex shrink-0 flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)]'
-          }
-        >
-          <div className="flex min-w-0 items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
-              <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-agent)]" />
-              <span className="truncate">
-                {translateWithFallback(
-                  locale,
-                  'core.agent.hitl.batchTitle',
-                  '本轮待执行清单（{count} 项）',
-                  'Pending Action Queue ({count})',
-                  { count: pendingBatchApprovals.length },
-                )}
-              </span>
+        <div className={isWorkspace ? 'mx-auto w-full max-w-[780px] shrink-0 px-5 pb-2' : 'shrink-0 px-2.5 pb-1.5'}>
+          <div
+            data-testid="agent-batch-hitl-card"
+            className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)]"
+          >
+            <div className="flex min-w-0 items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
+                <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-agent)]" />
+                <span className="truncate">
+                  {translateWithFallback(
+                    locale,
+                    'core.agent.hitl.batchTitle',
+                    '本轮待执行清单（{count} 项）',
+                    'Pending Action Queue ({count})',
+                    { count: totalCount },
+                  )}
+                </span>
+              </div>
+              <Badge variant={hasAnyL2 ? 'danger' : 'warning'} className="mono shrink-0 text-[10px]">
+                {selectedIds.length}/{totalCount}
+              </Badge>
             </div>
-            <Badge variant={hasAnyL2 ? 'danger' : 'warning'} className="mono shrink-0 text-[10px]">
-              {selectedIds.length}/{pendingBatchApprovals.length}
-            </Badge>
-          </div>
 
-          <div className="flex max-h-[156px] flex-col gap-1 overflow-y-auto pr-0.5">
-            {pendingBatchApprovals.map((item) => {
-              const aid = item.approvalId ?? '';
-              const checked = !batchExcludedIds.has(aid);
-              const tier = item.riskTier;
-              const cmdPreview = (item.editedCommand || item.command || item.remotePath || '').trim();
-              const cmdHasCjk = hasCjk(cmdPreview);
-              return (
-                <label
-                  key={aid}
-                  data-testid={`agent-batch-hitl-item-${aid}`}
-                  className="flex min-w-0 cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 px-2 py-1.5"
-                >
-                  <Checkbox
-                    checked={checked}
-                    disabled={batchBusy}
-                    aria-label={item.summary || aid}
-                    data-testid={`agent-batch-hitl-check-${aid}`}
-                    onCheckedChange={(next) => onToggleBatchItem(aid, Boolean(next))}
-                    className="mt-0.5 shrink-0"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex min-w-0 items-center justify-between gap-1.5">
-                      <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-primary)]">
-                        {item.summary || String(item.approvalKind || aid)}
-                      </span>
-                      {(tier === 'L1' || tier === 'L2') && (
-                        <Badge
-                          variant={tier === 'L2' ? 'danger' : 'warning'}
-                          className="mono shrink-0 px-1 py-0 text-[10px]"
-                        >
-                          {tier}
-                        </Badge>
-                      )}
-                    </div>
-                    {cmdPreview && (
-                      <div
-                        className={
-                          cmdHasCjk
-                            ? 'mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
-                            : 'mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
-                        }
-                      >
-                        {cmdHasCjk ? cmdPreview : toStrictAsciiMono(cmdPreview)}
+            <div className="flex max-h-[200px] flex-col gap-1 overflow-y-auto pr-0.5">
+              {pendingBatchApprovals.map((item) => {
+                const aid = item.approvalId ?? '';
+                const checked = !batchExcludedIds.has(aid);
+                const tier = item.riskTier;
+                const cmdPreview = (item.editedCommand || item.command || item.remotePath || '').trim();
+                const cmdHasCjk = hasCjk(cmdPreview);
+                const canExpand = hasDetailContent(item);
+                const isExpanded = expandedIds.has(aid);
+                return (
+                  <div
+                    key={aid}
+                    data-testid={`agent-batch-hitl-item-${aid}`}
+                    className="flex min-w-0 flex-col rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 px-2 py-1.5"
+                  >
+                    <div className="flex min-w-0 items-start gap-2">
+                      <Checkbox
+                        checked={checked}
+                        disabled={batchBusy}
+                        aria-label={item.summary || aid}
+                        data-testid={`agent-batch-hitl-check-${aid}`}
+                        onCheckedChange={(next) => onToggleBatchItem(aid, Boolean(next))}
+                        className="mt-0.5 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center justify-between gap-1.5">
+                          <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-primary)]">
+                            {item.summary || String(item.approvalKind || aid)}
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {(tier === 'L1' || tier === 'L2') && (
+                              <Badge
+                                variant={tier === 'L2' ? 'danger' : 'warning'}
+                                className="mono shrink-0 px-1 py-0 text-[10px]"
+                              >
+                                {tier}
+                              </Badge>
+                            )}
+                            {canExpand && (
+                              <button
+                                type="button"
+                                data-testid={`agent-batch-hitl-expand-${aid}`}
+                                onClick={() => toggleExpand(aid)}
+                                className="inline-flex h-5 cursor-pointer items-center gap-0.5 rounded px-1 text-[10.5px] text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]"
+                              >
+                                <span>
+                                  {isExpanded
+                                    ? t('agent.hitl.batchCollapseDetail')
+                                    : t('agent.hitl.batchExpandDetail')}
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronUpIcon className="h-3 w-3" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDownIcon className="h-3 w-3" aria-hidden="true" />
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {!isExpanded && cmdPreview && (
+                          <div
+                            className={
+                              cmdHasCjk
+                                ? 'mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
+                                : 'mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
+                            }
+                          >
+                            {cmdHasCjk ? cmdPreview : toStrictAsciiMono(cmdPreview)}
+                          </div>
+                        )}
+                        {isExpanded && renderDetailBlock(item)}
                       </div>
-                    )}
+                    </div>
                   </div>
-                </label>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--rh-border-subtle)] pt-2">
-            <Button
-              type="button"
-              size="xs"
-              variant="danger"
-              disabled={batchBusy || selectedIds.length === 0}
-              data-testid="agent-batch-hitl-reject-btn"
-              onClick={() => onBatchReject(selectedIds)}
-            >
-              <XIcon className="h-3 w-3" />
-              <span>
-                {translateWithFallback(locale, 'core.agent.hitl.rejectAll', '全部拒绝', 'Reject All')}
-              </span>
-            </Button>
-            {allSelectedAreL1SessionGrantable ? (
-              <>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={batchBusy || selectedIds.length === 0}
-                  data-testid="agent-batch-hitl-approve-btn"
-                  data-cta-tier="secondary"
-                  onClick={() => onBatchApprove(selectedIds, false)}
-                >
-                  <CheckIcon className="h-3 w-3" />
-                  <span>{t('core.agent.hitl.approveOnceSecondary')}</span>
-                </Button>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="primary"
-                  disabled={batchBusy || selectedIds.length === 0}
-                  data-testid="agent-batch-hitl-grant-session-btn"
-                  data-cta-tier="primary"
-                  onClick={() => onBatchApprove(selectedIds, true)}
-                >
-                  <ShieldCheckIcon className="h-3 w-3" />
-                  <span>{t('core.agent.hitl.grantSessionHostPrimary')}</span>
-                </Button>
-              </>
-            ) : (
+            <div className="flex flex-wrap items-center justify-end gap-1.5 border-t border-[var(--rh-border-subtle)] pt-2">
               <Button
                 type="button"
                 size="xs"
-                variant="agent"
+                variant="danger"
                 disabled={batchBusy || selectedIds.length === 0}
-                data-testid="agent-batch-hitl-approve-btn"
-                data-cta-tier="primary"
-                onClick={() => onBatchApprove(selectedIds, false)}
+                data-testid="agent-batch-hitl-reject-btn"
+                onClick={() => onBatchReject(selectedIds)}
               >
-                <CheckIcon className="h-3 w-3" />
+                <XIcon className="h-3 w-3" />
                 <span>
-                  {translateWithFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
+                  {isSubset
+                    ? t('agent.hitl.batchRejectSelected', {
+                        selected: selectedIds.length,
+                        total: totalCount,
+                      })
+                    : translateWithFallback(locale, 'core.agent.hitl.rejectAll', '全部拒绝', 'Reject All')}
                 </span>
               </Button>
-            )}
+              {allSelectedAreL1SessionGrantable ? (
+                <>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={batchBusy || selectedIds.length === 0}
+                    data-testid="agent-batch-hitl-approve-btn"
+                    data-cta-tier="secondary"
+                    onClick={() => onBatchApprove(selectedIds, false)}
+                  >
+                    <CheckIcon className="h-3 w-3" />
+                    <span>{t('core.agent.hitl.approveOnceSecondary')}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="primary"
+                    disabled={batchBusy || selectedIds.length === 0}
+                    data-testid="agent-batch-hitl-grant-session-btn"
+                    data-cta-tier="primary"
+                    onClick={() => onBatchApprove(selectedIds, true)}
+                  >
+                    <ShieldCheckIcon className="h-3 w-3" />
+                    <span>{t('core.agent.hitl.grantSessionHostPrimary')}</span>
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="agent"
+                  disabled={batchBusy || selectedIds.length === 0}
+                  data-testid="agent-batch-hitl-approve-btn"
+                  data-cta-tier="primary"
+                  onClick={() => onBatchApprove(selectedIds, false)}
+                >
+                  <CheckIcon className="h-3 w-3" />
+                  <span>
+                    {isSubset
+                      ? t('agent.hitl.batchApproveSelected', {
+                          selected: selectedIds.length,
+                          total: totalCount,
+                        })
+                      : translateWithFallback(locale, 'core.agent.hitl.approveAll', '全部批准', 'Approve All')}
+                  </span>
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {showTruncatedBanner && truncatedNotice && (
-        <div
-          data-testid="agent-truncated-banner"
-          className={
-            isWorkspace
-              ? 'mx-auto mb-2 flex w-full max-w-[680px] shrink-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]'
-              : 'mx-2.5 mb-1.5 flex shrink-0 items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]'
-          }
-        >
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
-            <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
-            <span className="min-w-0 flex-1 leading-snug">
-              {truncatedNotice.stopReason === 'max_tool_rounds'
-                ? t('agent.truncated.maxRoundsTitle')
-                : t('agent.truncated.lengthTitle')}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            <Button
-              type="button"
-              size="xs"
-              variant="primary"
-              data-testid="agent-continue-truncated-btn"
-              onClick={() =>
-                onContinueTruncated(
-                  isZhLocaleFlag
-                    ? '请继续刚才未完成的内容。'
-                    : 'Please continue from where you left off.',
-                )
-              }
-            >
-              <PlayIcon className="h-2.5 w-2.5" />
-              <span>{t('agent.truncated.continueBtn')}</span>
-            </Button>
-            <Button
-              type="button"
-              size="icon"
-              variant="ghost"
-              aria-label={t('core.agent.drawer.close')}
-              onClick={onDismissTruncated}
-              className="h-5 w-5"
-            >
-              <XIcon className="h-3 w-3" />
-            </Button>
+        <div className={isWorkspace ? 'mx-auto w-full max-w-[780px] shrink-0 px-5 pb-2' : 'shrink-0 px-2.5 pb-1.5'}>
+          <div
+            data-testid="agent-truncated-banner"
+            className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning-border)] bg-[var(--rh-warning-soft)]/55 px-2.5 py-1.5 text-[11px] text-[var(--rh-text-primary)]"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
+              <span className="min-w-0 flex-1 leading-snug">
+                {truncatedNotice.stopReason === 'max_tool_rounds'
+                  ? t('agent.truncated.maxRoundsTitle')
+                  : t('agent.truncated.lengthTitle')}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <Button
+                type="button"
+                size="xs"
+                variant="primary"
+                data-testid="agent-continue-truncated-btn"
+                onClick={() =>
+                  onContinueTruncated(
+                    isZhLocaleFlag
+                      ? '请继续刚才未完成的内容。'
+                      : 'Please continue from where you left off.',
+                  )
+                }
+              >
+                <PlayIcon className="h-2.5 w-2.5" />
+                <span>{t('agent.truncated.continueBtn')}</span>
+              </Button>
+              <Button
+                type="button"
+                size="icon"
+                variant="ghost"
+                aria-label={t('core.agent.drawer.close')}
+                onClick={onDismissTruncated}
+                className="h-5 w-5"
+              >
+                <XIcon className="h-3 w-3" />
+              </Button>
+            </div>
           </div>
         </div>
       )}

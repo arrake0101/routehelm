@@ -1,4 +1,10 @@
-import { CheckIcon, CopyIcon, CornerUpLeftIcon, GitBranchIcon } from 'lucide-react';
+import {
+  CheckIcon,
+  CopyIcon,
+  CornerUpLeftIcon,
+  GitBranchIcon,
+  RefreshCwIcon,
+} from 'lucide-react';
 import type * as React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { Button, MessageAction, MessageActions } from '@/components/ui';
@@ -10,22 +16,21 @@ export interface MessageActionBarProps {
   locale: string;
   streaming: boolean;
   isOlderTurn: boolean;
+  showRegenerate?: boolean;
   onCopy: (text: string) => void;
+  onRegenerate?: (message: UIMessage) => void;
   onRewind: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
 }
 
-/**
- * MessageActionBar — authentic prompt-kit MessageActions + MessageAction toolbar
- * with Copy, Rewind & Edit (moves turn back to composer & truncates later history),
- * and Fork here (`从此分叉`, preserved per #253), plus strict-ASCII model/latency metadata.
- */
 export function MessageActionBar({
   message,
   locale,
   streaming,
   isOlderTurn,
+  showRegenerate = false,
   onCopy,
+  onRegenerate,
   onRewind,
   onFork,
 }: MessageActionBarProps): React.ReactElement {
@@ -90,6 +95,23 @@ export function MessageActionBar({
             <span>{copied ? t('core.agent.action.copied') : t('core.agent.action.copy')}</span>
           </Button>
         </MessageAction>
+
+        {showRegenerate && onRegenerate && (
+          <MessageAction tooltip={t('agent.msg.regenerate')}>
+            <Button
+              size="xs"
+              variant="ghost"
+              disabled={streaming}
+              aria-label={`${t('agent.msg.regenerate')} ${message.id}`}
+              data-testid={`agent-msg-regenerate-${message.id}`}
+              onClick={() => onRegenerate(message)}
+              className="h-5 gap-1 rounded-[var(--rh-radius-sm)] px-1.5 text-[10.5px]"
+            >
+              <RefreshCwIcon className="h-3 w-3 shrink-0" />
+              <span>{t('agent.msg.regenerate')}</span>
+            </Button>
+          </MessageAction>
+        )}
 
         <MessageAction tooltip={t('core.agent.action.rewindTooltip')}>
           <Button

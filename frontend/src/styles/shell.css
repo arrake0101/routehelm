@@ -432,10 +432,11 @@ html, body {
   }
 }
 
-/* Right 376px Agent Drawer */
 .rh-drawer {
-  width: var(--rh-drawer-w);
-  min-width: var(--rh-drawer-w);
+  position: relative;
+  width: var(--rh-drawer-live-w, var(--rh-drawer-w));
+  min-width: 340px;
+  max-width: 680px;
   background: var(--rh-bg-surface);
   border-left: 1px solid var(--rh-border-subtle);
   display: flex;
@@ -443,6 +444,31 @@ html, body {
   min-height: 0;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+.rh-drawer.is-hidden {
+  display: none !important;
+}
+
+.rh-drawer-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 6px;
+  cursor: col-resize;
+  z-index: 25;
+  background: transparent;
+  transition: background-color 0.14s ease;
+}
+
+.rh-drawer-resize-handle:hover,
+.rh-drawer-resize-handle[data-dragging='true'] {
+  background: var(--rh-primary-border);
+}
+
+.rh-drawer-backdrop {
+  display: none;
 }
 
 /* Bottom Global Live Log Bar */
@@ -788,8 +814,7 @@ html, body {
     min-height: calc(100vh - var(--rh-titlebar-h));
   }
   .rh-settings-nav,
-  .rh-tree,
-  .rh-drawer {
+  .rh-tree {
     width: 100%;
     min-width: 0;
     max-width: 100%;
@@ -797,6 +822,38 @@ html, body {
     border-right: none;
     border-left: none;
     border-bottom: 1px solid var(--rh-border-subtle);
+  }
+  .rh-drawer:not(.is-primary-stage) {
+    position: fixed;
+    top: var(--rh-titlebar-h);
+    right: 0;
+    bottom: 0;
+    width: min(var(--rh-drawer-live-w, 420px), 92vw);
+    min-width: 0;
+    max-width: 92vw;
+    z-index: 45;
+    border-left: 1px solid var(--rh-border-default);
+    border-bottom: none;
+    box-shadow: var(--rh-shadow-modal);
+    overflow: hidden;
+  }
+  .rh-drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: var(--rh-titlebar-h) 0 0 0;
+    z-index: 44;
+    background: rgba(0, 0, 0, 0.25);
+    border: none;
+    padding: 0;
+    cursor: default;
+  }
+  .rh-drawer-resize-handle {
+    display: none;
+  }
+  .rh-drawer.is-primary-stage {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
   }
   .rh-tree {
     max-height: 260px;
@@ -909,8 +966,8 @@ select.rh-inline-select option,
 }
 
 .rh-conv-sidebar {
-  width: 232px;
-  min-width: 232px;
+  width: 264px;
+  min-width: 264px;
   background: var(--rh-bg-subtle);
   border-right: 1px solid var(--rh-border-subtle);
   display: flex;
@@ -919,6 +976,15 @@ select.rh-inline-select option,
   min-height: 0;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+.rh-conv-sidebar.is-collapsed {
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  border-right-width: 0;
+  overflow: hidden;
+  display: none;
 }
 
 .rh-conv-stage {
@@ -931,10 +997,10 @@ select.rh-inline-select option,
   background: var(--rh-bg-canvas);
 }
 
-/* Full-width stage overrides inside AgentDrawer when rendered as Primary Workspace */
 .rh-drawer.is-primary-stage {
   width: 100%;
   min-width: 0;
+  max-width: none;
   flex: 1;
   border-left: none;
   background: var(--rh-bg-canvas);

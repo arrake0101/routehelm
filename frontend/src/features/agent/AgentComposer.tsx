@@ -1,6 +1,8 @@
 import {
   AlertTriangleIcon,
   ArrowUpIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   ListOrderedIcon,
   ListPlusIcon,
   Loader2Icon,
@@ -116,6 +118,7 @@ export interface AgentComposerProps {
   onSendQueuedNow?: (queueId: string) => void;
   /** Pull a queued item back into the composer for editing */
   onEditQueued?: (queueId: string) => void;
+  onMoveQueued?: (queueId: string, direction: 'up' | 'down') => void;
   onRemoveQueued?: (queueId: string) => void;
   onClearQueue?: () => void;
   /** Manually send the head queued item when idle/paused */
@@ -163,6 +166,7 @@ function AgentComposerImpl({
   onSteerNow,
   onSendQueuedNow,
   onEditQueued,
+  onMoveQueued,
   onRemoveQueued,
   onClearQueue,
   onSendNextQueued,
@@ -189,6 +193,7 @@ function AgentComposerImpl({
     result: AirlockPreviewResult;
   } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const mentionOptionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const isComposingRef = useRef(false);
   const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -492,6 +497,11 @@ function AgentComposerImpl({
   const clampedSlashIdx =
     slashCandidates.length > 0 ? Math.min(slashIndex, slashCandidates.length - 1) : 0;
 
+  useEffect(() => {
+    if (mentionQuery === null || mentionCandidates.length === 0) return;
+    mentionOptionRefs.current[clampedMentionIdx]?.scrollIntoView?.({ block: 'nearest' });
+  }, [mentionQuery, clampedMentionIdx, mentionCandidates.length]);
+
   const executeSlashCommand = (cmd: string) => {
     if (streaming || sending) return;
     if (!isControlled) {
@@ -552,7 +562,7 @@ function AgentComposerImpl({
       }
       data-testid="agent-composer"
     >
-      <div className={isWorkspace ? 'relative mx-auto w-full max-w-[680px]' : 'relative'}>
+      <div className={isWorkspace ? 'relative mx-auto w-full max-w-[780px]' : 'relative'}>
       {canDistillSession && !streaming && !sending && (
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
           <button
@@ -580,10 +590,22 @@ function AgentComposerImpl({
           role="listbox"
           aria-label={translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
           data-testid="agent-slash-popover"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            cancelMentionBlurTimer();
+          }}
           className="absolute right-0 bottom-full left-0 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
         >
-          <div className="px-2 py-1 text-[11px] font-medium text-[var(--rh-text-muted)]">
-            {translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}
+          <div className="flex items-center justify-between gap-2 px-2 py-1 text-[11px] font-medium text-[var(--rh-text-muted)]">
+            <span>{translateWithFallback(locale, 'core.agent.slash.title', '快捷命令', 'Slash command')}</span>
+            {isActiveRun && (
+              <span
+                data-testid="agent-slash-busy-hint"
+                className="text-[10.5px] text-[var(--rh-warning)]"
+              >
+                {t('agent.composer.slashBusyHint')}
+              </span>
+            )}
           </div>
           <div className="flex flex-col gap-0.5">
             {slashCandidates.map((cand, idx) => {
@@ -594,16 +616,22 @@ function AgentComposerImpl({
                   type="button"
                   role="option"
                   aria-selected={highlighted}
+                  aria-disabled={isActiveRun}
+                  disabled={isActiveRun}
                   data-testid={cand.testId}
                   onMouseEnter={() => setSlashIndex(idx)}
                   onMouseDown={(e) => {
                     e.preventDefault();
-                    executeSlashCommand(cand.command);
+                    if (!isActiveRun) {
+                      executeSlashCommand(cand.command);
+                    }
                   }}
-                  className={`flex w-full cursor-pointer items-start gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-2 text-left text-[12px] transition-colors motion-reduce:transition-none ${
-                    highlighted
-                      ? 'bg-[var(--rh-primary-soft)]'
-                      : 'hover:bg-[var(--rh-bg-subtle)]'
+                  className={`flex w-full items-start gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-2 text-left text-[12px] transition-colors motion-reduce:transition-none ${
+                    isActiveRun
+                      ? 'cursor-not-allowed opacity-55'
+                      : highlighted
+                        ? 'cursor-pointer bg-[var(--rh-primary-soft)]'
+                        : 'cursor-pointer hover:bg-[var(--rh-bg-subtle)]'
                   }`}
                 >
                   <span className="mono shrink-0 font-semibold text-[var(--rh-brand-text)]">
@@ -623,6 +651,10 @@ function AgentComposerImpl({
           role="listbox"
           aria-label={t('core.agent.composer.mentionTitle')}
           data-testid="agent-mention-popover"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            cancelMentionBlurTimer();
+          }}
           className="absolute right-0 bottom-full left-0 z-40 mb-1.5 overflow-hidden rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] p-1.5 shadow-[var(--rh-shadow-modal)]"
         >
           <div className="px-2 py-1 text-[11px] font-medium text-[var(--rh-text-muted)]">
@@ -639,11 +671,15 @@ function AgentComposerImpl({
                 return (
                   <button
                     key={cand.ref.id}
+                    ref={(el) => {
+                      mentionOptionRefs.current[idx] = el;
+                    }}
                     type="button"
                     role="option"
                     aria-selected={highlighted}
                     aria-label={`${t('core.agent.composer.attachHost')} ${cand.ref.label}`}
                     data-testid={`agent-mention-option-${cand.ref.id}`}
+                    onMouseEnter={() => setMentionIndex(idx)}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       applyMention(cand);
@@ -745,6 +781,38 @@ function AgentComposerImpl({
                   </Badge>
                 )}
                 <div className="flex shrink-0 items-center gap-0.5">
+                  {onMoveQueued && queuedPrompts.length > 1 && (
+                    <>
+                      <PromptInputAction tooltip={t('agent.queue.moveUp')}>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={idx === 0}
+                          aria-label={t('agent.queue.moveUp')}
+                          data-testid={`agent-queue-move-up-${item.id}`}
+                          onClick={() => onMoveQueued(item.id, 'up')}
+                          className="h-5 w-5 text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                        >
+                          <ChevronUpIcon className="h-3 w-3" />
+                        </Button>
+                      </PromptInputAction>
+                      <PromptInputAction tooltip={t('agent.queue.moveDown')}>
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="ghost"
+                          disabled={idx === queuedPrompts.length - 1}
+                          aria-label={t('agent.queue.moveDown')}
+                          data-testid={`agent-queue-move-down-${item.id}`}
+                          onClick={() => onMoveQueued(item.id, 'down')}
+                          className="h-5 w-5 text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                        >
+                          <ChevronDownIcon className="h-3 w-3" />
+                        </Button>
+                      </PromptInputAction>
+                    </>
+                  )}
                   {onSendQueuedNow && (
                     <PromptInputAction tooltip={t('agent.queue.sendNowTooltip')}>
                       <Button
@@ -1029,6 +1097,7 @@ function AgentComposerImpl({
             if (showSlashMenu) {
               if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
                 setSlashDismissed(true);
                 return;
               }
@@ -1046,6 +1115,10 @@ function AgentComposerImpl({
               }
               if (e.key === 'Enter' || e.key === 'Tab') {
                 e.preventDefault();
+                if (isActiveRun) {
+                  setSlashDismissed(true);
+                  return;
+                }
                 const chosen = slashCandidates[clampedSlashIdx];
                 if (chosen) {
                   executeSlashCommand(chosen.command);
@@ -1056,6 +1129,7 @@ function AgentComposerImpl({
             if (mentionQuery !== null) {
               if (e.key === 'Escape') {
                 e.preventDefault();
+                e.stopPropagation();
                 setMentionQuery(null);
                 setMentionRange(null);
                 return;
@@ -1121,8 +1195,8 @@ function AgentComposerImpl({
           </div>
         )}
 
-        <PromptInputActions className="justify-between px-1 pt-1">
-          <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-1">
+        <PromptInputActions className="flex-wrap items-center justify-between gap-x-1.5 gap-y-1 px-1 pt-1">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
             <PromptInputAction tooltip={ctxOpen ? undefined : t('core.agent.composer.addContextTooltip')}>
               <Popover open={ctxOpen} onOpenChange={setCtxOpen}>
                 <PopoverTrigger
@@ -1255,9 +1329,15 @@ function AgentComposerImpl({
                 className="h-6 shrink-0 rounded-full bg-[var(--rh-agent-soft)] px-2 text-[11px] font-medium text-[var(--rh-agent-text)] hover:brightness-95"
               >
                 <ShieldCheckIcon className="h-3 w-3 shrink-0" />
-                <span>
-                  {t('core.agent.composer.capabilitiesBadge')} {activeCaps}/{totalCaps}
-                </span>
+                {isWorkspace ? (
+                  <span>
+                    {t('core.agent.composer.capabilitiesBadge')} {activeCaps}/{totalCaps}
+                  </span>
+                ) : (
+                  <span className="mono tnum">
+                    {activeCaps}/{totalCaps}
+                  </span>
+                )}
               </Button>
             </PromptInputAction>
           </div>

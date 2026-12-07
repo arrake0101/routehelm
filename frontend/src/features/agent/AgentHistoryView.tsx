@@ -1,22 +1,31 @@
 import {
   ArchiveIcon,
+  CheckIcon,
   DownloadIcon,
   ExternalLinkIcon,
-  Minimize2Icon,
+  GitForkIcon,
   PencilIcon,
   PinIcon,
   SearchIcon,
   Trash2Icon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Alert, Badge, Button, Input, ScrollArea, Separator } from '@/components/ui';
 import type { AgentSession, AgentSessionCategory } from '@/lib/agent-types';
 import type { HostRecord } from '@/lib/bridge';
 import { translate } from '@/lib/i18n';
+import {
+  formatSessionLocalTime,
+  groupAgentSessions,
+  isImeComposingKeyEvent,
+  type SessionTimeGroupKey,
+} from './agentSessionStore';
 
 export interface AgentHistoryViewProps {
   sessions: AgentSession[];
+  runningRunsBySession?: Record<string, string>;
   hosts?: HostRecord[];
   activeSessionId: string;
   unreadCronCount: number;
@@ -25,56 +34,74 @@ export interface AgentHistoryViewProps {
   showArchived?: boolean;
   compacting?: boolean;
   busySessionId?: string;
+  errorMessage?: string;
   locale: string;
   onSelectSession: (sessionId: string) => void;
   onCategoryChange: (cat: 'all' | AgentSessionCategory) => void;
   onSearchChange: (q: string) => void;
   onShowArchivedChange?: (showArchived: boolean) => void;
-  onCompactActive: () => void;
+  onCompactActive?: () => void;
   onPinToggle: (session: AgentSession) => void;
   onRename: (sessionId: string, newTitle: string) => void;
   onArchiveToggle: (session: AgentSession) => void;
   onDelete: (sessionId: string) => void;
   onExport: (sessionId: string, format: 'md' | 'json') => Promise<void>;
   onJumpBack: (session: AgentSession) => string | void | Promise<string | void>;
+  onDismissError?: () => void;
 }
 
-function toLocalYmd(date: Date): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+function groupHeadingLabel(key: SessionTimeGroupKey, locale: string): string {
+  switch (key) {
+    case 'pinned':
+      return translate(locale, 'agent.sidebar.groupPinned');
+    case 'today':
+      return translate(locale, 'core.agent.history.today');
+    case 'yesterday':
+      return translate(locale, 'agent.sidebar.groupYesterday');
+    case 'last7d':
+      return translate(locale, 'agent.sidebar.groupLast7d');
+    default:
+      return translate(locale, 'agent.sidebar.groupOlder');
+  }
 }
 
 export function AgentHistoryView({
   sessions,
+  runningRunsBySession = {},
   hosts = [],
   activeSessionId,
   unreadCronCount,
   categoryFilter,
   searchQuery,
   showArchived = false,
-  compacting = false,
   busySessionId = '',
+  errorMessage = '',
   locale,
   onSelectSession,
   onCategoryChange,
   onSearchChange,
   onShowArchivedChange,
-  onCompactActive,
   onPinToggle,
   onRename,
   onArchiveToggle,
   onDelete,
   onExport,
   onJumpBack,
+  onDismissError,
 }: AgentHistoryViewProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
   const [selectedId, setSelectedId] = useState(activeSessionId || sessions[0]?.id || '');
   const [renamingId, setRenamingId] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
+  const [renameOrigTitle, setRenameOrigTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (activeSessionId) {
+      setSelectedId(activeSessionId);
+    }
+  }, [activeSessionId]);
 
   const targetSessionId =
     selectedId && sessions.some((s) => s.id === selectedId)
@@ -100,25 +127,7 @@ export function AgentHistoryView({
     return map;
   }, [hosts]);
 
-  const grouped = useMemo(() => {
-    const todayLocal = toLocalYmd(new Date());
-    const today: AgentSession[] = [];
-    const earlier: AgentSession[] = [];
-    for (const s of sessions) {
-      const ts = s.updatedAt || s.createdAt;
-      const parsed = ts ? new Date(ts) : null;
-      const isToday =
-        parsed && !Number.isNaN(parsed.getTime())
-          ? toLocalYmd(parsed) === todayLocal
-          : ts.startsWith(todayLocal);
-      if (isToday) {
-        today.push(s);
-      } else {
-        earlier.push(s);
-      }
-    }
-    return { today, earlier };
-  }, [sessions]);
+  const grouped = useMemo(() => groupAgentSessions(sessions), [sessions]);
 
   const catLabel = (cat: AgentSessionCategory) => {
     switch (cat) {
@@ -135,18 +144,39 @@ export function AgentHistoryView({
     }
   };
 
+  const commitCardRename = (sid: string) => {
+    const trimmed = renameDraft.trim();
+    if (trimmed && trimmed !== renameOrigTitle) {
+      onRename(sid, trimmed);
+    }
+    setRenamingId('');
+  };
+
+  const cancelCardRename = () => {
+    setRenamingId('');
+    setRenameDraft('');
+    setRenameOrigTitle('');
+  };
+
   const renderCard = (s: AgentSession) => {
     const isSel = s.id === targetSessionId;
     const isRenaming = renamingId === s.id;
     const isConfirmingDelete = confirmDeleteId === s.id;
     const showActions = isSel || isConfirmingDelete || isRenaming;
-
     const isBusy = busySessionId === s.id;
+    const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
+    const localTime = formatSessionLocalTime(s.updatedAt || s.createdAt);
+
     return (
       <div
         key={s.id}
         data-testid={`agent-history-card-${s.id}`}
-        className={`group flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border p-2.5 text-[12px] transition-colors ${
+        onClick={() => {
+          if (isRenaming || isConfirmingDelete) return;
+          setSelectedId(s.id);
+          onSelectSession(s.id);
+        }}
+        className={`group flex cursor-pointer flex-col gap-1.5 rounded-[var(--rh-radius-md)] border p-2.5 text-[12px] transition-colors ${
           isSel
             ? 'border-[var(--rh-agent-border)] bg-[var(--rh-agent-soft)]/70'
             : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 hover:border-[var(--rh-border-default)]'
@@ -154,40 +184,54 @@ export function AgentHistoryView({
       >
         <div className="flex items-start justify-between gap-1.5">
           {isRenaming ? (
-            <div className="flex flex-1 items-center gap-1">
+            <div
+              className="flex flex-1 items-center gap-1"
+              onClick={(e) => e.stopPropagation()}
+            >
               <Input
+                autoFocus
+                disabled={isBusy}
                 aria-label={t('core.agent.history.renameInputLabel')}
                 data-testid={`agent-history-rename-input-${s.id}`}
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => commitCardRename(s.id)}
                 onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
                   if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (!e.nativeEvent.isComposing && renameDraft.trim()) {
-                      onRename(s.id, renameDraft.trim());
-                      setRenamingId('');
-                    }
+                    commitCardRename(s.id);
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
                     e.stopPropagation();
-                    setRenamingId('');
+                    cancelCardRename();
                   }
                 }}
                 className="h-6 text-[11.5px]"
               />
               <Button
-                size="xs"
-                variant="primary"
+                size="icon"
+                variant="ghost"
+                disabled={isBusy}
                 aria-label={`${t('core.agent.history.saveRename')} ${s.id}`}
-                onClick={() => {
-                  if (renameDraft.trim()) {
-                    onRename(s.id, renameDraft.trim());
-                  }
-                  setRenamingId('');
-                }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => commitCardRename(s.id)}
+                className="h-6 w-6 shrink-0 text-[var(--rh-success)]"
               >
-                {t('core.agent.history.saveRenameOk')}
+                <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+              <Button
+                size="icon"
+                variant="ghost"
+                disabled={isBusy}
+                aria-label={t('core.agent.drawer.cancelRename')}
+                data-testid={`agent-history-rename-cancel-${s.id}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={cancelCardRename}
+                className="h-6 w-6 shrink-0"
+              >
+                <XIcon className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
             </div>
           ) : (
@@ -195,7 +239,8 @@ export function AgentHistoryView({
               type="button"
               aria-label={`${t('core.agent.history.openSession')} ${s.title}`}
               className="min-w-0 flex-1 cursor-pointer text-left font-medium text-[var(--rh-text-primary)] hover:underline"
-              onClick={() => {
+              onClick={(e) => {
+                e.stopPropagation();
                 setSelectedId(s.id);
                 onSelectSession(s.id);
               }}
@@ -204,6 +249,26 @@ export function AgentHistoryView({
             </button>
           )}
           <div className="flex shrink-0 items-center gap-1">
+            {isRunning && (
+              <Badge
+                variant="agent"
+                data-testid={`agent-history-running-${s.id}`}
+                className="gap-1"
+              >
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-agent)]" />
+                <span>{t('agent.sidebar.runningBadge')}</span>
+              </Badge>
+            )}
+            {s.parentSessionId && (
+              <Badge
+                variant="neutral"
+                data-testid={`agent-history-fork-${s.id}`}
+                className="gap-0.5"
+              >
+                <GitForkIcon className="h-2.5 w-2.5" aria-hidden="true" />
+                <span>{t('agent.sidebar.forkedBadge')}</span>
+              </Badge>
+            )}
             {s.pinned && <Badge variant="agent">{t('core.agent.history.pin')}</Badge>}
             {s.unread && <Badge variant="warning">{t('core.agent.history.unreadBadge')}</Badge>}
             <Badge variant="neutral">{catLabel(s.category)}</Badge>
@@ -212,8 +277,10 @@ export function AgentHistoryView({
 
         <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-[var(--rh-text-muted)]">
           <span className="flex items-center gap-1">
-            <span className="mono">{(s.updatedAt || s.createdAt).slice(0, 16).replace('T', ' ')}</span>
-            <span>· {s.messageCount} {t('core.agent.history.msgsUnit')}</span>
+            <span className="mono tnum">{localTime}</span>
+            <span>
+              · {s.messageCount} {t('core.agent.history.msgsUnit')}
+            </span>
           </span>
           {s.hostIds.length > 0 && (
             <span className="truncate" style={{ fontFamily: 'var(--rh-font-sans)' }}>
@@ -222,12 +289,12 @@ export function AgentHistoryView({
           )}
         </div>
 
-        {/* Per-Card Actions including Export MD/JSON & Inline 2-Step Delete Confirm (Hover-Reveal on unselected cards) */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-1 border-t border-[var(--rh-border-subtle)]/70 pt-1.5 transition-opacity ${
+          onClick={(e) => e.stopPropagation()}
+          className={`flex flex-wrap items-center justify-between gap-1 transition-all ${
             showActions
-              ? 'opacity-100'
-              : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
+              ? 'max-h-16 border-t border-[var(--rh-border-subtle)]/70 pt-1.5 opacity-100 pointer-events-auto'
+              : 'pointer-events-none max-h-0 overflow-hidden border-t-0 pt-0 opacity-0 group-focus-within:pointer-events-auto group-focus-within:max-h-16 group-focus-within:border-t group-focus-within:border-[var(--rh-border-subtle)]/70 group-focus-within:pt-1.5 group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:max-h-16 group-hover:border-t group-hover:border-[var(--rh-border-subtle)]/70 group-hover:pt-1.5 group-hover:opacity-100'
           }`}
         >
           <div className="flex flex-wrap items-center gap-0.5">
@@ -269,6 +336,7 @@ export function AgentHistoryView({
               onClick={() => {
                 setRenamingId(s.id);
                 setRenameDraft(s.title);
+                setRenameOrigTitle(s.title);
               }}
               className="h-5 px-1.5 text-[10.5px]"
             >
@@ -333,7 +401,9 @@ export function AgentHistoryView({
                   size="xs"
                   variant="ghost"
                   aria-label={`${t('core.agent.history.exportJson')} ${s.id}`}
-                  data-testid={isSel ? 'agent-history-export-json' : `agent-history-export-json-${s.id}`}
+                  data-testid={
+                    isSel ? 'agent-history-export-json' : `agent-history-export-json-${s.id}`
+                  }
                   onClick={() => void onExport(s.id, 'json')}
                   className="h-5 px-1.5 text-[10.5px]"
                 >
@@ -359,35 +429,35 @@ export function AgentHistoryView({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agent-history-view">
-      {/* Unified Search + Compact + Category Filter Chips (No Double Header) */}
       <div className="flex flex-col gap-2 border-b border-[var(--rh-border-subtle)] p-2.5">
-        <div className="flex items-center gap-1.5">
-          <div className="relative flex min-w-0 flex-1 items-center">
-            <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-            <Input
-              aria-label={t('core.agent.history.searchPlaceholder')}
-              data-testid="agent-history-search-input"
-              placeholder={t('core.agent.history.searchPlaceholder')}
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              className="h-7 pl-7 text-[11.5px]"
-            />
-          </div>
-          <Button
-            size="xs"
-            variant="outline"
-            disabled={!activeSessionId || compacting}
-            aria-label={t('core.agent.drawer.compact')}
-            data-testid="agent-history-compact-btn"
-            onClick={onCompactActive}
-            className="h-7 shrink-0 px-2 text-[11px]"
-          >
-            <Minimize2Icon className="h-3 w-3" />
-            <span>{t('core.agent.drawer.compact')}</span>
-          </Button>
+        <div className="relative flex min-w-0 items-center">
+          <SearchIcon className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+          <Input
+            aria-label={t('core.agent.history.searchPlaceholder')}
+            data-testid="agent-history-search-input"
+            placeholder={t('core.agent.history.searchPlaceholder')}
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            className="h-7 pr-7 pl-7 text-[11.5px]"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              aria-label={t('agent.sidebar.clearSearch')}
+              data-testid="agent-history-search-clear-btn"
+              onClick={() => onSearchChange('')}
+              className="absolute right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--rh-text-muted)] hover:bg-[var(--rh-bg-muted)] hover:text-[var(--rh-text-primary)]"
+            >
+              <XIcon className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
         </div>
 
-        <div className="flex flex-wrap gap-1" role="tablist" aria-label={t('core.agent.history.filterLabel')}>
+        <div
+          className="flex flex-wrap gap-1"
+          role="tablist"
+          aria-label={t('core.agent.history.filterLabel')}
+        >
           {categories.map((c) => {
             const active = categoryFilter === c.id && !showArchived;
             return (
@@ -438,17 +508,51 @@ export function AgentHistoryView({
         </div>
       </div>
 
-      {notice && (
+      {errorMessage && (
         <div className="px-2.5 pt-2">
-          <Alert variant="warning" className="py-1.5 text-[11.5px]" data-testid="agent-history-notice">
-            {notice}
+          <Alert
+            variant="danger"
+            className="flex items-center justify-between gap-2 py-1.5 pr-1.5 pl-2.5 text-[11.5px]"
+            data-testid="agent-history-error"
+          >
+            <span className="min-w-0 truncate">{errorMessage}</span>
+            {onDismissError && (
+              <button
+                type="button"
+                aria-label={t('agent.drawer.dismiss')}
+                onClick={onDismissError}
+                className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+              >
+                <XIcon className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
           </Alert>
         </div>
       )}
 
-      <ScrollArea className="flex-1 min-h-0">
+      {notice && (
+        <div className="px-2.5 pt-2">
+          <Alert
+            variant="warning"
+            className="flex items-center justify-between gap-2 py-1.5 pr-1.5 pl-2.5 text-[11.5px]"
+            data-testid="agent-history-notice"
+          >
+            <span className="min-w-0 truncate">{notice}</span>
+            <button
+              type="button"
+              aria-label={t('agent.drawer.dismiss')}
+              onClick={() => setNotice('')}
+              className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+            >
+              <XIcon className="h-3 w-3" aria-hidden="true" />
+            </button>
+          </Alert>
+        </div>
+      )}
+
+      <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-2.5 p-2.5">
-          {sessions.length === 0 ? (
+          {grouped.length === 0 ? (
             <div
               className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-4 text-center text-[12px] text-[var(--rh-text-muted)]"
               data-testid="agent-history-empty"
@@ -456,25 +560,19 @@ export function AgentHistoryView({
               {t('core.agent.history.empty')}
             </div>
           ) : (
-            <>
-              {grouped.today.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
-                    {t('core.agent.history.today')}
-                  </div>
-                  {grouped.today.map(renderCard)}
+            grouped.map((grp, idx) => (
+              <div
+                key={grp.key}
+                className="flex flex-col gap-1.5"
+                data-testid={`agent-history-group-${grp.key}`}
+              >
+                {idx > 0 && <Separator />}
+                <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
+                  {groupHeadingLabel(grp.key, locale)}
                 </div>
-              )}
-              {grouped.earlier.length > 0 && (
-                <div className="flex flex-col gap-1.5">
-                  {grouped.today.length > 0 && <Separator />}
-                  <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
-                    {t('core.agent.history.earlier')}
-                  </div>
-                  {grouped.earlier.map(renderCard)}
-                </div>
-              )}
-            </>
+                {grp.items.map(renderCard)}
+              </div>
+            ))
           )}
         </div>
       </ScrollArea>

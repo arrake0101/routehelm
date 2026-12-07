@@ -9,8 +9,10 @@ import {
   CornerUpLeftIcon,
   Loader2Icon,
   LockIcon,
+  RefreshCwIcon,
   ServerIcon,
   SparklesIcon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import {
@@ -87,10 +89,15 @@ export interface AgentMessageListProps {
   promptSeed?: string;
   streaming: boolean;
   streamError?: string;
+  restoreScrollNonce?: number;
+  initialScrollTop?: number;
+  onScrollSnapshot?: (scrollTop: number, isAtBottom: boolean) => void;
   locale: string;
   onCopy: (text: string) => void;
+  onRegenerate?: (message: UIMessage) => void;
+  onDismissStreamError?: () => void;
+  onRetryLastTurn?: () => void;
   onRewind?: (message: UIMessage) => void;
-  /** @deprecated Legacy alias preserved for backward compatibility in isolated tests */
   onRetry?: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
   onSelectQuickPrompt?: (prompt: string) => void;
@@ -156,6 +163,62 @@ function useAnyStreamingFlag(): boolean {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
 }
 
+const UserCopyLeafButton = memo(function UserCopyLeafButton({
+  msgId,
+  text,
+  locale,
+  onCopy,
+}: {
+  msgId: string;
+  text: string;
+  locale: string;
+  onCopy: (text: string) => void;
+}): React.ReactElement {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tUser = (k: string) => translate(locale, k);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleClick = () => {
+    onCopy(text);
+    setCopied(true);
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    timerRef.current = setTimeout(() => {
+      setCopied(false);
+      timerRef.current = null;
+    }, 1500);
+  };
+
+  return (
+    <MessageAction
+      tooltip={copied ? tUser('core.agent.action.copied') : tUser('agent.msg.copyUser')}
+      className={`shrink-0 transition-opacity duration-150 motion-reduce:transition-none ${
+        copied ? 'opacity-100' : 'opacity-0 group-focus-within:opacity-100 group-hover:opacity-100'
+      }`}
+    >
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label={`${tUser('agent.msg.copyUser')} ${msgId}`}
+        data-testid={`agent-user-copy-${msgId}`}
+        onClick={handleClick}
+        className={`h-5 w-5 rounded-[var(--rh-radius-sm)] ${
+          copied
+            ? 'text-[var(--rh-success)] hover:text-[var(--rh-success)]'
+            : 'text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]'
+        }`}
+      >
+        {copied ? <CheckIcon className="h-3 w-3" /> : <CopyIcon className="h-3 w-3" />}
+      </Button>
+    </MessageAction>
+  );
+});
+
 const UserRewindLeafButton = memo(function UserRewindLeafButton({
   msg,
   locale,
@@ -191,14 +254,18 @@ const StreamingAwareMessageActionBar = memo(function StreamingAwareMessageAction
   message,
   locale,
   isOlderTurn,
+  showRegenerate,
   onCopy,
+  onRegenerate,
   onRewind,
   onFork,
 }: {
   message: UIMessage;
   locale: string;
   isOlderTurn: boolean;
+  showRegenerate?: boolean;
   onCopy: (text: string) => void;
+  onRegenerate?: (message: UIMessage) => void;
   onRewind: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
 }): React.ReactElement {
@@ -209,7 +276,9 @@ const StreamingAwareMessageActionBar = memo(function StreamingAwareMessageAction
       locale={locale}
       streaming={isAnyStreaming}
       isOlderTurn={isOlderTurn}
+      showRegenerate={showRegenerate}
       onCopy={onCopy}
+      onRegenerate={onRegenerate}
       onRewind={onRewind}
       onFork={onFork}
     />
@@ -881,7 +950,9 @@ export interface MessageItemProps {
   locale: string;
   credentials: CredentialMeta[];
   hasSecretResolver: boolean;
+  showRegenerate?: boolean;
   onCopy: (text: string) => void;
+  onRegenerate?: (message: UIMessage) => void;
   onRewind: (message: UIMessage) => void;
   onFork: (messageId: string) => void;
   onJumpToHost?: (hostId: string) => boolean | void;
@@ -926,7 +997,9 @@ function MessageItemImpl({
   locale,
   credentials,
   hasSecretResolver,
+  showRegenerate = false,
   onCopy,
+  onRegenerate,
   onRewind,
   onFork,
   onJumpToHost,
@@ -1165,7 +1238,15 @@ function MessageItemImpl({
           <MessageContent className="min-w-0 flex-1 whitespace-pre-wrap">
             {renderUserTextWithMaskBadges(displayUserText)}
           </MessageContent>
-          <UserRewindLeafButton msg={msg} locale={locale} onRewind={onRewind} />
+          <div className="flex shrink-0 items-center gap-0.5">
+            <UserCopyLeafButton
+              msgId={msg.id}
+              text={displayUserText}
+              locale={locale}
+              onCopy={onCopy}
+            />
+            <UserRewindLeafButton msg={msg} locale={locale} onRewind={onRewind} />
+          </div>
         </div>
         {hasMaskedSecret && (
           <div
@@ -1388,7 +1469,9 @@ function MessageItemImpl({
           message={msg}
           locale={locale}
           isOlderTurn={isOlderTurn}
+          showRegenerate={showRegenerate}
           onCopy={onCopy}
+          onRegenerate={onRegenerate}
           onRewind={onRewind}
           onFork={onFork}
         />
@@ -1406,16 +1489,34 @@ function ChatScrollSynchronizer({
   messageCount,
   lastMsgFingerprint,
   streaming,
+  restoreScrollNonce,
+  initialScrollTop,
 }: {
   sessionId?: string;
   userMsgCount: number;
   messageCount: number;
   lastMsgFingerprint: string;
   streaming: boolean;
+  restoreScrollNonce?: number;
+  initialScrollTop?: number;
 }): null {
-  const { isAtBottom, escapedFromLock, scrollToBottom } = useChatContainerContext();
+  const { isAtBottom, escapedFromLock, scrollToBottom, scrollElementRef } =
+    useChatContainerContext();
   const prevSessionIdRef = useRef<string | undefined>(sessionId);
   const prevUserCountRef = useRef<number>(userMsgCount);
+  const prevRestoreNonceRef = useRef<number | undefined>(restoreScrollNonce);
+
+  useEffect(() => {
+    if (
+      restoreScrollNonce !== undefined &&
+      restoreScrollNonce !== prevRestoreNonceRef.current
+    ) {
+      prevRestoreNonceRef.current = restoreScrollNonce;
+      if (typeof initialScrollTop === 'number' && initialScrollTop >= 0 && scrollElementRef.current) {
+        scrollElementRef.current.scrollTop = initialScrollTop;
+      }
+    }
+  }, [initialScrollTop, restoreScrollNonce, scrollElementRef]);
 
   useEffect(() => {
     const switchedSession = prevSessionIdRef.current !== sessionId;
@@ -1428,7 +1529,6 @@ function ChatScrollSynchronizer({
       return;
     }
 
-    // In environments without ResizeObserver (e.g. jsdom), keep sticking when not escaped
     if (
       typeof globalThis.ResizeObserver === 'undefined' &&
       isAtBottom &&
@@ -1458,8 +1558,14 @@ function AgentMessageListImpl({
   promptSeed,
   streaming,
   streamError,
+  restoreScrollNonce,
+  initialScrollTop,
+  onScrollSnapshot,
   locale,
   onCopy,
+  onRegenerate,
+  onDismissStreamError,
+  onRetryLastTurn,
   onRewind,
   onRetry,
   onFork,
@@ -1504,9 +1610,9 @@ function AgentMessageListImpl({
     }
   }, [streaming]);
 
-  // Ref-backed callback proxies guarantee completed MessageItems never re-render even if a parent passes inline functions
   const callbacksRef = useRef({
     onCopy,
+    onRegenerate,
     onRewind,
     onRetry,
     onFork,
@@ -1524,6 +1630,7 @@ function AgentMessageListImpl({
   });
   callbacksRef.current = {
     onCopy,
+    onRegenerate,
     onRewind,
     onRetry,
     onFork,
@@ -1573,6 +1680,10 @@ function AgentMessageListImpl({
 
   const stableOnCopy = useCallback((txt: string) => {
     callbacksRef.current.onCopy(txt);
+  }, []);
+  const stableOnRegenerate = useCallback((message: UIMessage) => {
+    if (anyStreamingRef.current) return;
+    callbacksRef.current.onRegenerate?.(message);
   }, []);
   const stableOnRewind = useCallback((message: UIMessage) => {
     if (anyStreamingRef.current) return;
@@ -1650,20 +1761,26 @@ function AgentMessageListImpl({
 
   return (
     <AnyStreamingStoreContext.Provider value={streamingFlagStore}>
-      <ChatContainerRoot className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <ChatContainerRoot
+        settleKey={sessionId}
+        onScrollSnapshot={onScrollSnapshot}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
       <ChatScrollSynchronizer
         sessionId={sessionId}
         userMsgCount={userMsgCount}
         messageCount={messages.length}
         lastMsgFingerprint={lastMsgFingerprint}
         streaming={streaming}
+        restoreScrollNonce={restoreScrollNonce}
+        initialScrollTop={initialScrollTop}
       />
 
       <ChatContainerContent
         viewportTestId="agent-message-scroll"
         className={
           isWorkspace
-            ? 'mx-auto w-full max-w-[680px] gap-6 px-5 pt-7 pb-6'
+            ? 'mx-auto w-full max-w-[780px] gap-6 px-5 pt-7 pb-6'
             : 'gap-3.5 p-3'
         }
       >
@@ -1733,7 +1850,9 @@ function AgentMessageListImpl({
               locale={locale}
               credentials={msgHasSecret ? credentials : EMPTY_CREDENTIALS}
               hasSecretResolver={hasSecretResolver}
+              showRegenerate={!isOlderTurn && msg.role === 'assistant' && Boolean(onRegenerate)}
               onCopy={stableOnCopy}
+              onRegenerate={onRegenerate ? stableOnRegenerate : undefined}
               onRewind={stableOnRewind}
               onFork={stableOnFork}
               onJumpToHost={onJumpToHost ? stableOnJumpToHost : undefined}
@@ -1768,7 +1887,33 @@ function AgentMessageListImpl({
             data-testid="agent-stream-error"
             className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] px-2.5 py-2 text-[12px] text-[var(--rh-danger)]"
           >
-            <span className="min-w-0 break-words">{streamError}</span>
+            <span className="min-w-0 flex-1 break-words">{streamError}</span>
+            <div className="flex shrink-0 items-center gap-1">
+              {onRetryLastTurn && !streaming && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-testid="agent-stream-error-retry-btn"
+                  onClick={onRetryLastTurn}
+                  className="h-6 gap-1 border-[var(--rh-danger-border)] bg-[var(--rh-bg-surface)] px-2 text-[11px] text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
+                >
+                  <RefreshCwIcon className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('agent.drawer.retryAction')}</span>
+                </Button>
+              )}
+              {onDismissStreamError && (
+                <button
+                  type="button"
+                  aria-label={t('agent.drawer.dismiss')}
+                  data-testid="agent-stream-error-dismiss-btn"
+                  onClick={onDismissStreamError}
+                  className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded hover:bg-black/10"
+                >
+                  <XIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1778,6 +1923,8 @@ function AgentMessageListImpl({
       <ScrollButton
         label={t('core.agent.scrollToBottom')}
         aria-label={t('core.agent.scrollToBottom')}
+        streaming={streaming}
+        streamingLabel={t('agent.scroll.newOutput')}
         data-testid="agent-scroll-to-bottom-btn"
       />
     </ChatContainerRoot>

@@ -19,8 +19,10 @@ import {
 } from '@/lib/bridge';
 import type { Settings } from '@/lib/settings-schema';
 import { MAGPIE_PROBE_TTL_MS, type ForkConfirmTarget } from './agentDrawerHelpers';
+import type { AgentSessionStore, TruncatedNoticeState } from './agentSessionStore';
 
 export interface UseAgentDrawerContextSyncParams {
+  store: AgentSessionStore;
   open: boolean;
   settings: Settings;
   hosts: HostRecord[];
@@ -45,6 +47,8 @@ export interface UseAgentDrawerContextSyncParams {
   activeSessionIdRef: React.MutableRefObject<string>;
   sharedSessionIdRef: React.MutableRefObject<string>;
   streamingRunIdRef: React.MutableRefObject<string>;
+  sendingRef: React.MutableRefObject<boolean>;
+  interruptingSendRef: React.MutableRefObject<boolean>;
   pendingNewChatSendRef: React.MutableRefObject<boolean>;
   sendEpochRef: React.MutableRefObject<number>;
   lastAppliedSeedNonceRef: React.MutableRefObject<number | null>;
@@ -68,35 +72,44 @@ export interface UseAgentDrawerContextSyncParams {
   onClearSidebarHostRef: React.MutableRefObject<(() => void) | undefined>;
   refreshUnreadRef: React.MutableRefObject<() => Promise<void>>;
   loadSessionRef: React.MutableRefObject<
-    (sid: string, opts?: { preserveRunningOnSameSession?: boolean }) => Promise<AgentSessionDetail | null>
+    (
+      sid: string,
+      opts?: { preserveRunningOnSameSession?: boolean; preserveExistingOnError?: boolean },
+    ) => Promise<AgentSessionDetail | null>
   >;
   refreshSessions: () => Promise<void>;
   applyDraftSeed: (text: string) => void;
   discardPendingStreamDeltas: () => void;
+  resetBatchExcludedIds: () => void;
   setActiveSessionIdSynced: (nextId: string) => void;
   setView: React.Dispatch<React.SetStateAction<'chat' | 'history'>>;
   setCapsModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setComposerFocusTick: React.Dispatch<React.SetStateAction<number>>;
-  setHosts: React.Dispatch<React.SetStateAction<HostRecord[]>>;
+  setHosts: (hosts: HostRecord[]) => void;
   setLocalCredentials: React.Dispatch<React.SetStateAction<CredentialMeta[]>>;
   setWorkflows: React.Dispatch<React.SetStateAction<Array<{ id: string; name: string }>>>;
   setMagpie: React.Dispatch<React.SetStateAction<MagpieStatus | null>>;
   setCatalog: React.Dispatch<React.SetStateAction<ModelsDevCatalog | null>>;
-  setMessages: React.Dispatch<React.SetStateAction<UIMessage[]>>;
+  setMessages: (updater: UIMessage[] | ((prev: UIMessage[]) => UIMessage[])) => void;
   setStreamingRunId: React.Dispatch<React.SetStateAction<string>>;
-  setStreamError: React.Dispatch<React.SetStateAction<string>>;
+  setSending: React.Dispatch<React.SetStateAction<boolean>>;
+  setStreamError: (err: string, targetSessionId?: string) => void;
+  setTruncatedNotice: (notice: TruncatedNoticeState | null, targetSessionId?: string) => void;
   setPendingSeedCard: React.Dispatch<React.SetStateAction<string>>;
-  setRescueContext: React.Dispatch<
-    React.SetStateAction<{ flowSlug: string; flowRunId?: string; flowStepId?: string } | null>
-  >;
-  setContextRefs: React.Dispatch<React.SetStateAction<AgentContextRef[]>>;
-  setDismissedFocusedHostIds: React.Dispatch<React.SetStateAction<Set<string>>>;
+  setRescueContext: (
+    ctx: { flowSlug: string; flowRunId?: string; flowStepId?: string } | null,
+  ) => void;
+  setContextRefs: (
+    updater: AgentContextRef[] | ((prev: AgentContextRef[]) => AgentContextRef[]),
+  ) => void;
+  setDismissedFocusedHostIds: (updater: string[] | ((prev: string[]) => string[])) => void;
   setEditingTitle: React.Dispatch<React.SetStateAction<boolean>>;
   setForkConfirmTarget: React.Dispatch<React.SetStateAction<ForkConfirmTarget | null>>;
   setForkError: React.Dispatch<React.SetStateAction<string>>;
 }
 
 export function useAgentDrawerContextSync({
+  store,
   open,
   settings,
   hosts,
@@ -121,6 +134,8 @@ export function useAgentDrawerContextSync({
   activeSessionIdRef,
   sharedSessionIdRef,
   streamingRunIdRef,
+  sendingRef,
+  interruptingSendRef,
   pendingNewChatSendRef,
   sendEpochRef,
   lastAppliedSeedNonceRef,
@@ -147,6 +162,7 @@ export function useAgentDrawerContextSync({
   refreshSessions,
   applyDraftSeed,
   discardPendingStreamDeltas,
+  resetBatchExcludedIds,
   setActiveSessionIdSynced,
   setView,
   setCapsModalOpen,
@@ -158,7 +174,9 @@ export function useAgentDrawerContextSync({
   setCatalog,
   setMessages,
   setStreamingRunId,
+  setSending,
   setStreamError,
+  setTruncatedNotice,
   setPendingSeedCard,
   setRescueContext,
   setContextRefs,
@@ -267,7 +285,10 @@ export function useAgentDrawerContextSync({
       if (nonceChanged) {
         setView('chat');
       }
-      void loadSessionRef.current(sharedSessionId, { preserveRunningOnSameSession: true });
+      void loadSessionRef.current(sharedSessionId, {
+        preserveRunningOnSameSession: true,
+        preserveExistingOnError: true,
+      });
     }
   }, [
     activeSessionIdRef,
@@ -323,17 +344,32 @@ export function useAgentDrawerContextSync({
   useEffect(() => {
     if (!open) return;
     const filterKey = `${historyCategory}|${historyQuery}|${historyShowArchived ? '1' : '0'}`;
-    if (
-      hasLoadedSessionsRef.current &&
-      !dirtySessionsRef.current &&
-      lastSessionsFilterKeyRef.current === filterKey
-    ) {
+    const prevKey = lastSessionsFilterKeyRef.current;
+    if (hasLoadedSessionsRef.current && !dirtySessionsRef.current && prevKey === filterKey) {
       return;
     }
-    hasLoadedSessionsRef.current = true;
-    dirtySessionsRef.current = false;
-    lastSessionsFilterKeyRef.current = filterKey;
-    void refreshSessions();
+    const prevParts = prevKey.split('|');
+    const queryOnlyChanged =
+      hasLoadedSessionsRef.current &&
+      !dirtySessionsRef.current &&
+      prevParts[0] === historyCategory &&
+      prevParts[2] === (historyShowArchived ? '1' : '0') &&
+      prevParts[1] !== historyQuery &&
+      historyQuery.trim() !== '';
+
+    const run = () => {
+      hasLoadedSessionsRef.current = true;
+      dirtySessionsRef.current = false;
+      lastSessionsFilterKeyRef.current = filterKey;
+      void refreshSessions();
+    };
+
+    if (queryOnlyChanged) {
+      const timer = setTimeout(run, 180);
+      return () => clearTimeout(timer);
+    }
+    run();
+    return undefined;
   }, [
     dirtySessionsRef,
     hasLoadedSessionsRef,
@@ -371,17 +407,26 @@ export function useAgentDrawerContextSync({
       setEditingTitle(false);
       sendEpochRef.current += 1;
       pendingNewChatSendRef.current = false;
+      interruptingSendRef.current = false;
+      sendingRef.current = false;
+      setSending(false);
       lastHydratedSharedSessionIdRef.current = sharedSessionIdRef.current;
+      store.setLoadingSessionId('');
       setActiveSessionIdSynced('');
       streamingRunIdRef.current = '';
       setStreamingRunId('');
+      store.clearNewChatTransientState();
       setMessages([]);
-      setStreamError('');
+      setStreamError('', '');
+      setTruncatedNotice(null, '');
+      setForkConfirmTarget(null);
+      setForkError('');
+      resetBatchExcludedIds();
       setPendingSeedCard('');
       setRescueContext(null);
       setContextRefs([]);
       sidebarInjectedHostRefIdRef.current = null;
-      setDismissedFocusedHostIds(new Set());
+      setDismissedFocusedHostIds([]);
       if (!contextSeed.prompt) {
         applyDraftSeed('');
       }
@@ -448,23 +493,31 @@ export function useAgentDrawerContextSync({
     contextSeed,
     discardPendingStreamDeltas,
     hosts,
+    interruptingSendRef,
     lastAppliedSeedNonceRef,
     lastHydratedSharedSessionIdRef,
     pendingNewChatSendRef,
+    resetBatchExcludedIds,
     sendEpochRef,
+    sendingRef,
     setActiveSessionIdSynced,
     setComposerFocusTick,
     setContextRefs,
     setDismissedFocusedHostIds,
     setEditingTitle,
+    setForkConfirmTarget,
+    setForkError,
     setMessages,
     setPendingSeedCard,
     setRescueContext,
+    setSending,
     setStreamError,
     setStreamingRunId,
+    setTruncatedNotice,
     setView,
     sharedSessionIdRef,
     sidebarInjectedHostRefIdRef,
+    store,
     streamingRunIdRef,
   ]);
 

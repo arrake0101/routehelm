@@ -201,8 +201,10 @@ export function HitlApprovalCard({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    setCmdDraft(part.editedCommand || part.command || '');
-  }, [part.command, part.editedCommand]);
+    if (!editing) {
+      setCmdDraft(part.editedCommand || part.command || '');
+    }
+  }, [editing, part.command, part.editedCommand]);
 
   const modeLabel = (m: MultiHostExecMode) =>
     m === 'canary'

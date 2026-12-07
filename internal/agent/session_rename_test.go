@@ -273,3 +273,104 @@ func TestSessionRenameToolAlwaysAvailableAndLiveTurn(t *testing.T) {
 		t.Fatalf("expected 1 agent:session_updated event with source=agent, got %+v", agentUpdates)
 	}
 }
+
+func TestListSessionsPopulatesActiveRunID(t *testing.T) {
+	ctx := context.Background()
+	homeDir := t.TempDir()
+
+	st, err := store.Open(filepath.Join(homeDir, "routehelm.db"))
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	v, err := vault.OpenWithKey(st.DB(), []byte("0123456789abcdef0123456789abcdef"))
+	if err != nil {
+		t.Fatalf("vault.OpenWithKey: %v", err)
+	}
+	cfg, err := config.NewManager(filepath.Join(homeDir, "settings.json"))
+	if err != nil {
+		t.Fatalf("config.NewManager: %v", err)
+	}
+	eng, err := i18n.NewEngine(filepath.Join(homeDir, "locales"), nil)
+	if err != nil {
+		t.Fatalf("i18n.NewEngine: %v", err)
+	}
+
+	httpSrv, err := agenthttp.NewServer()
+	if err != nil {
+		t.Fatalf("agenthttp.NewServer: %v", err)
+	}
+	t.Cleanup(func() { _ = httpSrv.Close() })
+	if err := httpSrv.SetMagpieRunning(true); err != nil {
+		t.Fatalf("SetMagpieRunning: %v", err)
+	}
+	t.Setenv("ROUTEHELM_MAGPIE_URL", httpSrv.MagpieURL())
+	t.Setenv("ROUTEHELM_MODELSDEV_URL", httpSrv.ModelsDevURL())
+
+	httpSrv.SetLLMRules([]agenthttp.LLMRule{
+		{
+			Target:             "magpie",
+			UserPromptContains: "slow-active-run-check",
+			TokenDelayMs:       600,
+			Action:             "stream_script",
+			Script: []agenthttp.ScriptStep{
+				{Kind: "text", Text: "streaming chunk 1 "},
+				{Kind: "text", Text: "streaming chunk 2"},
+			},
+		},
+	})
+
+	mgr := agent.NewManager(homeDir, st, v, cfg, eng, nil, nil, nil, nil)
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	idleSess, err := mgr.CreateSession(ctx, agent.CreateSessionInput{Title: "Idle Session"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	ack, err := mgr.SendMessage(ctx, agent.SendMessageInput{
+		Prompt: "slow-active-run-check",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage: %v", err)
+	}
+
+	sessions, err := mgr.ListSessions(ctx, agent.SessionFilter{})
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	var foundRunning, foundIdle bool
+	for _, s := range sessions {
+		if s.ID == ack.SessionID {
+			foundRunning = true
+			if s.ActiveRunID != ack.RunID {
+				t.Fatalf("expected active session %s to expose activeRunId=%q, got %q", s.ID, ack.RunID, s.ActiveRunID)
+			}
+		}
+		if s.ID == idleSess.ID {
+			foundIdle = true
+			if s.ActiveRunID != "" {
+				t.Fatalf("expected idle session %s to have empty activeRunId, got %q", s.ID, s.ActiveRunID)
+			}
+		}
+	}
+	if !foundRunning || !foundIdle {
+		t.Fatalf("expected both running and idle sessions in list, foundRunning=%v foundIdle=%v", foundRunning, foundIdle)
+	}
+
+	_ = mgr.StopRun(ack.RunID)
+	waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_ = mgr.WaitRun(waitCtx, ack.RunID)
+
+	after, err := mgr.ListSessions(ctx, agent.SessionFilter{})
+	if err != nil {
+		t.Fatalf("ListSessions after abort: %v", err)
+	}
+	for _, s := range after {
+		if s.ID == ack.SessionID && s.ActiveRunID != "" {
+			t.Fatalf("expected cleared activeRunId after run ends, got %q", s.ActiveRunID)
+		}
+	}
+}
