@@ -1,0 +1,481 @@
+{
+  "schema": 1,
+  "generatedAt": "2026-12-07T21:44:29.950Z",
+  "upstreamPanel": {
+    "repo": "huilang-me/CF-Server-Monitor",
+    "commit": "9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c",
+    "version": "2.8.8 Beta3",
+    "license": "MIT"
+  },
+  "themes": [
+    {
+      "id": "official-default",
+      "name": "Official Default",
+      "author": "huilang-me",
+      "description": {
+        "zh-CN": "官方内置 CF-Server-Monitor Web 面板（Vue 3 + Chart.js，含完整内置配色与图标资源）。",
+        "en": "Official built-in CF-Server-Monitor Web UI (Vue 3 + Chart.js with full bundled flags and OS icons)."
+      },
+      "tags": [
+        "Official",
+        "Builtin",
+        "Realtime"
+      ],
+      "repo": "huilang-me/CF-Server-Monitor",
+      "branch": "main",
+      "commit": "9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c",
+      "license": "MIT",
+      "bundled": true,
+      "official": true,
+      "themeUrl": "",
+      "previewUrl": "",
+      "fileCount": 16,
+      "rawBytes": 1049052
+    },
+    {
+      "id": "emerald",
+      "name": "Emerald",
+      "author": "Tokinx",
+      "description": {
+        "zh-CN": "翡翠配色的 CF Server Monitor 主题。",
+        "en": "An emerald theme for CF Server Monitor."
+      },
+      "tags": [
+        "Emerald",
+        "Earth"
+      ],
+      "repo": "Tokinx/cf-server-monitor-theme-emerald",
+      "branch": "build",
+      "commit": "0939eb9d6e7638ea301f9dd18a218eedba2420c2",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/Tokinx/cf-server-monitor-theme-emerald/tree/build",
+      "previewUrl": "https://raw.githubusercontent.com/Tokinx/cf-server-monitor-theme-emerald/main/docs/preview.png",
+      "fileCount": 28,
+      "rawBytes": 1241418
+    },
+    {
+      "id": "pulse",
+      "name": "Pulse",
+      "author": "loongkong",
+      "description": {
+        "zh-CN": "极简风格的 CF Server Monitor 主题。秒级全局节拍驱动实时数据，卡片/圆环/表格三种模式，支持价格、到期、流量包与剩余价值展示。",
+        "en": "A minimal CF Server Monitor theme. Realtime data on a unified 1s tick, bar/ring/table card modes, with price, expiry, traffic quota and remaining-value display."
+      },
+      "tags": [
+        "Pulse",
+        "Minimal",
+        "Mono"
+      ],
+      "repo": "loongkong/cf-server-monitor-theme-pulse",
+      "branch": "main",
+      "commit": "5823c0030ceaaf8ea5740f2b13dcfadd2a9b19ce",
+      "license": "",
+      "bundled": false,
+      "official": false,
+      "themeUrl": "https://github.com/loongkong/cf-server-monitor-theme-pulse/tree/main",
+      "previewUrl": "https://raw.githubusercontent.com/loongkong/cf-server-monitor-theme-pulse/main/docs/preview.svg",
+      "fileCount": 0,
+      "rawBytes": 0
+    },
+    {
+      "id": "luminaplus",
+      "name": "LuminaPlus",
+      "author": "volcano-1025",
+      "description": {
+        "zh-CN": "清爽的卡片式主题。大 / 小 / 迷你 / 列表四种视图，实时更新，含三网延迟丢包、价格到期与流量统计。",
+        "en": "A clean card-based theme. Four layouts (large / compact / mini / list), realtime updates, per-carrier latency and loss bars, plus price, expiry and traffic stats."
+      },
+      "tags": [
+        "LuminaPlus",
+        "Cards",
+        "Realtime"
+      ],
+      "repo": "volcano-1025/CFSM-Theme-LuminaPlus",
+      "branch": "dist",
+      "commit": "55083aac558ab7eae4c757b4941fef7db4ac0cba",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/volcano-1025/CFSM-Theme-LuminaPlus/main/docs/preview.png",
+      "fileCount": 27,
+      "rawBytes": 1214918
+    },
+    {
+      "id": "horizon",
+      "name": "Horizon",
+      "author": "akasls",
+      "description": {
+        "zh-CN": "为 CF-Server-Monitor 设计的扁平、简洁、现代且精确的仪表盘主题。",
+        "en": "A flat, clean, modern, and precision dashboard theme for CF-Server-Monitor"
+      },
+      "tags": [
+        "Horizon",
+        "Flat",
+        "Clean"
+      ],
+      "repo": "akasls/Horizon-CF-Server-Monitor",
+      "branch": "build",
+      "commit": "6cd052bc441a3c6fc5c91e48278ad813645dac9c",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build",
+      "previewUrl": "https://raw.githubusercontent.com/akasls/Horizon-CF-Server-Monitor/main/docs/preview.png",
+      "fileCount": 6,
+      "rawBytes": 283604
+    },
+    {
+      "id": "junimo",
+      "name": "Junimo",
+      "author": "huilang-me",
+      "description": {
+        "zh-CN": "一款灵感来源于游戏《星露谷物语》的主题。",
+        "en": "A theme inspired by the game Stardew Valley."
+      },
+      "tags": [
+        "Junimo",
+        "Game",
+        "Stardew Valley"
+      ],
+      "repo": "huilang-me/cfsm-junimo",
+      "branch": "build",
+      "commit": "eccf70118eb3fa339e342a5624d582e5fedf6c84",
+      "license": "Apache-2.0",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/huilang-me/cfsm-junimo/tree/build",
+      "previewUrl": "https://raw.githubusercontent.com/huilang-me/cfsm-junimo/main/preview.png",
+      "fileCount": 21,
+      "rawBytes": 1886550
+    },
+    {
+      "id": "shadcn",
+      "name": "Shadcn",
+      "author": "LanHuangJG",
+      "description": {
+        "zh-CN": "React 19 + shadcn/ui 主题。卡片/表格/环形三视图，实时 WebSocket，三网延迟与丢包、历史曲线、计费与剩余价值（人民币折算），响应式骨架屏与明暗切换。",
+        "en": "A React 19 + shadcn/ui theme with card/table/ring views, realtime WebSocket, per-carrier latency & loss, history charts, billing and remaining value (CNY), responsive skeletons and dark mode."
+      },
+      "tags": [
+        "shadcn",
+        "React",
+        "Cards",
+        "Realtime"
+      ],
+      "repo": "LanHuangJG/cf-server-monitor-theme-shadcn",
+      "branch": "build",
+      "commit": "28c6440d471e2e9dba9fe401ec8f86e303bcab5d",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/LanHuangJG/cf-server-monitor-theme-shadcn/tree/build",
+      "previewUrl": "https://raw.githubusercontent.com/LanHuangJG/cf-server-monitor-theme-shadcn/master/docs/preview.png",
+      "fileCount": 5,
+      "rawBytes": 921569
+    },
+    {
+      "id": "glassmorphism",
+      "name": "Glassmorphism",
+      "author": "allury",
+      "description": {
+        "zh-CN": "毛玻璃风格主题。三种地球 / 地图渲染可选可关，卡片与列表两种视图、四档卡片密度，节点详情含信息卡与历史图表，并内置 48 项主题设置页。",
+        "en": "A glassmorphism theme with three optional globe/map renderers, card and list views in four densities, per-node detail with info cards and history charts, and a built-in settings page of 48 options."
+      },
+      "tags": [
+        "Glassmorphism",
+        "Earth",
+        "Charts",
+        "Realtime"
+      ],
+      "repo": "allury/CFSM-Glassmorphism",
+      "branch": "theme-dist",
+      "commit": "c377ebdd2bcd7db18f0ffe83c6fe6221cd5b451e",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/allury/CFSM-Glassmorphism/tree/theme-dist",
+      "previewUrl": "https://raw.githubusercontent.com/allury/CFSM-Glassmorphism/main/docs/preview.webp",
+      "fileCount": 25,
+      "rawBytes": 6308973
+    },
+    {
+      "id": "win2000",
+      "name": "Win2000",
+      "author": "finch-xu",
+      "description": {
+        "zh-CN": "Windows 2000 经典风格主题。整个页面是一个灰色立体窗口，卡片 / 圆环 / 表格 / 地图四种视图，任务管理器风格图表，支持深浅配色、三网延迟、价格与剩余价值。",
+        "en": "A Windows 2000 classic style theme. The whole page is one beveled gray window with card, ring, table and map views, Task Manager style charts, light and dark palettes, per-carrier latency, price and remaining value."
+      },
+      "tags": [
+        "Win2000",
+        "Retro",
+        "Classic"
+      ],
+      "repo": "finch-xu/CF-Server-Monitor-theme-win2000",
+      "branch": "build",
+      "commit": "9c3f11bbec8426d94b7e28a4f1f5419599eeb255",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/finch-xu/CF-Server-Monitor-theme-win2000/tree/build",
+      "previewUrl": "https://raw.githubusercontent.com/finch-xu/CF-Server-Monitor-theme-win2000/main/docs/preview.png",
+      "fileCount": 9,
+      "rawBytes": 1030568
+    },
+    {
+      "id": "sao",
+      "name": "SAO",
+      "author": "WAOR",
+      "description": {
+        "zh-CN": "SAO 系列探针主题的 CFSM 版本。提供丰富指标信息卡片、支持吞吐波形图、节点标签自定义着色、带宽实时评级徽章、优化加载速度和移动端界面。",
+        "en": "CFSM version of the SAO series probe theme. It provides rich metric information cards, supports throughput waveform charts, custom coloring for node labels, real-time bandwidth rating badges, optimized loading speed, and a mobile interface."
+      },
+      "tags": [
+        "SAO",
+        "Minimal",
+        "Modern",
+        "Realtime"
+      ],
+      "repo": "WAOR/CFSM-SAO",
+      "branch": "dist",
+      "commit": "da070420b2beb165f6459bcaecd47eca2f4cc5ae",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/WAOR/CFSM-SAO/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/WAOR/CFSM-SAO/main/preview.png",
+      "fileCount": 22,
+      "rawBytes": 1574659
+    },
+    {
+      "id": "anotherluminaplus",
+      "name": "AnotherLuminaPlus",
+      "author": "Vegas7",
+      "description": {
+        "zh-CN": "基于 LuminaPlus 二次修改的卡片式主题。四种卡片视图，流量按当前计费周期显示；详情页负载与 Ping 同页展示，仿哪吒监控样式丢包图：延迟与丢包合并在一张图里，可点选线路单独查看。",
+        "en": "A card-based theme forked from LuminaPlus. Four card layouts with per-billing-cycle traffic; the detail page shows load and ping together, with a Nezha-style loss chart that combines latency and packet loss in one view and lets you focus on individual lines."
+      },
+      "tags": [
+        "AnotherLuminaPlus",
+        "Cards",
+        "Realtime",
+        "Charts"
+      ],
+      "repo": "Vegas7/CFSM-Theme-AnotherLuminaPlus",
+      "branch": "dist",
+      "commit": "a30b96f2579c871aceb44af660cf43e80ffad5b5",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/main/docs/preview.png",
+      "fileCount": 24,
+      "rawBytes": 1426704
+    },
+    {
+      "id": "hahaha",
+      "name": "hahaha",
+      "author": "ayingQAQ",
+      "description": {
+        "zh-CN": "纸张手账风格主题，搭配手写字体、手绘图表和旋转地球。支持国家与分组筛选、多数据源、资源与延迟历史、GPU、磁盘 IO 及明暗外观。",
+        "en": "A paper scrapbook theme with handwritten typography, hand-drawn charts and a rotating globe. Supports country and group filters, multiple backends, resource and latency history, GPU, disk IO, and light/dark appearance."
+      },
+      "tags": [
+        "Handwritten",
+        "Paper",
+        "Earth",
+        "Realtime"
+      ],
+      "repo": "ayingQAQ/cf-monitor-theme-hahaha",
+      "branch": "dist",
+      "commit": "1c90a37edc3dde909a8d5054f5c94f47455e1b8e",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/ayingQAQ/cf-monitor-theme-hahaha/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/ayingQAQ/cf-monitor-theme-hahaha/main/preview.png",
+      "fileCount": 61,
+      "rawBytes": 3541749
+    },
+    {
+      "id": "crt",
+      "name": "CRT",
+      "author": "huilang-me",
+      "description": {
+        "zh-CN": "终端风格主题，把服务器列表做成 tmux 状态栏、htop 面板、top 表格和 CLI提示符。支持分组与名称筛选、多数据源、CPU/内存/网速/磁盘/Ping/丢包历史曲线（10 分钟 ~ 7 天）、GPU、磁盘IO、连接数与负载，并提供 6 套配色与明暗外观。",
+        "en": "A terminal theme that turns your fleet into a tmux status bar, htop panes, a top table and CLI prompts.Supports group and name filters, multiple backends, CPU/memory/network/disk/ping/loss history from 10 minutes to 7 days, GPU, disk IO, connections and load average, with six colour schemes and light/dark appearance."
+      },
+      "tags": [
+        "Terminal",
+        "Monospace",
+        "Retro",
+        "Realtime"
+      ],
+      "repo": "huilang-me/CFSM-CRT",
+      "branch": "dist",
+      "commit": "cab34ee94adbae5b4c6901890895f2c3c2ef992c",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/huilang-me/CFSM-CRT/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/huilang-me/CFSM-CRT/main/preview.png",
+      "fileCount": 9,
+      "rawBytes": 384264
+    },
+    {
+      "id": "ascii-pond",
+      "name": "锦鲤池塘 · Pond",
+      "author": "ayingQAQ",
+      "description": {
+        "zh-CN": "字符锦鲤与纸面监控主题，支持游鱼背景、水庭布局、深浅配色、实时数据和合并线路延迟。",
+        "en": "An ASCII koi monitoring theme with ambient and garden layouts, light and dark appearance, realtime metrics and combined latency charts."
+      },
+      "tags": [
+        "ASCII",
+        "Koi",
+        "Paper",
+        "Realtime"
+      ],
+      "repo": "ayingQAQ/cf-monitor-ascii-pond",
+      "branch": "dist",
+      "commit": "8504b066f18d9a61bdbef3966d3d1dfab7121fd6",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/ayingQAQ/cf-monitor-ascii-pond/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/ayingQAQ/cf-monitor-ascii-pond/main/previews/overview-light.png",
+      "fileCount": 12,
+      "rawBytes": 281149
+    },
+    {
+      "id": "luminalite",
+      "name": "LuminaLite",
+      "author": "G1oow",
+      "description": {
+        "zh-CN": "基于 LuminaPlus 数据层、SAO 外观的卡片式主题。大 / 小 / 迷你 / 列表四种视图，六项指标卡与可拖拽分栏的集群状态、实时上下行吞吐曲线，20 × 5 机架热力矩阵，最多 8 条探测线路的延迟与丢包，含价格到期、流量统计与明暗外观。",
+        "en": "A card-based theme that keeps the LuminaPlus data layer with the SAO look. Four layouts (large / compact / mini / list), six metric cards plus a drag-resizable cluster panel with realtime throughput curves, a 20 × 5 rack heatmap, up to 8 latency and loss probes, price, expiry and traffic stats, with light and dark appearance."
+      },
+      "tags": [
+        "LuminaLite",
+        "Cards",
+        "Charts",
+        "Realtime"
+      ],
+      "repo": "G1oow/CFSM-Theme-LuminaLite",
+      "branch": "dist",
+      "commit": "3595a050aa32b50f0c99894dc65078bcc7ac658f",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/G1oow/CFSM-Theme-LuminaLite/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/G1oow/CFSM-Theme-LuminaLite/main/docs/preview.png",
+      "fileCount": 25,
+      "rawBytes": 1815990
+    },
+    {
+      "id": "stardew-monitor",
+      "name": "星谷哨站",
+      "author": "howbit",
+      "description": {
+        "zh-CN": "一款以《星露谷物语》为灵感的像素农场风格服务器监控主题。每台服务器对应一间像素小屋，农场场景随四季、昼夜和当地天气动态变化，夜晚在线节点还会点亮窗灯。支持服务器卡片与列表两种展示方式，可查看 CPU、内存、实时网络流量、流量配额、线路延迟及丢包率，点击节点可查看历史监控曲线。支持多服务器农场传送、季节切换、昼夜切换、动态天气及场景音乐，兼容电脑和手机。",
+        "en": "A pixel-art farm monitoring theme inspired by Stardew Valley. Each server is represented by a cozy pixel cabin, while the farm dynamically changes with the seasons, day and night cycles, and local weather. Online servers light up at night. Features card and list layouts, CPU and memory usage, realtime network traffic, traffic quotas, latency and packet loss monitoring, and historical charts. Also includes multi-server farm teleportation, seasonal and day/night switching, dynamic weather, and immersive background music. Supports both desktop and mobile devices."
+      },
+      "tags": [
+        "Stardew Valley",
+        "Pixel Art",
+        "Farm",
+        "Monitoring",
+        "Realtime",
+        "Dark Mode"
+      ],
+      "repo": "howbit/stardew-monitor",
+      "branch": "dist",
+      "commit": "5a3207b4d1063ce414cc06bc19d3ec6d62e8d015",
+      "license": "",
+      "bundled": false,
+      "official": false,
+      "themeUrl": "https://github.com/howbit/stardew-monitor/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/howbit/stardew-monitor/main/docs/screenshots/autumn-day.png",
+      "fileCount": 0,
+      "rawBytes": 0
+    },
+    {
+      "id": "emerald-light",
+      "name": "Emerald Light",
+      "author": "tanpengsccd",
+      "description": {
+        "zh-CN": "参考 Emerald 视觉风格重构的轻量化高密度主题。移除重型 3D WebGL 地球并内置本地性能开关；行视图支持简洁/详情分段切换、单多行密度、左侧冻结列与右侧固定操作列、列宽拖拽调宽、缺项纯留白占位与在线浅绿/离线浅红行底色；提供 5 槽对齐流量周期预估、9 维排序、三网多阶过渡色（仅超时标红）与详情弹窗。",
+        "en": "A lightweight, high-density theme styled after Emerald without heavy WebGL globe overhead. Includes local browser performance toggles, a freeze-pane Compact/Detail table with 1/2-line density, resizable columns, right-pinned actions, pure-blank missing slots, green/red online/offline row tints, 5-slot aligned traffic reset-day forecasting, 9-way sorting, multi-step latency colors (red for timeout only), and detail modals."
+      },
+      "tags": [
+        "Emerald",
+        "Light",
+        "Table",
+        "Realtime"
+      ],
+      "repo": "tanpengsccd/cf-server-monitor-theme-emerald-light",
+      "branch": "dist",
+      "commit": "a01319fb23ebcfc9f88c46e981cf0213c22db25b",
+      "license": "",
+      "bundled": false,
+      "official": false,
+      "themeUrl": "https://github.com/tanpengsccd/cf-server-monitor-theme-emerald-light/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/tanpengsccd/cf-server-monitor-theme-emerald-light/main/docs/screenshots/preview-light-showcase.png",
+      "fileCount": 0,
+      "rawBytes": 0
+    },
+    {
+      "id": "cfsmonond",
+      "name": "CFSMonond",
+      "author": "sbich665",
+      "description": {
+        "zh-CN": "OS X Mountain Lion / iOS 6 银蓝 Aqua 拟物风格主题。配备立体窗口边框、高光控件与内凹分组数据框，支持 7 种语言、分组与区域筛选、6 维排序、0–8 条探测线路延时与丢包小图、弹窗详情与 10 分钟~7 天历史曲线、GPU 与磁盘 I/O 展示，以及登录后的可视化与 JSON 主题设置。",
+        "en": "An OS X Mountain Lion / iOS 6 silver-blue Aqua skeuomorphic theme featuring beveled window borders, glossy controls, and recessed metric panels. Supports 7 languages, group and region filters, 6-way sorting, 0–8 probe latency and loss sparklines, modal details with 10m–7d history charts, GPU and disk I/O views, plus visual and JSON theme settings."
+      },
+      "tags": [
+        "Aqua",
+        "macOS",
+        "Skeuomorphic",
+        "Realtime"
+      ],
+      "repo": "sbich665/CFSMonond",
+      "branch": "dist",
+      "commit": "6f6aa8bc46068eec37e9d3d47ef1595a46c84440",
+      "license": "",
+      "bundled": false,
+      "official": false,
+      "themeUrl": "https://github.com/sbich665/CFSMonond/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/sbich665/CFSMonond/main/docs/preview.png",
+      "fileCount": 0,
+      "rawBytes": 0
+    },
+    {
+      "id": "glyphscape",
+      "name": "字景 · Glyphscape",
+      "author": "Sa3ura",
+      "description": {
+        "zh-CN": "字符场景状态页主题，页首可切换锦鲤池塘 / 幽灵鬼域，搭配点阵地球仪。首页延迟支持色块、曲线、数值三种样式，卡片与表格两种视图，CNY / USD 双币种成本折算，简繁英三语界面与深浅配色。",
+        "en": "An ASCII-scene status theme with a switchable koi pond or ghost realm header and a dot-matrix globe. Homepage latency as blocks, charts or values, card and table views, cost in CNY and USD, Simplified Chinese, Traditional Chinese and English, light and dark appearance."
+      },
+      "tags": [
+        "ASCII",
+        "Koi",
+        "Globe",
+        "Realtime"
+      ],
+      "repo": "Sa3ura/cfsm-theme-glyphscape",
+      "branch": "dist",
+      "commit": "49fd47e1cf0438eaf3937171fafd604bc4ee0045",
+      "license": "MIT",
+      "bundled": true,
+      "official": false,
+      "themeUrl": "https://github.com/Sa3ura/cfsm-theme-glyphscape/tree/dist",
+      "previewUrl": "https://raw.githubusercontent.com/Sa3ura/cfsm-theme-glyphscape/main/docs/screenshots/home-pond-light.png",
+      "fileCount": 13,
+      "rawBytes": 695754
+    }
+  ]
+}
