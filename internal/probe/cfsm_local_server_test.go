@@ -142,7 +142,6 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 		t.Fatalf("RouteHelm global CSS variables must never be injected into CFSM panel")
 	}
 
-	// Shared static assets & catalog require no token.
 	for _, tc := range []struct {
 		path string
 		ct   string
@@ -151,6 +150,8 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 		{"/flags/tw.svg", "image/svg+xml"},
 		{"/flags/nonexistent-zz.svg", "image/svg+xml"},
 		{"/os-icons/debian.svg", "image/svg+xml"},
+		{"/os-icons/os-openSUSE.svg", "image/svg+xml"},
+		{"/os-icons/openSUSE.svg", "image/svg+xml"},
 		{"/os-icons/unknown-distro.svg", "image/svg+xml"},
 	} {
 		r, body := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+tc.path, "", nil)
@@ -158,8 +159,27 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 			t.Fatalf("GET %s failed: status=%d ct=%q len=%d", tc.path, r.StatusCode, r.Header.Get("Content-Type"), len(body))
 		}
 	}
+	_, unknownSVG := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/os-icons/os-unknown.svg", "", nil)
+	_, openSUSESVG := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/os-icons/os-openSUSE.svg", "", nil)
+	if bytes.Equal(unknownSVG, openSUSESVG) {
+		t.Fatalf("expected /os-icons/os-openSUSE.svg to resolve exact-case SVG, not os-unknown.svg fallback")
+	}
 
-	// /theme catalog endpoint returns 18 community themes with bundled/license metadata.
+	for _, badPath := range []string{
+		"/flags/..%2f..%2fetc/passwd",
+		"/os-icons/..%2fsecret",
+		"/..%2fetc/passwd",
+		"/assets/..%2fsecret.js",
+	} {
+		recBad := httptest.NewRecorder()
+		reqBad := httptest.NewRequest(http.MethodGet, badPath, nil)
+		reqBad.Host = "127.0.0.1:8080"
+		srv.Handler().ServeHTTP(recBad, reqBad)
+		if recBad.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on traversal path %q, got %d", badPath, recBad.Code)
+		}
+	}
+
 	rTheme, themeBody := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/theme", "", nil)
 	if rTheme.StatusCode != http.StatusOK {
 		t.Fatalf("GET /theme status=%d", rTheme.StatusCode)
@@ -175,10 +195,12 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 		t.Fatalf("expected schema=1 and 18 community themes, got schema=%d len=%d", cat.Schema, len(cat.Themes))
 	}
 
-	// /admin returns postMessage settings bridge HTML.
 	rAdmin, adminBody := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/admin", "", nil)
 	if rAdmin.StatusCode != http.StatusOK || !strings.Contains(string(adminBody), "rh-cfsm-open-settings") {
 		t.Fatalf("GET /admin unexpected response: status=%d body=%s", rAdmin.StatusCode, string(adminBody))
+	}
+	if strings.Contains(string(adminBody), info.Token) || strings.Contains(string(adminBody), cfsmTokenQueryName) {
+		t.Fatalf("unauthenticated /admin leaked session token: %s", string(adminBody))
 	}
 
 	// Switch across bundled themes and legacy aliases.
@@ -285,6 +307,20 @@ func TestCFSMLocalServer_ThemeOptionsPersistence(t *testing.T) {
 	if opts2["cardStyle"] != "compact" {
 		t.Fatalf("expected persisted theme_options after restart, got %+v", opts2)
 	}
+
+	rCrt, _ := doCFSMJSONRequest(t, http.MethodPost, info2.BaseURL+"/api/theme_options?theme=crt", info2.Token, map[string]any{
+		"theme_options": map[string]any{"scanlines": false},
+	})
+	if rCrt.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/theme_options?theme=crt status=%d", rCrt.StatusCode)
+	}
+	_, crtCfgBody := doCFSMJSONRequest(t, http.MethodGet, info2.BaseURL+"/api/config?theme=crt", info2.Token, nil)
+	var crtCfgDoc map[string]any
+	_ = json.Unmarshal(crtCfgBody, &crtCfgDoc)
+	crtOpts, _ := crtCfgDoc["theme_options"].(map[string]any)
+	if crtOpts["scanlines"] != false || crtOpts["cardStyle"] != nil {
+		t.Fatalf("expected theme_options scoped to ?theme=crt, got %+v", crtOpts)
+	}
 }
 
 func TestCFSMLocalServer_LocalHostFusion_History_And_LiveWS(t *testing.T) {
@@ -356,6 +392,9 @@ func TestCFSMLocalServer_LocalHostFusion_History_And_LiveWS(t *testing.T) {
 	s0 := srvsDoc.Servers[0]
 	if s0["id"] != "jp-local-01" || s0["region"] != "JP" || s0["name"] != "Tokyo Edge 01" {
 		t.Fatalf("unexpected fused server metadata: %+v", s0)
+	}
+	if s0["traffic_limit"] != "1000" {
+		t.Fatalf("expected plain numeric GB traffic_limit \"1000\", got %#v", s0["traffic_limit"])
 	}
 	if srvsDoc.Stats["total"].(float64) != 1 || srvsDoc.Stats["online"].(float64) != 1 || srvsDoc.RegionStats["JP"] != 1 {
 		t.Fatalf("unexpected stats/regionStats: stats=%+v reg=%+v", srvsDoc.Stats, srvsDoc.RegionStats)
@@ -538,6 +577,15 @@ func TestCFSMLocalServer_RemoteThemeDiskCache_And_OfflineServe(t *testing.T) {
 			t.Fatalf("offline cached %s failed: status=%d", assetPath, rA.StatusCode)
 		}
 	}
+
+	// Unauthenticated query override must not trigger outbound remote fetches for inactive themes.
+	rProbe, _ := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/assets/unactivated.js?theme=pulse", "", nil)
+	if rProbe.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for unactivated remote theme asset override, got %d", rProbe.StatusCode)
+	}
+	if _, _, err := parseRemoteCFSMThemeSource("https://evil.example.com/theme"); err == nil {
+		t.Fatalf("expected non-github/non-loopback remote theme host to be rejected even under loopback test mode")
+	}
 }
 
 func TestCFSMLocalServer_RemoteCFSMRawFusion_And_HistoryPassthrough(t *testing.T) {
@@ -562,10 +610,15 @@ func TestCFSMLocalServer_RemoteCFSMRawFusion_And_HistoryPassthrough(t *testing.T
 					"cpu_cores":      2,
 					"ram_used":       512,
 					"ram_total":      2048,
-					"disk_used":      5,
-					"disk_total":     40,
+					"disk_used":      5120,
+					"disk_total":     40960,
 					"net_in_speed":   200000,
 					"net_out_speed":  100000,
+					"ping_ct":        24.37,
+					"loss_ct":        0.12,
+					"ping_cu":        33.85,
+					"loss_cu":        1.45,
+					"boot_time":      "1700000000000",
 					"last_updated":   nowMs,
 					"group_id":       "asia-hk",
 					"custom_cfsm_ok": "preserved",
@@ -620,11 +673,13 @@ func TestCFSMLocalServer_RemoteCFSMRawFusion_And_HistoryPassthrough(t *testing.T
 	if len(srvsDoc.Servers) != 1 || srvsDoc.Servers[0]["custom_cfsm_ok"] != "preserved" || srvsDoc.Servers[0]["group_id"] != "asia-hk" {
 		t.Fatalf("expected raw upstream CFSM server fields preserved, got %+v", srvsDoc.Servers)
 	}
+	if srvsDoc.Servers[0]["ping_ct"].(float64) != 24.37 || srvsDoc.Servers[0]["loss_ct"].(float64) != 0.12 || srvsDoc.Servers[0]["loss_cu"].(float64) != 1.45 || srvsDoc.Servers[0]["boot_time"] != "1700000000000" {
+		t.Fatalf("expected exact upstream float ping/per-carrier loss/boot_time preserved, got %+v", srvsDoc.Servers[0])
+	}
 	if srvsDoc.SysConfig["custom_ct_name"] != "CN-CT" {
 		t.Fatalf("expected upstream sysConfig merged, got %+v", srvsDoc.SysConfig)
 	}
 
-	// Verify /api/history/all passes through upstream CFSM Worker rows.
 	rHist, histBody := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/api/history/all?id=srv-edge-1&hours=6", info.Token, nil)
 	if rHist.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/history/all status=%d", rHist.StatusCode)
@@ -632,5 +687,33 @@ func TestCFSMLocalServer_RemoteCFSMRawFusion_And_HistoryPassthrough(t *testing.T
 	var histRows []map[string]any
 	if err := json.Unmarshal(histBody, &histRows); err != nil || len(histRows) != 2 || histRows[0]["ping_ct"].(float64) != 22.5 {
 		t.Fatalf("expected upstream history passthrough, err=%v rows=%+v", err, histRows)
+	}
+
+	// Disabling remote hub and reconnecting must evict ghost upstream servers and sysConfig.
+	disabledCfg := config.DefaultProbeHubSettings()
+	disabledCfg.Mode = "disabled"
+	if _, _, err := cfgMgr.UpdateProbeHubWithRev(disabledCfg); err != nil {
+		t.Fatalf("UpdateProbeHubWithRev(disabled): %v", err)
+	}
+	hm.Reconnect()
+
+	_, afterSrvsBody := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/api/servers", info.Token, nil)
+	var afterDoc struct {
+		Servers   []map[string]any `json:"servers"`
+		SysConfig map[string]any   `json:"sysConfig"`
+	}
+	_ = json.Unmarshal(afterSrvsBody, &afterDoc)
+	if len(afterDoc.Servers) != 0 {
+		t.Fatalf("expected 0 ghost servers after disabling remote hub, got %+v", afterDoc.Servers)
+	}
+	if afterDoc.SysConfig["custom_ct_name"] == "CN-CT" {
+		t.Fatalf("expected stale upstream sysConfig cleared after disabling remote hub, got %+v", afterDoc.SysConfig)
+	}
+
+	if err := srv.Close(); err != nil {
+		t.Fatalf("srv.Close: %v", err)
+	}
+	if srv.registerWSClient(&cfsmLocalWSClient{sendCh: make(chan []byte, 1)}) {
+		t.Fatalf("registerWSClient must reject new clients after Close()")
 	}
 }

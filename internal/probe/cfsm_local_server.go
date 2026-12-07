@@ -155,6 +155,7 @@ type CFSMLocalServer struct {
 	themeOptions     map[string]map[string]any
 
 	wsMu      sync.RWMutex
+	wsClosed  bool
 	wsClients map[*cfsmLocalWSClient]struct{}
 }
 
@@ -245,6 +246,7 @@ func (s *CFSMLocalServer) Close() error {
 	}
 
 	s.wsMu.Lock()
+	s.wsClosed = true
 	for client := range s.wsClients {
 		client.close()
 		delete(s.wsClients, client)
@@ -782,10 +784,36 @@ func (s *CFSMLocalServer) verifyRequestToken(r *http.Request) bool {
 	return subtle.ConstantTimeCompare([]byte(cand), []byte(s.sessionToken)) == 1
 }
 
+func hasUnsafeCFSMPath(paths ...string) bool {
+	for _, cand := range paths {
+		if cand == "" {
+			continue
+		}
+		if strings.Contains(cand, "..") || strings.ContainsAny(cand, "\\\x00") {
+			return true
+		}
+		lower := strings.ToLower(cand)
+		if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") || strings.Contains(lower, "%00") {
+			return true
+		}
+		for _, r := range cand {
+			if r < 0x20 || r == 0x7f {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (s *CFSMLocalServer) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !isAllowedLoopbackHost(r.Host) {
 			writeCFSMError(w, http.StatusForbidden, "forbidden host")
+			return
+		}
+		rawReqPath := strings.SplitN(r.RequestURI, "?", 2)[0]
+		if hasUnsafeCFSMPath(r.URL.Path, r.URL.RawPath, rawReqPath) {
+			writeCFSMError(w, http.StatusBadRequest, "invalid path")
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -892,9 +920,7 @@ func (s *CFSMLocalServer) loadThemeIndexHTML(ctx context.Context, resolved resol
 }
 
 func (s *CFSMLocalServer) handleAdminRedirect(w http.ResponseWriter, r *http.Request) {
-	tokJSON, _ := json.Marshal(s.sessionToken)
-	page := fmt.Sprintf(`<!doctype html><html><head><meta charset="utf-8"><title>RouteHelm</title></head><body><script>try{window.parent.postMessage({type:'rh-cfsm-open-settings'},'*');}catch(_){}location.replace('/?%s='+encodeURIComponent(%s)+'#/');</script></body></html>`,
-		cfsmTokenQueryName, string(tokJSON))
+	page := `<!doctype html><html><head><meta charset="utf-8"><title>RouteHelm</title></head><body><script>try{window.parent.postMessage({type:'rh-cfsm-open-settings'},'*');}catch(_){}if(window.history.length>1){window.history.back();}</script></body></html>`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -918,12 +944,23 @@ func extractCFSMRequestThemeOverride(r *http.Request) string {
 	return ""
 }
 
+func (s *CFSMLocalServer) resolveAssetThemeForRequest(r *http.Request) (resolvedLocalTheme, bool) {
+	override := extractCFSMRequestThemeOverride(r)
+	active := s.resolveActiveTheme("")
+	if override == "" {
+		return active, true
+	}
+	resolved := s.resolveActiveTheme(override)
+	allowRemoteFetch := strings.EqualFold(resolved.activeID, active.activeID) && strings.EqualFold(resolved.activeURL, active.activeURL)
+	return resolved, allowRemoteFetch
+}
+
 func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Request, relPath string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeCFSMError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	resolved := s.resolveActiveTheme(extractCFSMRequestThemeOverride(r))
+	resolved, allowRemoteFetch := s.resolveAssetThemeForRequest(r)
 	if cfsmassets.HasTheme(resolved.activeID) {
 		if data, ct, ok := cfsmassets.OpenThemeFile(resolved.activeID, relPath); ok {
 			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
@@ -931,9 +968,15 @@ func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if resolved.activeURL != "" {
-		if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
+		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
 			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 			return
+		}
+		if allowRemoteFetch {
+			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
+				writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+				return
+			}
 		}
 	}
 	if data, ct, ok := cfsmassets.OpenSharedFile(relPath); ok {
@@ -960,7 +1003,7 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 		writeCFSMError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	resolved := s.resolveActiveTheme(extractCFSMRequestThemeOverride(r))
+	resolved, allowRemoteFetch := s.resolveAssetThemeForRequest(r)
 	if cfsmassets.HasTheme(resolved.activeID) {
 		if data, ct, ok := cfsmassets.OpenThemeFile(resolved.activeID, relPath); ok {
 			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
@@ -972,7 +1015,7 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 			return
 		}
-		if relPath != "favicon.ico" && relPath != "manifest.json" {
+		if allowRemoteFetch && relPath != "favicon.ico" && relPath != "manifest.json" {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
 				writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 				return
@@ -1014,7 +1057,25 @@ func (s *CFSMLocalServer) handleOSIconAsset(w http.ResponseWriter, r *http.Reque
 		writeCFSMError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
-	clean := strings.ToLower(strings.TrimPrefix(relPath, "/"))
+	rawClean := strings.TrimPrefix(relPath, "/")
+	if data, ct, ok := cfsmassets.OpenSharedFile(rawClean); ok {
+		writeStaticAsset(w, r, data, ct, "public, max-age=86400")
+		return
+	}
+	rawName := strings.TrimPrefix(rawClean, "os-icons/")
+	if rawName != "" && !strings.HasPrefix(strings.ToLower(rawName), "os-") {
+		if data, ct, ok := cfsmassets.OpenSharedFile("os-icons/os-" + rawName); ok {
+			writeStaticAsset(w, r, data, ct, "public, max-age=86400")
+			return
+		}
+	}
+	clean := strings.ToLower(rawClean)
+	if clean == "os-icons/opensuse.svg" || clean == "os-icons/os-opensuse.svg" {
+		if data, ct, ok := cfsmassets.OpenSharedFile("os-icons/os-openSUSE.svg"); ok {
+			writeStaticAsset(w, r, data, ct, "public, max-age=86400")
+			return
+		}
+	}
 	if data, ct, ok := cfsmassets.OpenSharedFile(clean); ok {
 		writeStaticAsset(w, r, data, ct, "public, max-age=86400")
 		return
@@ -1083,7 +1144,7 @@ func (s *CFSMLocalServer) handleAPIConfig(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	resolved := s.resolveActiveTheme("")
+	resolved := s.resolveActiveTheme(extractCFSMRequestThemeOverride(r))
 	opts := s.getThemeOptionsFor(resolved.activeID)
 	manifest := cfsmassets.Manifest()
 	version := strings.TrimSpace(manifest.UpstreamPanel.Version)
@@ -1165,7 +1226,7 @@ func (s *CFSMLocalServer) handleAPIThemeOptions(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	resolved := s.resolveActiveTheme("")
+	resolved := s.resolveActiveTheme(extractCFSMRequestThemeOverride(r))
 	if err := s.setThemeOptionsFor(resolved.activeID, optsMap); err != nil {
 		writeCFSMError(w, http.StatusInternalServerError, "saveThemeOptionsFailed")
 		return
@@ -1430,7 +1491,7 @@ func (c *cfsmLocalWSClient) accepts(serverID string) bool {
 func (s *CFSMLocalServer) registerWSClient(c *cfsmLocalWSClient) bool {
 	s.wsMu.Lock()
 	defer s.wsMu.Unlock()
-	if len(s.wsClients) >= cfsmMaxWSClients {
+	if s.wsClosed || len(s.wsClients) >= cfsmMaxWSClients {
 		return false
 	}
 	s.wsClients[c] = struct{}{}
@@ -1896,11 +1957,7 @@ func synthesizeCFSMServer(
 		}
 		expireDate = strings.TrimSpace(host.ExpireDate)
 		if host.MonthlyBwGB > 0 {
-			if host.MonthlyBwGB >= 1024 && math.Mod(host.MonthlyBwGB, 1024) == 0 {
-				trafficLimit = fmt.Sprintf("%.0fTB", host.MonthlyBwGB/1024)
-			} else {
-				trafficLimit = fmt.Sprintf("%.0fGB", host.MonthlyBwGB)
-			}
+			trafficLimit = strconv.FormatFloat(host.MonthlyBwGB, 'f', -1, 64)
 		}
 		tags = mergeCleanPanelTags(nil, parseHostTagsJSON(host.TagsJSON))
 		if strings.TrimSpace(host.FactsJSON) != "" {
@@ -2039,114 +2096,181 @@ func synthesizeCFSMServer(
 	setDefault("net_tx_monthly", 0)
 	setDefault("boot_time", "")
 
+	hasRawField := func(k string) bool {
+		if raw == nil {
+			return false
+		}
+		v, ok := raw[k]
+		if !ok || v == nil {
+			return false
+		}
+		if sVal, okStr := v.(string); okStr {
+			return strings.TrimSpace(sVal) != ""
+		}
+		return true
+	}
+	rawLastUpdMs := int64(0)
+	if raw != nil {
+		if lu, ok := cfsmFloat(raw["last_updated"]); ok && lu > 0 {
+			rawLastUpdMs = int64(lu)
+		}
+	}
+
 	online := false
 	if dto != nil && frame == nil {
 		online = dto.Online
-		srv["cpu"] = dto.CPUPct
-		if dto.MemTotalMB > 0 {
-			srv["ram_total"] = dto.MemTotalMB
-		}
-		srv["ram_used"] = dto.MemUsedMB
-		if dt, ok := cfsmFloat(srv["disk_total"]); ok && dt > 0 && dto.DiskUsedPct > 0 {
-			srv["disk_used"] = math.Round(dt * dto.DiskUsedPct / 100.0)
-		}
-		srv["net_in_speed"] = dto.NetInSpeed
-		srv["net_out_speed"] = dto.NetOutSpeed
-		if dto.MonthRxBytes > 0 {
-			srv["net_rx_monthly"] = dto.MonthRxBytes
-			setDefault("net_rx", dto.MonthRxBytes)
-		}
-		if dto.MonthTxBytes > 0 {
-			srv["net_tx_monthly"] = dto.MonthTxBytes
-			setDefault("net_tx", dto.MonthTxBytes)
-		}
-		if dto.CarrierRTTMs != nil {
-			if dto.CarrierRTTMs.CT > 0 {
-				srv["ping_ct"] = dto.CarrierRTTMs.CT
-				srv["loss_ct"] = dto.LossPct
+		if raw == nil {
+			srv["cpu"] = dto.CPUPct
+			if dto.MemTotalMB > 0 {
+				srv["ram_total"] = dto.MemTotalMB
 			}
-			if dto.CarrierRTTMs.CU > 0 {
-				srv["ping_cu"] = dto.CarrierRTTMs.CU
-				srv["loss_cu"] = dto.LossPct
+			srv["ram_used"] = dto.MemUsedMB
+			if dt, ok := cfsmFloat(srv["disk_total"]); ok && dt > 0 && dto.DiskUsedPct > 0 {
+				srv["disk_used"] = math.Round(dt * dto.DiskUsedPct / 100.0)
 			}
-			if dto.CarrierRTTMs.CM > 0 {
-				srv["ping_cm"] = dto.CarrierRTTMs.CM
-				srv["loss_cm"] = dto.LossPct
+			srv["net_in_speed"] = dto.NetInSpeed
+			srv["net_out_speed"] = dto.NetOutSpeed
+			if dto.MonthRxBytes > 0 {
+				srv["net_rx_monthly"] = dto.MonthRxBytes
+				setDefault("net_rx", dto.MonthRxBytes)
+			}
+			if dto.MonthTxBytes > 0 {
+				srv["net_tx_monthly"] = dto.MonthTxBytes
+				setDefault("net_tx", dto.MonthTxBytes)
+			}
+			if dto.CarrierRTTMs != nil {
+				if dto.CarrierRTTMs.CT > 0 {
+					srv["ping_ct"] = dto.CarrierRTTMs.CT
+					srv["loss_ct"] = dto.LossPct
+				}
+				if dto.CarrierRTTMs.CU > 0 {
+					srv["ping_cu"] = dto.CarrierRTTMs.CU
+					srv["loss_cu"] = dto.LossPct
+				}
+				if dto.CarrierRTTMs.CM > 0 {
+					srv["ping_cm"] = dto.CarrierRTTMs.CM
+					srv["loss_cm"] = dto.LossPct
+				}
+			}
+			if dto.UptimeSec > 0 {
+				srv["boot_time"] = strconv.FormatInt((time.Now().Unix()-dto.UptimeSec)*1000, 10)
+			}
+			if dto.AgentVersion != "" {
+				srv["agent_version"] = dto.AgentVersion
+			}
+			if t := parseTelemetryReportedAt(dto.LastUpdated); !t.IsZero() {
+				ts := t.UnixMilli()
+				if !online && nowMs-ts < cfsmOnlineWindowMs {
+					ts = nowMs - cfsmOnlineWindowMs - 60_000
+				}
+				srv["last_updated"] = ts
+				srv["timestamp"] = ts
+			}
+		} else {
+			if !hasRawField("cpu") {
+				srv["cpu"] = dto.CPUPct
+			}
+			if !hasRawField("ram_total") && dto.MemTotalMB > 0 {
+				srv["ram_total"] = dto.MemTotalMB
+			}
+			if !hasRawField("ram_used") {
+				srv["ram_used"] = dto.MemUsedMB
+			}
+			if !hasRawField("boot_time") && dto.UptimeSec > 0 {
+				srv["boot_time"] = strconv.FormatInt((time.Now().Unix()-dto.UptimeSec)*1000, 10)
+			}
+			if !hasRawField("agent_version") && dto.AgentVersion != "" {
+				srv["agent_version"] = dto.AgentVersion
+			}
+			if !hasRawField("last_updated") {
+				if t := parseTelemetryReportedAt(dto.LastUpdated); !t.IsZero() {
+					ts := t.UnixMilli()
+					srv["last_updated"] = ts
+					srv["timestamp"] = ts
+				}
 			}
 		}
-		if dto.UptimeSec > 0 {
-			srv["boot_time"] = strconv.FormatInt((time.Now().Unix()-dto.UptimeSec)*1000, 10)
+	}
+
+	if frame != nil {
+		online = frame.Online
+		ts := nowMs
+		if parsed := parseTelemetryReportedAt(frame.ReportedAt); !parsed.IsZero() {
+			ts = parsed.UnixMilli()
 		}
-		if dto.AgentVersion != "" {
-			srv["agent_version"] = dto.AgentVersion
+		frameNewerThanRaw := raw == nil || ts > rawLastUpdMs
+
+		if frameNewerThanRaw || !hasRawField("cpu") {
+			srv["cpu"] = frame.CPUPct
 		}
-		if t := parseTelemetryReportedAt(dto.LastUpdated); !t.IsZero() {
-			ts := t.UnixMilli()
+		if frame.MemTotalMB > 0 && (frameNewerThanRaw || !hasRawField("ram_total")) {
+			srv["ram_total"] = frame.MemTotalMB
+		}
+		if frameNewerThanRaw || !hasRawField("ram_used") {
+			srv["ram_used"] = frame.MemUsedMB
+		}
+		if frameNewerThanRaw || !hasRawField("swap_used") {
+			srv["swap_used"] = frame.SwapUsedMB
+		}
+		if !hasRawField("disk_used") {
+			if dt, ok := cfsmFloat(srv["disk_total"]); ok && dt > 0 && frame.DiskUsedPct > 0 {
+				srv["disk_used"] = math.Round(dt * frame.DiskUsedPct / 100.0)
+			} else if frame.DiskUsedPct > 0 {
+				if curDT, ok := cfsmFloat(srv["disk_total"]); !ok || curDT <= 0 {
+					srv["disk_total"] = 102400.0
+					srv["disk_used"] = math.Round(102400.0 * frame.DiskUsedPct / 100.0)
+				}
+			}
+		}
+		if frameNewerThanRaw || !hasRawField("net_in_speed") {
+			srv["net_in_speed"] = frame.NetRxBps
+		}
+		if frameNewerThanRaw || !hasRawField("net_out_speed") {
+			srv["net_out_speed"] = frame.NetTxBps
+		}
+		if frame.MonthRxBytes > 0 && (frameNewerThanRaw || !hasRawField("net_rx_monthly")) {
+			srv["net_rx_monthly"] = frame.MonthRxBytes
+			if v, ok := cfsmFloat(srv["net_rx"]); !ok || v <= 0 {
+				srv["net_rx"] = frame.MonthRxBytes
+			}
+		}
+		if frame.MonthTxBytes > 0 && (frameNewerThanRaw || !hasRawField("net_tx_monthly")) {
+			srv["net_tx_monthly"] = frame.MonthTxBytes
+			if v, ok := cfsmFloat(srv["net_tx"]); !ok || v <= 0 {
+				srv["net_tx"] = frame.MonthTxBytes
+			}
+		}
+		if frame.CarrierRTTMs.CT > 0 && !hasRawField("ping_ct") {
+			srv["ping_ct"] = frame.CarrierRTTMs.CT
+		}
+		if frame.CarrierRTTMs.CT > 0 && !hasRawField("loss_ct") {
+			srv["loss_ct"] = frame.LossPct
+		}
+		if frame.CarrierRTTMs.CU > 0 && !hasRawField("ping_cu") {
+			srv["ping_cu"] = frame.CarrierRTTMs.CU
+		}
+		if frame.CarrierRTTMs.CU > 0 && !hasRawField("loss_cu") {
+			srv["loss_cu"] = frame.LossPct
+		}
+		if frame.CarrierRTTMs.CM > 0 && !hasRawField("ping_cm") {
+			srv["ping_cm"] = frame.CarrierRTTMs.CM
+		}
+		if frame.CarrierRTTMs.CM > 0 && !hasRawField("loss_cm") {
+			srv["loss_cm"] = frame.LossPct
+		}
+		if frame.UptimeSec > 0 && !hasRawField("boot_time") {
+			srv["boot_time"] = strconv.FormatInt((time.Now().Unix()-frame.UptimeSec)*1000, 10)
+		}
+		if frame.AgentVersion != "" && !hasRawField("agent_version") {
+			srv["agent_version"] = frame.AgentVersion
+		}
+		if frameNewerThanRaw || !hasRawField("last_updated") {
 			if !online && nowMs-ts < cfsmOnlineWindowMs {
 				ts = nowMs - cfsmOnlineWindowMs - 60_000
 			}
 			srv["last_updated"] = ts
 			srv["timestamp"] = ts
 		}
-	}
-
-	if frame != nil {
-		online = frame.Online
-		srv["cpu"] = frame.CPUPct
-		if frame.MemTotalMB > 0 {
-			srv["ram_total"] = frame.MemTotalMB
-		}
-		srv["ram_used"] = frame.MemUsedMB
-		srv["swap_used"] = frame.SwapUsedMB
-		if dt, ok := cfsmFloat(srv["disk_total"]); ok && dt > 0 && frame.DiskUsedPct > 0 {
-			srv["disk_used"] = math.Round(dt * frame.DiskUsedPct / 100.0)
-		} else if frame.DiskUsedPct > 0 {
-			if curDT, ok := cfsmFloat(srv["disk_total"]); !ok || curDT <= 0 {
-				srv["disk_total"] = 102400.0
-				srv["disk_used"] = math.Round(102400.0 * frame.DiskUsedPct / 100.0)
-			}
-		}
-		srv["net_in_speed"] = frame.NetRxBps
-		srv["net_out_speed"] = frame.NetTxBps
-		if frame.MonthRxBytes > 0 {
-			srv["net_rx_monthly"] = frame.MonthRxBytes
-			if v, ok := cfsmFloat(srv["net_rx"]); !ok || v <= 0 {
-				srv["net_rx"] = frame.MonthRxBytes
-			}
-		}
-		if frame.MonthTxBytes > 0 {
-			srv["net_tx_monthly"] = frame.MonthTxBytes
-			if v, ok := cfsmFloat(srv["net_tx"]); !ok || v <= 0 {
-				srv["net_tx"] = frame.MonthTxBytes
-			}
-		}
-		if frame.CarrierRTTMs.CT > 0 {
-			srv["ping_ct"] = frame.CarrierRTTMs.CT
-			srv["loss_ct"] = frame.LossPct
-		}
-		if frame.CarrierRTTMs.CU > 0 {
-			srv["ping_cu"] = frame.CarrierRTTMs.CU
-			srv["loss_cu"] = frame.LossPct
-		}
-		if frame.CarrierRTTMs.CM > 0 {
-			srv["ping_cm"] = frame.CarrierRTTMs.CM
-			srv["loss_cm"] = frame.LossPct
-		}
-		if frame.UptimeSec > 0 {
-			srv["boot_time"] = strconv.FormatInt((time.Now().Unix()-frame.UptimeSec)*1000, 10)
-		}
-		if frame.AgentVersion != "" {
-			srv["agent_version"] = frame.AgentVersion
-		}
-		ts := nowMs
-		if parsed := parseTelemetryReportedAt(frame.ReportedAt); !parsed.IsZero() {
-			ts = parsed.UnixMilli()
-		}
-		if !online && nowMs-ts < cfsmOnlineWindowMs {
-			ts = nowMs - cfsmOnlineWindowMs - 60_000
-		}
-		srv["last_updated"] = ts
-		srv["timestamp"] = ts
 	}
 
 	if frame == nil && dto == nil && raw == nil {

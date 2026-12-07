@@ -494,8 +494,8 @@ func validateCFSMThemeURL(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w: invalid themeUrl: %v", ErrInvalidProbeInput, err)
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return "", fmt.Errorf("%w: themeUrl must use http or https", ErrInvalidProbeInput)
+	if u.Scheme != "https" && !(u.Scheme == "http" && allowLoopbackProbeHub() && isAllowedLoopbackHost(u.Hostname())) {
+		return "", fmt.Errorf("%w: themeUrl must use https", ErrInvalidProbeInput)
 	}
 	if u.User != nil {
 		return "", fmt.Errorf("%w: themeUrl must not contain embedded credentials", ErrInvalidProbeInput)
@@ -1388,11 +1388,18 @@ func themeCacheRootDir(cacheDir string) string {
 	return filepath.Join(clean, "cfsm-themes")
 }
 
+var cfsmThemeCacheMetaMu sync.Mutex
+
 func sanitizeThemeAssetRelPath(relPath string) (string, bool) {
 	trimmed := strings.Split(relPath, "?")[0]
 	trimmed = strings.Split(trimmed, "#")[0]
-	if strings.ContainsAny(trimmed, "\\\x00") {
+	if strings.ContainsAny(trimmed, "%\\\x00") {
 		return "", false
+	}
+	for _, r := range trimmed {
+		if r < 0x20 || r == 0x7f {
+			return "", false
+		}
 	}
 	trimmed = strings.TrimPrefix(trimmed, "/")
 	if trimmed == "" || trimmed == "." {
@@ -1457,7 +1464,7 @@ func parseRemoteCFSMThemeSource(rawThemeURL string) (cacheKey string, rawBase st
 		}
 		rawBase = "https://raw.githubusercontent.com/" + strings.Join(encoded, "/")
 	default:
-		if !allowLoopbackProbeHub() {
+		if !allowLoopbackProbeHub() || !isAllowedLoopbackHost(host) {
 			return "", "", fmt.Errorf("%w: remote themeUrl host must be github.com or raw.githubusercontent.com", ErrInvalidProbeInput)
 		}
 		rawBase = strings.TrimRight(cleanURL, "/")
@@ -1502,7 +1509,7 @@ func resolveSafeCacheFilePath(themeDir, relPath string) (string, string, bool) {
 	if err != nil {
 		return "", "", false
 	}
-	if absTarget != absRoot && !strings.HasPrefix(absTarget, absRoot+string(os.PathSeparator)) {
+	if !strings.HasPrefix(absTarget, absRoot+string(os.PathSeparator)) {
 		return "", "", false
 	}
 	return absTarget, cleanRel, true
@@ -1633,7 +1640,12 @@ func fetchAndCacheThemeFile(
 	if err != nil {
 		return nil, "", false, err
 	}
-	targetURL := rawBase + "/" + cleanRel
+	rawSegs := strings.Split(cleanRel, "/")
+	escapedSegs := make([]string, len(rawSegs))
+	for i, seg := range rawSegs {
+		escapedSegs[i] = url.PathEscape(seg)
+	}
+	targetURL := rawBase + "/" + strings.Join(escapedSegs, "/")
 	if _, verr := netsec.ValidatePublicURL(targetURL, allowLoopbackProbeHub()); verr != nil {
 		return nil, "", false, verr
 	}
@@ -1667,6 +1679,7 @@ func fetchAndCacheThemeFile(
 			if absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel); pok {
 				_ = writeAtomicCacheFile(absPath, body)
 				metaPath := filepath.Join(dir, "meta.json")
+				cfsmThemeCacheMetaMu.Lock()
 				var meta cachedThemeMeta
 				if rawMeta, rerr := os.ReadFile(metaPath); rerr == nil {
 					_ = json.Unmarshal(rawMeta, &meta)
@@ -1691,6 +1704,7 @@ func fetchAndCacheThemeFile(
 				if metaBytes, merr := json.MarshalIndent(meta, "", "  "); merr == nil {
 					_ = writeAtomicCacheFile(metaPath, metaBytes)
 				}
+				cfsmThemeCacheMetaMu.Unlock()
 			}
 		}
 	}

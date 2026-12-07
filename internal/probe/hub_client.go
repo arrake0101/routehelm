@@ -434,8 +434,12 @@ func (m *HubManager) GetRawCFSMState() (map[string]map[string]any, map[string]an
 	if m == nil {
 		return nil, nil, nil, ""
 	}
+	_, backend, _, cacheEP := m.activePanelCacheEndpoint()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	if backend == "none" || cacheEP == "" || m.rawPanelEP != cacheEP {
+		return map[string]map[string]any{}, map[string]any{}, map[string]string{}, ""
+	}
 	rawServers := make(map[string]map[string]any, len(m.rawPanelServers))
 	for k, v := range m.rawPanelServers {
 		rawServers[k] = cloneAnyMap(v)
@@ -464,20 +468,22 @@ func (m *HubManager) FetchCFSMHistoryRaw(ctx context.Context, serverID string, h
 	upstreamID := strings.TrimSpace(serverID)
 	m.mu.RLock()
 	matchedUpstream := false
-	if _, ok := m.rawPanelServers[strings.ToLower(upstreamID)]; ok {
-		matchedUpstream = true
-	} else {
-		for sidLower, mappedHost := range m.serverToHost {
-			if strings.EqualFold(mappedHost, upstreamID) {
-				if raw, ok := m.rawPanelServers[sidLower]; ok {
-					if origID := firstCFSMString(raw, "id", "server_id", "serverId"); origID != "" {
-						upstreamID = origID
-					} else {
-						upstreamID = sidLower
+	if m.rawPanelEP == cacheEP {
+		if _, ok := m.rawPanelServers[strings.ToLower(upstreamID)]; ok {
+			matchedUpstream = true
+		} else {
+			for sidLower, mappedHost := range m.serverToHost {
+				if strings.EqualFold(mappedHost, upstreamID) {
+					if raw, ok := m.rawPanelServers[sidLower]; ok {
+						if origID := firstCFSMString(raw, "id", "server_id", "serverId"); origID != "" {
+							upstreamID = origID
+						} else {
+							upstreamID = sidLower
+						}
+						matchedUpstream = true
 					}
-					matchedUpstream = true
+					break
 				}
-				break
 			}
 		}
 	}
@@ -1037,6 +1043,10 @@ func (m *HubManager) Reconnect() ProbeHubStatus {
 	m.cachedHealthEP = ""
 	m.connectedEndpoint = ""
 	m.cachedHostCountAt = time.Time{}
+	m.rawPanelServers = make(map[string]map[string]any)
+	m.rawPanelSysConfig = nil
+	m.rawPanelEP = ""
+	m.historyCache = make(map[string]cachedCFSMHistoryEntry)
 	m.clearCFSMAuthStateLocked()
 	m.invalidateThemeCacheLocked()
 	m.mu.Unlock()

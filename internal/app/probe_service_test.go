@@ -401,7 +401,6 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 
 	srv, tok := newTestBridgeServer(t, deps, nil)
 
-	// 1. Direct Wails RPCs on ProbeService
 	info, err := deps.ProbeSvc.GetLocalPanelInfo()
 	if err != nil {
 		t.Fatalf("GetLocalPanelInfo: %v", err)
@@ -410,7 +409,6 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 		t.Fatalf("unexpected LocalPanelInfo: %+v", info)
 	}
 
-	// 2. HTTP Bridge RPC: ProbeService.GetLocalPanelInfo & ProbeService.SetLocalCFSMTheme (with X-RouteHelm-Settings-Rev)
 	rpcInfo := callRPC(t, srv.URL, "ProbeService.GetLocalPanelInfo", map[string]any{}, http.StatusOK)
 	rpcInfoMap, _ := rpcInfo["result"].(map[string]any)
 	if rpcInfoMap["baseUrl"] != info.BaseURL || rpcInfoMap["activeThemeId"] != "official-default" {
@@ -442,7 +440,6 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 		t.Fatalf("unexpected SetLocalCFSMTheme RPC result: %+v", rpcSetDoc.Result)
 	}
 
-	// 3. Direct REST routes require auth and return matching envelope + settings rev
 	unauthResp, err := http.Get(srv.URL + "/api/probe/local-panel")
 	if err != nil {
 		t.Fatalf("GET unauth local-panel: %v", err)

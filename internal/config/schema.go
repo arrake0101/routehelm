@@ -535,8 +535,35 @@ func validateProbeHubSettings(p ProbeHubSettings, allowLoop bool) error {
 		if err != nil {
 			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: err.Error()}
 		}
-		if !strings.EqualFold(u.Scheme, "https") && !(allowLoop && strings.EqualFold(u.Scheme, "http")) {
+		host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+		isLoop := host == "127.0.0.1" || host == "localhost" || host == "::1"
+		if !strings.EqualFold(u.Scheme, "https") && !(allowLoop && isLoop && strings.EqualFold(u.Scheme, "http")) {
 			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl must use https"}
+		}
+		rawSegs := strings.Split(strings.Trim(u.Path, "/"), "/")
+		segs := make([]string, 0, len(rawSegs))
+		for _, seg := range rawSegs {
+			if seg == "" {
+				continue
+			}
+			if seg == "." || seg == ".." || strings.ContainsAny(seg, "%\\") {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl contains invalid path segment"}
+			}
+			segs = append(segs, seg)
+		}
+		switch host {
+		case "github.com":
+			if len(segs) < 4 || segs[2] != "tree" {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "github localThemeUrl must match https://github.com/<owner>/<repo>/tree/<ref>"}
+			}
+		case "raw.githubusercontent.com":
+			if len(segs) < 3 {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "raw github localThemeUrl must include owner/repo/ref"}
+			}
+		default:
+			if !(allowLoop && isLoop) {
+				return &ValidationError{Path: "probeHub.localThemeUrl", Code: "invalid_url", Message: "localThemeUrl host must be github.com or raw.githubusercontent.com"}
+			}
 		}
 		if err := netsec.ValidatePublicHost(u.Hostname(), allowLoop); err != nil {
 			return &ValidationError{Path: "probeHub.localThemeUrl", Code: "ssrf_blocked", Message: err.Error()}

@@ -158,6 +158,12 @@ func TestProbeHubDisplayPrefsLowRiskAndValidation(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected non-https probeHub.localThemeUrl to fail validation")
 	}
+	if _, err := mgr.Patch(PatchRequest{
+		Caller: "user",
+		Ops:    []PatchOp{{Path: "probeHub.localThemeUrl", Value: "https://evil.example.com/theme"}},
+	}); err == nil {
+		t.Fatalf("expected non-github host in probeHub.localThemeUrl to fail validation")
+	}
 
 	highOut, highErr := mgr.Patch(PatchRequest{
 		Caller: "user",
