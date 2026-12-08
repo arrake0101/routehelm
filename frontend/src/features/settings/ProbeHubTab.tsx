@@ -805,16 +805,6 @@ export function ProbeHubTab({
             <Badge variant="neutral" data-testid="probe-hub-backend-badge">
               {localizeBackend(locale, activeBackend)}
             </Badge>
-            {status?.protocol && (
-              <Badge
-                variant={status.protocol === 'cfsm' ? 'primary' : 'neutral'}
-                data-testid="probe-hub-protocol-badge"
-              >
-                {status.protocol === 'cfsm'
-                  ? t('probeHub.cfsm.protocolCfsm')
-                  : t('probeHub.cfsm.protocolLegacy')}
-              </Badge>
-            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">

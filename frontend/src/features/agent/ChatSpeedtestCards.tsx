@@ -125,8 +125,8 @@ export const ChatSpeedtestCard = memo(function ChatSpeedtestCard({
                 ? 'Multi 多线程'
                 : 'Multi'
               : isZh
-                ? 'Single 默认单线程'
-                : 'Single (Default)'}
+                ? 'Single 单线程'
+                : 'Single'}
           </Badge>
         </div>
 
@@ -206,6 +206,7 @@ export const ChatSpeedtestCard = memo(function ChatSpeedtestCard({
         <CatmullRomTrendChart
           downTrend={downTrend}
           upTrend={upTrend}
+          sustainedDownMbps={downMbps}
           height={76}
           showWarmupMarker={false}
         />

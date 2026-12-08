@@ -498,9 +498,6 @@ const SystemInitCheckCard = memo(function SystemInitCheckCard({
             <AlertTriangleIcon className="h-4 w-4 shrink-0 text-[var(--rh-danger)]" aria-hidden="true" />
             <span>{t('setup.inbox.prereqTitle')}</span>
           </div>
-          <Badge variant="neutral" className="text-[10px]">
-            {t('setup.initCard.zeroLlmBadge')}
-          </Badge>
         </div>
         <p className="m-0 text-[12px] leading-relaxed text-[var(--rh-text-secondary)]">
           {t('setup.inbox.prereqDesc')}
@@ -536,9 +533,6 @@ const SystemInitCheckCard = memo(function SystemInitCheckCard({
           <span>{t('setup.initCard.title')}</span>
         </div>
         <div className="flex items-center gap-1.5">
-          <Badge variant="neutral" className="text-[10px]">
-            {t('setup.initCard.zeroLlmBadge')}
-          </Badge>
           <Badge
             variant={
               data.expiredCount > 0 ? 'danger' : data.pendingCount > 0 ? 'warning' : 'success'

@@ -213,9 +213,6 @@ export function ProxyToolsView({
               <GlobeIcon className="h-4 w-4 shrink-0 text-[var(--rh-text-muted)]" />
               <span>{t('proxy.tools.stunTitle', 'STUN NAT 类型检测', 'STUN NAT Detection')}</span>
             </span>
-            <Badge variant="neutral">
-              <span className="mono">RFC 5780</span>
-            </Badge>
           </div>
 
           <form onSubmit={(e) => void handleRunStun(e)} className="flex flex-wrap items-center gap-2">
@@ -317,9 +314,6 @@ export function ProxyToolsView({
               <RadarIcon className="h-4 w-4 shrink-0 text-[var(--rh-text-muted)]" />
               <span>{t('proxy.tools.simulateTitle', '分流规则命中模拟', 'Route Hit Simulator')}</span>
             </span>
-            <Badge variant="neutral">
-              <span className="mono">SimulateRoute</span>
-            </Badge>
           </div>
 
           <form onSubmit={(e) => void handleSimulate(e)} className="flex flex-wrap items-center gap-2">
@@ -430,9 +424,6 @@ export function ProxyToolsView({
               <ShieldCheckIcon className="h-4 w-4 shrink-0 text-[var(--rh-success)]" />
               <span>{t('proxy.tools.antiLoopTitle', 'RouteHelm 防自环直连豁免台账', 'RouteHelm Anti-Loop Direct Ledger')}</span>
             </span>
-            <Badge variant="success">
-              {t('proxy.tools.autoSync', '自动同步', 'Auto Synced')}
-            </Badge>
           </div>
 
           <div className="flex flex-col gap-2 text-[12.5px]">

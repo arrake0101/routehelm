@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   HostsApi,
+  LogsApi,
   ProbeApi,
   SubscriptionsApi,
   type HostRecord,
@@ -331,11 +332,13 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
       new MessageEvent('message', {
         origin: 'https://evil.example',
         source: fakeIframeWin as unknown as Window,
-        data: { type: 'rh-cfsm-open-settings' },
+        data: { type: 'rh-cfsm-open-settings', userInitiated: true },
       }),
     );
     expect(onOpenProbeSettings).not.toHaveBeenCalled();
 
+    // Unsolicited rh-cfsm-open-settings right after mount (e.g. theme boot /admin redirect
+    // without any user click inside the iframe) must NEVER jump the user to Settings.
     window.dispatchEvent(
       new MessageEvent('message', {
         origin: window.location.origin,
@@ -343,7 +346,39 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
         data: { type: 'rh-cfsm-open-settings' },
       }),
     );
+    expect(onOpenProbeSettings).not.toHaveBeenCalled();
+
+    // Explicit userInitiated=false is always ignored even after interaction.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-open-settings', userInitiated: false },
+      }),
+    );
+    expect(onOpenProbeSettings).not.toHaveBeenCalled();
+
+    // Explicit user-initiated click on an in-panel /admin link opens Probe Hub Settings.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-open-settings', userInitiated: true, source: 'admin_link' },
+      }),
+    );
     expect(onOpenProbeSettings).toHaveBeenCalledTimes(1);
+
+    // Backwards-compatible legacy postMessage without userInitiated is allowed once the user
+    // actually interacted with the iframe container.
+    fireEvent.pointerDown(iframe.parentElement!);
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeIframeWin as unknown as Window,
+        data: { type: 'rh-cfsm-open-settings' },
+      }),
+    );
+    expect(onOpenProbeSettings).toHaveBeenCalledTimes(2);
 
     window.dispatchEvent(
       new MessageEvent('message', {
@@ -473,6 +508,7 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
     await waitFor(() => {
       expect(screen.getByTestId('theme-store-count-badge').textContent).toContain('19 themes · 15 bundled');
     });
+    expect(screen.queryByText('CFSM-Theme-Store')).not.toBeInTheDocument();
 
     expect(screen.getByTestId('theme-status-crt').textContent).toContain('Bundled Offline');
     expect(screen.getByTestId('theme-license-crt').textContent).toBe('MIT');
@@ -512,5 +548,580 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
     );
     expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
     expect(listThemesSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('switches themes reliably on manual clicks via bottom-anchored popover, allows sync from custom theme, remounts clean iframe, and lets latest rapid click win', async () => {
+    const hosts = [makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10', 'Japan')];
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(hosts);
+    vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
+    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue(makeRichSnapshot());
+    vi.spyOn(ProbeApi, 'refreshMonitor').mockResolvedValue(makeRichSnapshot());
+
+    const initialInfo: LocalPanelInfoDTO = {
+      baseUrl: 'http://127.0.0.1:45123',
+      token: 'tok',
+      iframeUrl: 'http://127.0.0.1:45123/?rh_tok=tok&theme=custom&v=1#/',
+      activeThemeId: 'custom',
+      activeThemeUrl: 'https://github.com/example/custom-theme/tree/dist',
+      configuredTheme: 'custom',
+      siteTitle: 'RouteHelm Edge Grid',
+      themeSource: 'cached',
+      bundledThemes: STANDALONE_CFSM_THEMES.filter((t) => t.bundled).map((t) => t.id),
+      cachedThemes: ['custom'],
+      revision: 1,
+    };
+    vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(initialInfo);
+
+    const slowPulse: {
+      resolve?: (value: Awaited<ReturnType<typeof ProbeApi.setLocalCFSMTheme>>) => void;
+    } = {};
+    const setLocalSpy = vi.spyOn(ProbeApi, 'setLocalCFSMTheme').mockImplementation((req) => {
+      if (req.themeId === 'sync') {
+        return Promise.resolve({
+          applied: true,
+          info: {
+            ...initialInfo,
+            iframeUrl: 'http://127.0.0.1:45123/?rh_tok=tok&theme=official-default&v=2#/',
+            activeThemeId: 'official-default',
+            activeThemeUrl: '',
+            configuredTheme: 'sync',
+            themeSource: 'official',
+            revision: 2,
+          },
+          message: 'Switched to sync',
+        });
+      }
+      if (req.themeId === 'glyphscape') {
+        return Promise.resolve({
+          applied: true,
+          info: {
+            ...initialInfo,
+            iframeUrl: 'http://127.0.0.1:45123/?rh_tok=tok&theme=glyphscape&v=3#/',
+            activeThemeId: 'glyphscape',
+            activeThemeUrl: 'https://github.com/d0zingcat/CFSM-Theme-Glyphscape/tree/dist',
+            configuredTheme: 'glyphscape',
+            themeSource: 'bundled',
+            revision: 3,
+          },
+          message: 'Switched to Glyphscape',
+        });
+      }
+      if (req.themeId === 'pulse') {
+        return new Promise((resolve) => {
+          slowPulse.resolve = resolve;
+        });
+      }
+      return Promise.resolve({
+        applied: true,
+        info: {
+          ...initialInfo,
+          iframeUrl: 'http://127.0.0.1:45123/?rh_tok=tok&theme=crt&v=4#/',
+          activeThemeId: 'crt',
+          activeThemeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
+          configuredTheme: 'crt',
+          themeSource: 'bundled',
+          revision: 4,
+        },
+        message: 'Switched to CRT',
+      });
+    });
+
+    const baseSettings = defaultSettings();
+    render(<MonitorDashboard locale="en-US" settings={baseSettings} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+        'src',
+        'http://127.0.0.1:45123/?rh_tok=tok&theme=custom&v=1#/',
+      );
+    });
+    const iframeBefore = screen.getByTestId('cfsm-panel-iframe');
+
+    // 1. Open popover via manual click -> iframe gets pointer-events-none so outside clicks work,
+    // and clicking "Follow Cloud Theme" (sync) works even when configuredTheme === 'custom'.
+    fireEvent.click(screen.getByTestId('monitor-skin-select'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-skin-popover')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('cfsm-panel-iframe').className).toContain('pointer-events-none');
+    expect(screen.getByTestId('monitor-skin-option-sync')).toHaveAttribute('aria-selected', 'false');
+
+    fireEvent.click(screen.getByTestId('monitor-skin-option-sync'));
+    await waitFor(() => {
+      expect(setLocalSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ themeId: 'sync', persist: true }),
+      );
+      expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute(
+        'data-active-cfsm-theme',
+        'official-default',
+      );
+    });
+    const iframeAfterSync = screen.getByTestId('cfsm-panel-iframe');
+    expect(iframeAfterSync).not.toBe(iframeBefore);
+    expect(iframeAfterSync.className).not.toContain('pointer-events-none');
+
+    // 2. Manually click a lower theme in the list (glyphscape).
+    fireEvent.click(screen.getByTestId('monitor-skin-select'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-skin-option-glyphscape')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('monitor-skin-option-glyphscape'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute(
+        'data-active-cfsm-theme',
+        'glyphscape',
+      );
+    });
+
+    // 3. Rapid manual click while a slow on-demand theme ('pulse') is still in flight:
+    // the second manual click ('crt') must win and ignore the stale 'pulse' resolution.
+    fireEvent.click(screen.getByTestId('monitor-skin-select'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-skin-option-pulse')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('monitor-skin-option-pulse'));
+    await waitFor(() => {
+      expect(setLocalSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ themeId: 'pulse', persist: true }),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('monitor-skin-select'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-skin-option-crt')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('monitor-skin-option-crt'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-active-cfsm-theme', 'crt');
+    });
+
+    // Now resolve the superseded 'pulse' call; active theme must stay 'crt'!
+    slowPulse.resolve?.({
+      applied: true,
+      info: {
+        ...initialInfo,
+        iframeUrl: 'http://127.0.0.1:45123/?rh_tok=tok&theme=pulse&v=5#/',
+        activeThemeId: 'pulse',
+        configuredTheme: 'pulse',
+        themeSource: 'cached',
+        revision: 5,
+      },
+      message: 'Late pulse',
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-active-cfsm-theme', 'crt');
+    expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+      'src',
+      'http://127.0.0.1:45123/?rh_tok=tok&theme=crt&v=4#/',
+    );
+  });
+
+  it('paints built-in 19-theme catalog immediately in CloudThemeStoreDialog and preserves manual card clicks while listCFSMThemes resolves', async () => {
+    const deferredThemes: {
+      resolve?: (v: Awaited<ReturnType<typeof ProbeApi.listCFSMThemes>>) => void;
+    } = {};
+    vi.spyOn(ProbeApi, 'listCFSMThemes').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          deferredThemes.resolve = resolve;
+        }),
+    );
+
+    render(
+      <CloudThemeStoreDialog
+        open
+        locale="en-US"
+        activeLocalTheme="official-default"
+        activeLocalThemeId="official-default"
+        onOpenChange={() => {}}
+      />,
+    );
+
+    // Built-in catalog renders immediately without waiting for network listCFSMThemes().
+    expect(screen.getByTestId('theme-store-grid')).toBeInTheDocument();
+    expect(screen.getByTestId('theme-store-count-badge').textContent).toContain('19 themes');
+
+    // User manually clicks 'crt' card while remote catalog is still in flight.
+    fireEvent.click(screen.getByTestId('theme-card-crt'));
+    expect(screen.getByTestId('theme-card-crt')).toHaveAttribute('data-selected', 'true');
+
+    // When listCFSMThemes resolves, it must NOT overwrite the user's manual selection.
+    deferredThemes.resolve?.({
+      panelUrl: 'https://panel.example.com',
+      activeThemeUrl: '',
+      activeThemeName: 'Official Default',
+      defaultThemeUrl: '',
+      siteTitle: 'My Fleet',
+      catalogSource: 'panel',
+      canManage: true,
+      themes: STANDALONE_CFSM_THEMES,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('theme-store-active-name')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('theme-card-crt')).toHaveAttribute('data-selected', 'true');
+  });
+
+  it('recovers once on rh-cfsm-admin-redirect-blocked without jumping to Settings or looping infinitely', async () => {
+    vi.spyOn(HostsApi, 'list').mockResolvedValue([]);
+    vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
+    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue(makeRichSnapshot());
+    const panelInfo: LocalPanelInfoDTO = {
+      baseUrl: 'http://127.0.0.1:45555',
+      token: 'tok-fresh',
+      iframeUrl: 'http://127.0.0.1:45555/?rh_tok=tok-fresh&theme=official-default&v=1#/',
+      activeThemeId: 'official-default',
+      activeThemeUrl: '',
+      configuredTheme: 'official-default',
+      siteTitle: 'RouteHelm Status',
+      themeSource: 'official',
+      bundledThemes: ['official-default'],
+      cachedThemes: [],
+      revision: 1,
+    };
+    const getInfoSpy = vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(panelInfo);
+    const onOpenProbeSettings = vi.fn();
+
+    render(
+      <MonitorDashboard
+        locale="en-US"
+        settings={defaultSettings()}
+        onOpenProbeSettings={onOpenProbeSettings}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute('src', panelInfo.iframeUrl);
+    });
+
+    const iframe1 = screen.getByTestId('cfsm-panel-iframe') as HTMLIFrameElement;
+    const fakeWin1 = { postMessage: vi.fn() };
+    Object.defineProperty(iframe1, 'contentWindow', { configurable: true, value: fakeWin1 });
+
+    // First blocked auto-redirect triggers a single non-navigating recovery reload.
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeWin1 as unknown as Window,
+        data: { type: 'rh-cfsm-admin-redirect-blocked', source: 'admin_redirect' },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+        'src',
+        'http://127.0.0.1:45555/?rh_tok=tok-fresh&theme=official-default&v=1&_r=1#/',
+      );
+    });
+    expect(onOpenProbeSettings).not.toHaveBeenCalled();
+    expect(getInfoSpy).toHaveBeenCalledTimes(2);
+
+    // A second blocked redirect on the same base URL must NOT loop infinitely or jump to Settings.
+    const iframe2 = screen.getByTestId('cfsm-panel-iframe') as HTMLIFrameElement;
+    const fakeWin2 = { postMessage: vi.fn() };
+    Object.defineProperty(iframe2, 'contentWindow', { configurable: true, value: fakeWin2 });
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: window.location.origin,
+        source: fakeWin2 as unknown as Window,
+        data: { type: 'rh-cfsm-admin-redirect-blocked', source: 'admin_redirect' },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onOpenProbeSettings).not.toHaveBeenCalled();
+    expect(getInfoSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+      'src',
+      'http://127.0.0.1:45555/?rh_tok=tok-fresh&theme=official-default&v=1&_r=1#/',
+    );
+  });
+
+  it('excludes unprobed SSH hosts from header KPI count and monitored Quick Ops list while retaining probed online, probed offline, and remote servers', async () => {
+    const hosts = [
+      makeHost('ssh-only-01', 'SSH Only Frankfurt', '198.51.100.11', 'Germany', { status: 'online' }),
+      makeHost('jp-01', 'JP-Tokyo-01', '198.51.100.10', 'Japan', { status: 'online' }),
+      makeHost('sg-off-01', 'SG-Offline-01', '198.51.100.30', 'Singapore', { status: 'offline' }),
+    ];
+    const baseSnap = makeRichSnapshot();
+    const snap: MonitorSnapshotDTO = {
+      ...baseSnap,
+      status: { ...baseSnap.status, onlineHosts: 2, totalHosts: 3 },
+      frames: [
+        baseSnap.frames[0], // jp-01 online
+        {
+          ...baseSnap.frames[0],
+          hostId: 'sg-off-01',
+          online: false,
+          cpuPct: 0,
+          netRxBps: 0,
+          netTxBps: 0,
+          sparkline: [],
+        },
+      ],
+      panelServers: [
+        {
+          serverId: 'remote-hk-01',
+          name: 'Remote HK 01',
+          ip: '198.51.100.88',
+          os: 'Debian 12',
+          arch: 'amd64',
+          region: 'HK',
+          online: true,
+          cpuPct: 12,
+          memPct: 20,
+          memUsedMb: 400,
+          memTotalMb: 2048,
+          diskUsedPct: 15,
+          netInSpeed: 100_000,
+          netOutSpeed: 50_000,
+          lastUpdated: baseSnap.frames[0].reportedAt,
+        },
+      ],
+    };
+
+    vi.spyOn(HostsApi, 'list').mockResolvedValue(hosts);
+    vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
+    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue(snap);
+    vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue({
+      baseUrl: '',
+      token: '',
+      iframeUrl: '/__cfsm_preview/official-default/?v=1',
+      activeThemeId: 'official-default',
+      activeThemeUrl: '',
+      configuredTheme: 'official-default',
+      siteTitle: 'RouteHelm',
+      themeSource: 'official',
+      bundledThemes: ['official-default'],
+      cachedThemes: [],
+      revision: 1,
+    });
+
+    render(<MonitorDashboard locale="en-US" settings={defaultSettings()} />);
+
+    // 2 online (jp-01, remote-hk-01) / 3 monitored (jp-01, sg-off-01, remote-hk-01); ssh-only-01 is excluded!
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-online-badge').textContent).toBe('2/3');
+    });
+
+    fireEvent.click(screen.getByTestId('monitor-quick-ops-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('quick-ops-item-jp-01')).toBeInTheDocument();
+      expect(screen.getByTestId('quick-ops-item-sg-off-01')).toBeInTheDocument();
+      expect(screen.getByTestId('quick-ops-item-remote-hk-01')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('quick-ops-item-ssh-only-01')).not.toBeInTheDocument();
+    expect(screen.getByTestId('quick-ops-deploy-ssh-only-01')).toBeInTheDocument();
+  });
+
+  it('auto-refreshes embedded CFSM iframe on probe:telemetry theme_synced events without overriding a newer manual switch', async () => {
+    const subscribers: Array<(ev: string, data: unknown) => void> = [];
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((handler) => {
+      subscribers.push(handler);
+      return () => {
+        const idx = subscribers.indexOf(handler);
+        if (idx >= 0) subscribers.splice(idx, 1);
+      };
+    });
+
+    vi.spyOn(HostsApi, 'list').mockResolvedValue([]);
+    vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
+    const baseSnap = makeRichSnapshot();
+    const getSnapSpy = vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue({
+      ...baseSnap,
+      activeThemeName: 'Official Default',
+      activeThemeUrl: '',
+      siteTitle: 'Initial Title',
+    });
+
+    const initialInfo: LocalPanelInfoDTO = {
+      baseUrl: 'http://127.0.0.1:45556',
+      token: 'tok-sync',
+      iframeUrl: 'http://127.0.0.1:45556/?rh_tok=tok-sync&theme=official-default&v=1#/',
+      activeThemeId: 'official-default',
+      activeThemeUrl: '',
+      configuredTheme: 'sync',
+      siteTitle: 'Initial Title',
+      themeSource: 'official',
+      bundledThemes: STANDALONE_CFSM_THEMES.filter((t) => t.bundled).map((t) => t.id),
+      cachedThemes: [],
+      revision: 1,
+    };
+    const syncedInfo: LocalPanelInfoDTO = {
+      ...initialInfo,
+      iframeUrl: 'http://127.0.0.1:45556/?rh_tok=tok-sync&theme=horizon&v=2#/',
+      activeThemeId: 'horizon',
+      activeThemeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
+      siteTitle: 'Cloud Synced Grid',
+      themeSource: 'bundled',
+      revision: 2,
+    };
+    const getInfoSpy = vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(initialInfo);
+
+    render(<MonitorDashboard locale="en-US" settings={defaultSettings()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute('src', initialInfo.iframeUrl);
+      expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute(
+        'data-active-cfsm-theme',
+        'official-default',
+      );
+    });
+
+    // Backend cloud -> local auto-sync emits probe:telemetry(theme_synced).
+    getInfoSpy.mockResolvedValue(syncedInfo);
+    getSnapSpy.mockResolvedValue({
+      ...baseSnap,
+      activeThemeName: 'Horizon',
+      activeThemeUrl: syncedInfo.activeThemeUrl,
+      siteTitle: 'Cloud Synced Grid',
+    });
+    for (const sub of subscribers) {
+      sub('probe:telemetry', { eventType: 'theme_synced', frames: [] });
+    }
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute('src', syncedInfo.iframeUrl);
+      expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute(
+        'data-active-cfsm-theme',
+        'horizon',
+      );
+      expect(screen.getByTestId('monitor-site-title').textContent).toBe('Cloud Synced Grid');
+    });
+
+    // Stale theme_synced fetch resolving AFTER a manual user switch must NEVER revert the manual click!
+    const deferredStaleInfo: { resolve?: (v: LocalPanelInfoDTO) => void } = {};
+    getInfoSpy.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          deferredStaleInfo.resolve = resolve;
+        }),
+    );
+    vi.spyOn(ProbeApi, 'setLocalCFSMTheme').mockResolvedValue({
+      applied: true,
+      info: {
+        ...syncedInfo,
+        iframeUrl: 'http://127.0.0.1:45556/?rh_tok=tok-sync&theme=crt&v=3#/',
+        activeThemeId: 'crt',
+        activeThemeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
+        configuredTheme: 'crt',
+        revision: 3,
+      },
+      message: 'Switched to CRT',
+    });
+
+    for (const sub of subscribers) {
+      sub('probe:telemetry', { eventType: 'theme_synced', frames: [] });
+    }
+    fireEvent.click(screen.getByTestId('monitor-skin-select'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-skin-option-crt')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('monitor-skin-option-crt'));
+    await waitFor(() => {
+      expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-active-cfsm-theme', 'crt');
+    });
+
+    deferredStaleInfo.resolve?.({
+      ...syncedInfo,
+      iframeUrl: 'http://127.0.0.1:45556/?rh_tok=tok-sync&theme=horizon&v=4#/',
+      activeThemeId: 'horizon',
+      revision: 4,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId('monitor-dashboard')).toHaveAttribute('data-active-cfsm-theme', 'crt');
+  });
+
+  it('reuses backend-synced local panel info on CloudThemeStoreDialog cloud apply without echo setLocalCFSMTheme and updates cloud badge on theme_synced', async () => {
+    const subscribers: Array<(ev: string, data: unknown) => void> = [];
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((handler) => {
+      subscribers.push(handler);
+      return () => {
+        const idx = subscribers.indexOf(handler);
+        if (idx >= 0) subscribers.splice(idx, 1);
+      };
+    });
+
+    const horizonUrl = 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build';
+    const crtUrl = 'https://github.com/huilang-me/CFSM-CRT/tree/dist';
+    vi.spyOn(ProbeApi, 'listCFSMThemes').mockResolvedValue({
+      panelUrl: 'https://panel.example.com',
+      activeThemeUrl: '',
+      activeThemeName: 'Official Default',
+      defaultThemeUrl: '',
+      siteTitle: 'Fleet',
+      catalogSource: 'panel',
+      canManage: true,
+      themes: STANDALONE_CFSM_THEMES,
+    });
+    const applyCloudSpy = vi.spyOn(ProbeApi, 'applyCFSMTheme').mockResolvedValue({
+      ok: true,
+      activeThemeUrl: horizonUrl,
+      activeThemeName: 'Horizon',
+      defaultSaved: false,
+      message: 'Applied Horizon',
+    });
+    const syncedLocalInfo: LocalPanelInfoDTO = {
+      baseUrl: 'http://127.0.0.1:45557',
+      token: 'tok-cloud',
+      iframeUrl: 'http://127.0.0.1:45557/?rh_tok=tok-cloud&theme=horizon&v=2#/',
+      activeThemeId: 'horizon',
+      activeThemeUrl: horizonUrl,
+      configuredTheme: 'sync',
+      siteTitle: 'Fleet',
+      themeSource: 'bundled',
+      bundledThemes: STANDALONE_CFSM_THEMES.filter((t) => t.bundled).map((t) => t.id),
+      cachedThemes: [],
+      revision: 2,
+    };
+    vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(syncedLocalInfo);
+    const setLocalSpy = vi.spyOn(ProbeApi, 'setLocalCFSMTheme');
+    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockResolvedValue({
+      ...makeRichSnapshot(),
+      activeThemeName: 'CRT',
+      activeThemeUrl: crtUrl,
+      siteTitle: 'Fleet',
+    });
+
+    const onLocalThemeApplied = vi.fn();
+    render(
+      <CloudThemeStoreDialog
+        open
+        locale="en-US"
+        activeLocalTheme="sync"
+        activeLocalThemeId="official-default"
+        onOpenChange={() => {}}
+        onLocalThemeApplied={onLocalThemeApplied}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('theme-store-apply-btn')).not.toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByTestId('theme-card-horizon'));
+    fireEvent.click(screen.getByTestId('theme-store-apply-btn'));
+
+    await waitFor(() => {
+      expect(applyCloudSpy).toHaveBeenCalledTimes(1);
+      expect(onLocalThemeApplied).toHaveBeenCalledWith(
+        expect.objectContaining({
+          applied: true,
+          info: syncedLocalInfo,
+        }),
+      );
+    });
+    // Because backend ApplyCFSMTheme already synced local panel to horizon, no redundant setLocalCFSMTheme echo!
+    expect(setLocalSpy).not.toHaveBeenCalled();
+
+    // Background theme_synced updates cloud active badge live without clobbering user's selected card.
+    for (const sub of subscribers) {
+      sub('probe:telemetry', { eventType: 'theme_synced', frames: [] });
+    }
+    await waitFor(() => {
+      expect(screen.getByTestId('theme-store-active-name').textContent).toBe('CRT');
+    });
+    expect(screen.getByTestId('theme-card-horizon')).toHaveAttribute('data-selected', 'true');
   });
 });

@@ -88,6 +88,7 @@ func (m *HubManager) ConnectCFServerMonitor(ctx context.Context, req ConnectCFSe
 		m.emit("settings:updated", m.cfgMgr.Get())
 	}
 	st := m.Reconnect()
+	m.triggerCloudThemeSyncAsync(true)
 	cacheEP := RedactEndpointForDisplay(normalizeCFSMPanelBaseURL(res.PanelURL))
 	if cacheEP != "" {
 		now := time.Now().UTC()
@@ -399,6 +400,8 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 	if len(frames) > 0 || len(prunedInit) > 0 {
 		m.applySnapshotFramesWithPrune(ctx, frames, "snapshot_init", prunedInit)
 	}
+	// Non-blocking initial cloud theme sync (zero added latency to telemetry or iframe startup).
+	m.triggerCloudThemeSyncAsync(true)
 
 	// 2. Dial upstream /api/ws?subscribe=all (tight 6s handshake budget; REST snapshot is already live)
 	wsPath := "/api/ws?subscribe=all"
@@ -500,6 +503,7 @@ func (m *HubManager) runSingleCFSMWSConnection(ctx context.Context, endpoint, ap
 					if len(newIDs) > 0 {
 						sendSubscribe(newIDs)
 					}
+					m.triggerCloudThemeSyncAsync(false)
 				}
 			}
 		}

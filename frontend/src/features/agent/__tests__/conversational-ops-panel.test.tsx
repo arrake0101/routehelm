@@ -2134,7 +2134,7 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     proxyView.unmount();
   });
 
-  it('F-P1-8, F-P1-9, F-P2-1, F-P2-2 & F-P2-4: Ctrl+J focuses workspace composer on AI Ops, unique Cron keys, Palette nav-agent, Settings legacy import refreshes hosts, and openFlowDir surfaces errors', { timeout: 20000 }, async () => {
+  it('F-P1-8, F-P1-9, F-P2-1, F-P2-2 & F-P2-4: Ctrl+J focuses workspace composer on AI Ops, unique Cron keys, Palette nav-agent, Settings legacy import refreshes hosts, hides flow dir pill in titlebar, and surfaces shell errors', { timeout: 20000 }, async () => {
     vi.spyOn(AgentApi, 'unreadCronCount').mockResolvedValue(2);
     vi.spyOn(FlowApi, 'listFlows').mockResolvedValue([
       {
@@ -2169,7 +2169,9 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
         ],
       },
     ]);
-    vi.spyOn(FlowApi, 'openFlowDir').mockRejectedValue(new Error('Flow directory missing'));
+    vi.spyOn(AgentApi, 'openOrResumeSetupSession').mockRejectedValue(
+      new Error('Setup session unavailable'),
+    );
 
     // F-P1-8: Standalone SearchCommandPalette includes nav-agent and Runbook nav-workflows copy
     const zhPalette = await ShellApi.searchCommandPalette('');
@@ -2197,13 +2199,17 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     expect(await screen.findByTestId('rail-session-cron-vps-onboarding-sch-morning')).toBeInTheDocument();
     expect(await screen.findByTestId('rail-session-cron-vps-onboarding-sch-evening')).toBeInTheDocument();
 
-    // F-P2-4: Clicking titlebar flow dir badge surfaces FlowApi.openFlowDir error in non-blocking alert
+    // F-P2-4: Flows route hides titlebar flow dir pill, and shell errors still surface in dismissible alert
     fireEvent.click(screen.getByTestId('rail-workflows'));
     await screen.findByTestId('flow-workspace', undefined, { timeout: 5000 });
-    const dirPill = await screen.findByTestId('titlebar-flow-dir-pill');
-    fireEvent.click(dirPill);
+    await screen.findByTestId('flow-title');
+    expect(screen.queryByTestId('titlebar-flow-dir-pill')).not.toBeInTheDocument();
+
+    fireEvent.click(await screen.findByTestId('setup-inbox-trigger'));
+    const setupPopover = await screen.findByTestId('setup-inbox-popover');
+    fireEvent.click(within(setupPopover).getByTestId('setup-inbox-cta-cloudflare'));
     const shellErr = await screen.findByTestId('app-shell-error');
-    expect(shellErr.textContent).toContain('Flow directory missing');
+    expect(shellErr.textContent).toContain('Setup session unavailable');
     fireEvent.click(screen.getByTestId('app-shell-error-dismiss'));
     expect(screen.queryByTestId('app-shell-error')).not.toBeInTheDocument();
     unmount();

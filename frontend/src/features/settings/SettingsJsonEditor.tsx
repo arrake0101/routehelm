@@ -46,7 +46,6 @@ export function SettingsJsonEditor({
             <Badge variant={schemaValid ? 'success' : 'danger'}>
               {schemaValid ? t('core.settings.schema.valid') : t('core.settings.schema.invalid')}
             </Badge>
-            <Badge variant="warning">{t('core.settings.json.hitlLockedBadge')}</Badge>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <Button

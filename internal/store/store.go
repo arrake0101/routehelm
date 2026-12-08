@@ -968,8 +968,12 @@ ALTER TABLE subscription_profiles ADD COLUMN cloudflare_custom_domain TEXT NOT N
 ALTER TABLE subscription_profiles ADD COLUMN publish_version INTEGER NOT NULL DEFAULT 0;`,
 	},
 	{
-		version: 19,
-		sql: `
+		version: 21,
+		sql:     speedtestAndRouteTablesDDL,
+	},
+}
+
+const speedtestAndRouteTablesDDL = `
 CREATE TABLE IF NOT EXISTS speedtest_runs (
 	id TEXT PRIMARY KEY,
 	node_id TEXT NOT NULL,
@@ -1027,9 +1031,7 @@ CREATE TABLE IF NOT EXISTS route_trace_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_route_trace_runs_target_created ON route_trace_runs(target_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_route_trace_runs_host_created ON route_trace_runs(host_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_route_trace_runs_created ON route_trace_runs(created_at DESC);`,
-	},
-}
+CREATE INDEX IF NOT EXISTS idx_route_trace_runs_created ON route_trace_runs(created_at DESC);`
 
 // RetentionStats summarizes rows pruned by PruneRetention across bounded append-only tables.
 type RetentionStats struct {
@@ -1259,6 +1261,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+	}
+	// Self-healing idempotent guard: even if an existing user DB already had overlapping
+	// schema_migrations version numbers recorded from another branch/build, guarantee
+	// speedtest_runs and route_trace_runs tables & indexes exist.
+	if _, err := s.db.ExecContext(ctx, speedtestAndRouteTablesDDL); err != nil {
+		return fmt.Errorf("ensure speedtest & route_trace tables: %w", err)
 	}
 	return seedBuiltinRoutingProfileDB(ctx, s.db)
 }

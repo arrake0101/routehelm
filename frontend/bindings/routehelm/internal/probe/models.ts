@@ -603,7 +603,9 @@ export interface PhysicalDirectProbeResult {
     "physicalLocalIp"?: string;
     "targetHost"?: string;
     "targetPort"?: number;
+    "resolvedIp"?: string;
     "tunBypassVerified": boolean;
+    "errorCode"?: string;
     "physicalDirectError"?: string;
     "probedAt": string;
 }

@@ -360,10 +360,7 @@ export function GeneralI18nTab({
 
       <Card data-testid="updater-policy-card">
         <CardHeader>
-          <div className="flex flex-wrap items-center gap-2">
-            <CardTitle>{t('core.updater.policyTitle')}</CardTitle>
-            <Badge variant="warning">{t('core.updater.hitlBadge')}</Badge>
-          </div>
+          <CardTitle>{t('core.updater.policyTitle')}</CardTitle>
           <div className="flex flex-wrap items-center gap-1.5">
             {latestVer && (
               <Badge variant="neutral" className="mono" data-testid="updater-version-badge">

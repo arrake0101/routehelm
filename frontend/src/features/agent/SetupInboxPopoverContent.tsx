@@ -203,7 +203,6 @@ export function SetupInboxPopoverContent({
           <div className="px-3.5 py-2.5" data-testid="setup-inbox-todo-section">
             <div className="mb-2 flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--rh-text-muted)]">
               <span>{t('setup.inbox.sectionTodo', { count: totalTodoCount })}</span>
-              <span className="font-normal">{t('setup.inbox.sectionTodoHint')}</span>
             </div>
 
             {totalTodoCount === 0 ? (

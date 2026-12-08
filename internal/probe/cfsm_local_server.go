@@ -1,8 +1,10 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -41,14 +43,19 @@ const (
 )
 
 var (
-	reStripCSPMeta    = regexp.MustCompile(`(?is)<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*`)
-	reTitleTag        = regexp.MustCompile(`(?is)<title>.*?</title>`)
-	reApiBaseMetaTag  = regexp.MustCompile(`(?is)<meta\b[^>]*\bname\s*=\s*["']apiBase["'][^>]*>`)
-	reThemeAssetAttr  = regexp.MustCompile(`(?i)\b(src|href)=(["'])\.?/?assets/`)
-	reHeadOpenTag     = regexp.MustCompile(`(?i)<head\b[^>]*>`)
-	reHeadCloseTag    = regexp.MustCompile(`(?i)</head>`)
-	reSafeLocalTheme  = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	cfsmAllowedHours  = []float64{0.167, 0.5, 1, 6, 12, 24, 48, 96, 168}
+	reStripCSPMeta               = regexp.MustCompile(`(?is)<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*`)
+	reStripExternalFontLinks     = regexp.MustCompile(`(?is)<link\b[^>]*href\s*=\s*["']https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'][^>]*>\s*`)
+	reStripExternalCSSFontImport = regexp.MustCompile(`(?is)@import\s*(?:url\(\s*(?:"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*'|https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)\s]+)\s*\)|"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*')\s*;?`)
+	reHashedAssetName            = regexp.MustCompile(`(?i)-[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf|svg|png|webp|jpg|jpeg)$`)
+	reTitleTag                   = regexp.MustCompile(`(?is)<title>.*?</title>`)
+	reApiBaseMetaTag             = regexp.MustCompile(`(?is)<meta\b[^>]*\bname\s*=\s*["']apiBase["'][^>]*>`)
+	reThemeAssetAttr             = regexp.MustCompile(`(?i)\b(src|href)=(["'])\.?/?assets/`)
+	reHeadOpenTag                = regexp.MustCompile(`(?i)<head\b[^>]*>`)
+	reHeadCloseTag               = regexp.MustCompile(`(?i)</head>`)
+	reSafeLocalTheme             = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	sanitizedCSSCache            sync.Map
+	cfsmLocalPushDebounceNanos   atomic.Int64
+	cfsmAllowedHours             = []float64{0.167, 0.5, 1, 6, 12, 24, 48, 96, 168}
 	regionNameToISO2  = map[string]string{
 		"japan": "JP", "tokyo": "JP", "osaka": "JP", "jp": "JP",
 		"singapore": "SG", "sg": "SG",
@@ -138,8 +145,10 @@ type CFSMLocalServer struct {
 	cacheDir   string
 	httpClient *http.Client
 
-	sessionToken string
-	revision     atomic.Uint64
+	sessionToken   string
+	revision       atomic.Uint64
+	themeSwitchSeq atomic.Uint64
+	themeCommitMu  sync.Mutex
 
 	mu             sync.RWMutex
 	started        bool
@@ -147,33 +156,74 @@ type CFSMLocalServer struct {
 	baseURL        string
 	ln             net.Listener
 	srv            *http.Server
-	unsubTelemetry func()
+	unsubTelemetry   func()
+	unsubCloudTheme  func()
+	cloudPushCtx     context.Context
+	cloudPushCancel  context.CancelFunc
+	cloudPushWg      sync.WaitGroup
+	cloudPushExecMu  sync.Mutex
+	activePushCancel context.CancelFunc
 
-	overrideThemeID  string
-	overrideThemeURL string
-	overrideSiteTitle string
-	themeOptions     map[string]map[string]any
+	overrideThemeID    string
+	overrideThemeURL   string
+	overrideSiteTitle  string
+	lastServedThemeID  string
+	lastServedThemeURL string
+	lastServedTitle    string
+	themeOptions       map[string]map[string]any
 
 	wsMu      sync.RWMutex
 	wsClosed  bool
 	wsClients map[*cfsmLocalWSClient]struct{}
 }
 
+func init() {
+	cfsmLocalPushDebounceNanos.Store(int64(120 * time.Millisecond))
+}
+
+func getCFSMLocalPushDebounce() time.Duration {
+	d := time.Duration(cfsmLocalPushDebounceNanos.Load())
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func setCFSMLocalPushDebounceForTest(d time.Duration) func() {
+	prev := cfsmLocalPushDebounceNanos.Swap(int64(d))
+	return func() { cfsmLocalPushDebounceNanos.Store(prev) }
+}
+
 func NewCFSMLocalServer(cfg CFSMLocalServerConfig) *CFSMLocalServer {
 	tok := generateCFSMSessionToken()
+	pushCtx, pushCancel := context.WithCancel(context.Background())
 	s := &CFSMLocalServer{
-		hub:          cfg.Hub,
-		cfgMgr:       cfg.Config,
-		store:        cfg.Store,
-		homeDir:      strings.TrimSpace(cfg.HomeDir),
-		cacheDir:     strings.TrimSpace(cfg.CacheDir),
-		httpClient:   cfg.HTTPClient,
-		sessionToken: tok,
-		themeOptions: make(map[string]map[string]any),
-		wsClients:    make(map[*cfsmLocalWSClient]struct{}),
+		hub:             cfg.Hub,
+		cfgMgr:          cfg.Config,
+		store:           cfg.Store,
+		homeDir:         strings.TrimSpace(cfg.HomeDir),
+		cacheDir:        strings.TrimSpace(cfg.CacheDir),
+		httpClient:      cfg.HTTPClient,
+		sessionToken:    tok,
+		cloudPushCtx:    pushCtx,
+		cloudPushCancel: pushCancel,
+		themeOptions:    make(map[string]map[string]any),
+		wsClients:       make(map[*cfsmLocalWSClient]struct{}),
 	}
 	s.revision.Store(1)
 	s.loadThemeOptionsFromDisk()
+	initial := s.resolveActiveTheme("")
+	s.lastServedThemeID = initial.activeID
+	s.lastServedThemeURL = initial.activeURL
+	s.lastServedTitle = initial.siteTitle
+	if s.hub != nil {
+		s.unsubCloudTheme = s.hub.SubscribeCloudTheme(s.onCloudThemeChanged)
+	}
+	// Warm up the compressed embedded CFSM asset pack in the background during startup so the
+	// first Monitoring Dashboard render never pays the ~500ms gzip unpack stall on the critical path.
+	go func() {
+		_, _, _ = cfsmassets.OpenThemeFile("official-default", "index.html")
+	}()
 	return s
 }
 
@@ -235,15 +285,31 @@ func (s *CFSMLocalServer) Close() error {
 	srv := s.srv
 	ln := s.ln
 	unsub := s.unsubTelemetry
+	unsubTheme := s.unsubCloudTheme
+	pushCancel := s.cloudPushCancel
+	activePushCancel := s.activePushCancel
 	s.unsubTelemetry = nil
+	s.unsubCloudTheme = nil
+	s.cloudPushCancel = nil
+	s.activePushCancel = nil
 	s.srv = nil
 	s.ln = nil
 	s.started = false
 	s.mu.Unlock()
 
+	if unsubTheme != nil {
+		unsubTheme()
+	}
 	if unsub != nil {
 		unsub()
 	}
+	if activePushCancel != nil {
+		activePushCancel()
+	}
+	if pushCancel != nil {
+		pushCancel()
+	}
+	s.cloudPushWg.Wait()
 
 	s.wsMu.Lock()
 	s.wsClosed = true
@@ -414,15 +480,17 @@ func (s *CFSMLocalServer) resolveActiveTheme(queryThemeOverride string) resolved
 
 	siteTitle := ovTitle
 	var hubActiveURL, hubSiteTitle string
+	var hasHubCachedTheme bool
 	if s.hub != nil {
-		snap := s.hub.GetMonitorSnapshot(context.Background())
-		hubActiveURL = strings.TrimRight(strings.TrimSpace(snap.ActiveThemeURL), "/")
-		hubSiteTitle = strings.TrimSpace(snap.SiteTitle)
+		rawActiveURL, rawSiteTitle, hasCached := s.hub.GetThemeMetaSnapshotWithPresence()
+		hubActiveURL = strings.TrimRight(strings.TrimSpace(rawActiveURL), "/")
+		hubSiteTitle = strings.TrimSpace(rawSiteTitle)
+		hasHubCachedTheme = hasCached
 	}
 	if strings.EqualFold(wantID, "custom") && wantURL == "" {
 		if hubActiveURL != "" {
 			wantURL = hubActiveURL
-		} else if cfgDefaultURL != "" {
+		} else if !hasHubCachedTheme && cfgDefaultURL != "" {
 			wantURL = cfgDefaultURL
 		}
 	}
@@ -438,7 +506,7 @@ func (s *CFSMLocalServer) resolveActiveTheme(queryThemeOverride string) resolved
 
 	if normID == "sync" {
 		targetURL := hubActiveURL
-		if targetURL == "" {
+		if targetURL == "" && !hasHubCachedTheme {
 			targetURL = cfgDefaultURL
 		}
 		if targetURL == "" {
@@ -587,6 +655,11 @@ func (s *CFSMLocalServer) GetLocalPanelInfo() (LocalPanelInfoDTO, error) {
 		return LocalPanelInfoDTO{}, err
 	}
 	res := s.resolveActiveTheme("")
+	s.mu.Lock()
+	s.lastServedThemeID = res.activeID
+	s.lastServedThemeURL = res.activeURL
+	s.lastServedTitle = res.siteTitle
+	s.mu.Unlock()
 	rev := s.revision.Load()
 	baseURL := s.BaseURL()
 
@@ -684,6 +757,8 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 		}
 	}
 
+	mySeq := s.themeSwitchSeq.Add(1)
+
 	downloaded := 0
 	needsRemote := targetID != "sync" && targetID != "official-default" && !cfsmassets.HasTheme(targetID) && targetURL != ""
 	if needsRemote {
@@ -699,6 +774,21 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 		persist = *req.Persist
 	}
 
+	s.themeCommitMu.Lock()
+	if s.themeSwitchSeq.Load() != mySeq {
+		s.themeCommitMu.Unlock()
+		info, err := s.GetLocalPanelInfo()
+		if err != nil {
+			return SetLocalCFSMThemeResult{}, 0, err
+		}
+		return SetLocalCFSMThemeResult{
+			Applied:         false,
+			Info:            info,
+			DownloadedFiles: downloaded,
+			Message:         fmt.Sprintf("Superseded by a newer theme switch (active: %s)", info.ActiveThemeID),
+		}, 0, nil
+	}
+
 	var settingsRev uint64
 	persistedToConfig := false
 	if persist && s.cfgMgr != nil {
@@ -710,6 +800,7 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 			Caller: "user",
 			Ops:    ops,
 		}); err != nil {
+			s.themeCommitMu.Unlock()
 			return SetLocalCFSMThemeResult{}, 0, fmt.Errorf("persist local probe theme: %w", err)
 		} else {
 			settingsRev = rev
@@ -739,16 +830,59 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 	}
 
 	s.revision.Add(1)
-	if s.hub != nil {
-		s.hub.mu.Lock()
-		s.hub.invalidateThemeCacheLocked()
-		s.hub.mu.Unlock()
+	s.cancelActiveLocalPush()
+
+	_, canonURL := canonicalCFSMThemeIdentity(targetID, targetURL)
+	var (
+		triggerCloudPull bool
+		pushPanelURL     string
+		pushCacheEP      string
+		pushGen          uint64
+		shouldPushCloud  bool
+	)
+	if targetID == "sync" {
+		if s.hub != nil {
+			s.hub.clearLocalThemePushGrace()
+			triggerCloudPull = true
+		}
+	} else if s.hub != nil {
+		if persist {
+			if pURL, cEP, _, ok := s.hub.canSyncThemeToCloud(ctx); ok {
+				pushPanelURL = pURL
+				pushCacheEP = cEP
+				pushGen = s.hub.beginLocalThemePush(cEP, canonURL)
+				shouldPushCloud = true
+			} else {
+				s.hub.themeSyncGen.Add(1)
+			}
+		} else {
+			s.hub.themeSyncGen.Add(1)
+		}
 	}
 
 	info, err := s.GetLocalPanelInfo()
+	if err == nil {
+		s.mu.Lock()
+		s.lastServedThemeID = info.ActiveThemeID
+		s.lastServedThemeURL = info.ActiveThemeURL
+		s.lastServedTitle = info.SiteTitle
+		s.mu.Unlock()
+	}
+	s.themeCommitMu.Unlock()
 	if err != nil {
+		if shouldPushCloud && s.hub != nil {
+			s.hub.endLocalThemePush(pushCacheEP, canonURL, "", nil, false, pushGen)
+		}
 		return SetLocalCFSMThemeResult{}, settingsRev, err
 	}
+
+	if triggerCloudPull && s.hub != nil {
+		s.hub.triggerCloudThemeSyncAsync(true)
+	}
+	if shouldPushCloud {
+		s.launchLocalToCloudThemePush(mySeq, pushGen, pushPanelURL, pushCacheEP, canonURL, strings.TrimSpace(req.SiteTitle), cloneAnyMap(req.ThemeOptions))
+	}
+
 	msg := fmt.Sprintf("Switched local probe panel theme to %s (%s)", info.ActiveThemeID, info.ThemeSource)
 	return SetLocalCFSMThemeResult{
 		Applied:         true,
@@ -756,6 +890,282 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 		DownloadedFiles: downloaded,
 		Message:         msg,
 	}, settingsRev, nil
+}
+
+func (s *CFSMLocalServer) onCloudThemeChanged(snap CloudThemeSnapshot) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	closed := s.closed
+	ctx := s.cloudPushCtx
+	s.mu.RUnlock()
+	if closed || ctx == nil || ctx.Err() != nil {
+		return
+	}
+	_ = s.syncLocalFromCloudTheme(ctx, snap)
+}
+
+// syncLocalFromCloudTheme pulls an authoritative cloud CFSM theme change into the local embedded
+// server (prefetching remote assets if needed, persisting synchronized theme config, bumping
+// revision, and notifying the UI via theme_synced) without echoing back to cloud.
+func (s *CFSMLocalServer) syncLocalFromCloudTheme(ctx context.Context, snap CloudThemeSnapshot) bool {
+	if s == nil {
+		return false
+	}
+	cleanSiteTitle := strings.TrimSpace(snap.SiteTitle)
+	if !snap.HasAuthoritativeTheme && cleanSiteTitle == "" && len(snap.ThemeOptions) == 0 {
+		return false
+	}
+
+	targetID, targetURL := canonicalCFSMThemeIdentity("", snap.ActiveThemeURL)
+
+	var cfgTheme, cfgLocalURL string
+	if s.cfgMgr != nil {
+		ph := s.cfgMgr.Get().ProbeHub
+		cfgTheme = strings.TrimSpace(ph.DashboardTheme)
+		cfgLocalURL = strings.TrimRight(strings.TrimSpace(ph.LocalThemeURL), "/")
+	}
+	s.mu.RLock()
+	lastID := s.lastServedThemeID
+	lastURL := s.lastServedThemeURL
+	lastTitle := s.lastServedTitle
+	closed := s.closed
+	s.mu.RUnlock()
+	if closed {
+		return false
+	}
+
+	themeChanged := false
+	if snap.HasAuthoritativeTheme {
+		if !sameCFSMTheme(lastID, lastURL, targetID, targetURL) {
+			themeChanged = true
+		} else if cfgTheme != "" && !strings.EqualFold(cfgTheme, "sync") && !sameCFSMTheme(cfgTheme, cfgLocalURL, targetID, targetURL) {
+			themeChanged = true
+		}
+	}
+	titleChanged := cleanSiteTitle != "" && cleanSiteTitle != strings.TrimSpace(lastTitle)
+	optTargetID := targetID
+	if !snap.HasAuthoritativeTheme {
+		optTargetID = lastID
+		if optTargetID == "" {
+			optTargetID = s.resolveActiveTheme("").activeID
+		}
+	}
+	optsChanged := len(snap.ThemeOptions) > 0 && !equalJSONMaps(s.getThemeOptionsFor(optTargetID), snap.ThemeOptions)
+
+	if !themeChanged && !titleChanged && !optsChanged {
+		return false
+	}
+
+	if themeChanged && targetID != "official-default" && !cfsmassets.HasTheme(targetID) && targetURL != "" {
+		cacheDir := s.effectiveCacheDir()
+		if !isThemeCachedOnDisk(cacheDir, targetURL) {
+			prefetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, _ = prefetchRemoteTheme(prefetchCtx, s.effectiveHTTPClient(), cacheDir, targetID, targetURL)
+			cancel()
+		}
+	}
+
+	s.themeCommitMu.Lock()
+	s.mu.RLock()
+	if s.closed {
+		s.mu.RUnlock()
+		s.themeCommitMu.Unlock()
+		return false
+	}
+	s.mu.RUnlock()
+
+	if s.hub != nil && snap.Source != "apply" && s.hub.themeSyncGen.Load() != snap.Gen {
+		// Superseded by a newer local theme switch while prefetching; never revert local state.
+		s.themeCommitMu.Unlock()
+		return false
+	}
+
+	if snap.Source == "apply" {
+		s.cancelActiveLocalPush()
+	}
+
+	settingsUpdated := false
+	if snap.HasAuthoritativeTheme && s.cfgMgr != nil {
+		curCfgTheme := strings.TrimSpace(s.cfgMgr.Get().ProbeHub.DashboardTheme)
+		if curCfgTheme != "" && !strings.EqualFold(curCfgTheme, "sync") {
+			if _, _, err := s.cfgMgr.PatchWithRev(config.PatchRequest{
+				Caller: "user",
+				Ops: []config.PatchOp{
+					{Path: "probeHub.dashboardTheme", Value: targetID},
+					{Path: "probeHub.localThemeUrl", Value: targetURL},
+				},
+			}); err == nil {
+				settingsUpdated = true
+			}
+		}
+	}
+
+	s.mu.Lock()
+	if snap.HasAuthoritativeTheme {
+		s.overrideThemeID = ""
+		s.overrideThemeURL = ""
+	}
+	if cleanSiteTitle != "" {
+		s.overrideSiteTitle = ""
+	}
+	s.mu.Unlock()
+
+	if optsChanged {
+		_ = s.setThemeOptionsFor(optTargetID, snap.ThemeOptions)
+	}
+
+	resolvedNow := s.resolveActiveTheme("")
+	s.mu.Lock()
+	s.lastServedThemeID = resolvedNow.activeID
+	s.lastServedThemeURL = resolvedNow.activeURL
+	s.lastServedTitle = resolvedNow.siteTitle
+	s.mu.Unlock()
+
+	s.revision.Add(1)
+	s.themeCommitMu.Unlock()
+
+	if settingsUpdated && s.hub != nil && s.cfgMgr != nil {
+		s.hub.emit("settings:updated", s.cfgMgr.Get())
+	}
+	if s.hub != nil {
+		s.hub.emitThemeSyncedEvent()
+	}
+	return true
+}
+
+func (s *CFSMLocalServer) cancelActiveLocalPush() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	cancel := s.activePushCancel
+	s.activePushCancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func (s *CFSMLocalServer) launchLocalToCloudThemePush(
+	mySeq uint64,
+	pushGen uint64,
+	panelURL string,
+	cacheEP string,
+	themeURL string,
+	siteTitle string,
+	themeOptions map[string]any,
+) {
+	if s == nil || s.hub == nil {
+		return
+	}
+	s.mu.RLock()
+	if s.closed || s.cloudPushCtx == nil || s.cloudPushCtx.Err() != nil {
+		s.mu.RUnlock()
+		s.hub.endLocalThemePush(cacheEP, themeURL, siteTitle, themeOptions, false, pushGen)
+		return
+	}
+	baseCtx := s.cloudPushCtx
+	s.cloudPushWg.Add(1)
+	s.mu.RUnlock()
+
+	go func() {
+		defer s.cloudPushWg.Done()
+		ended := false
+		finishPush := func(ok bool) {
+			if ended {
+				return
+			}
+			ended = true
+			s.hub.endLocalThemePush(cacheEP, themeURL, siteTitle, themeOptions, ok, pushGen)
+		}
+		defer func() { finishPush(false) }()
+
+		if debounce := getCFSMLocalPushDebounce(); debounce > 0 {
+			timer := time.NewTimer(debounce)
+			select {
+			case <-baseCtx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+		}
+
+		// Rapid manual switching: only the latest local theme switch pushes to cloud.
+		if s.themeSwitchSeq.Load() != mySeq || s.hub.themeSyncGen.Load() != pushGen {
+			return
+		}
+
+		// Serialize remote cloud writes so an earlier slow HTTP request can never land after
+		// and overwrite a newer theme switch on the remote CFSM panel.
+		s.cloudPushExecMu.Lock()
+		defer s.cloudPushExecMu.Unlock()
+
+		if s.themeSwitchSeq.Load() != mySeq || s.hub.themeSyncGen.Load() != pushGen {
+			return
+		}
+
+		pushCtx, cancel := context.WithTimeout(baseCtx, 12*time.Second)
+		s.mu.Lock()
+		if s.closed {
+			s.mu.Unlock()
+			cancel()
+			return
+		}
+		s.activePushCancel = cancel
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			s.activePushCancel = nil
+			s.mu.Unlock()
+			cancel()
+		}()
+
+		curPanelURL, curCacheEP, apiSecret, ok := s.hub.canSyncThemeToCloud(pushCtx)
+		defer func() { apiSecret = "" }()
+		if !ok || curPanelURL == "" || curCacheEP != cacheEP {
+			return
+		}
+
+		if err := s.hub.pushLocalThemeToCloudPanel(pushCtx, curPanelURL, curCacheEP, apiSecret, themeURL, siteTitle, themeOptions); err != nil {
+			s.hub.logMsg("warn", "probe.theme_sync", fmt.Sprintf("auto-sync local theme to cloud skipped: %v", err), nil)
+			return
+		}
+		if s.themeSwitchSeq.Load() != mySeq || s.hub.themeSyncGen.Load() != pushGen {
+			return
+		}
+		finishPush(true)
+		s.hub.emitThemeSyncedEvent()
+	}()
+}
+
+func (s *CFSMLocalServer) launchLocalToCloudOptionsPush(themeOptions map[string]any) {
+	if s == nil || s.hub == nil || len(themeOptions) == 0 {
+		return
+	}
+	s.mu.RLock()
+	if s.closed || s.cloudPushCtx == nil || s.cloudPushCtx.Err() != nil {
+		s.mu.RUnlock()
+		return
+	}
+	baseCtx := s.cloudPushCtx
+	s.cloudPushWg.Add(1)
+	s.mu.RUnlock()
+
+	go func() {
+		defer s.cloudPushWg.Done()
+		pushCtx, cancel := context.WithTimeout(baseCtx, 10*time.Second)
+		defer cancel()
+		panelURL, cacheEP, apiSecret, ok := s.hub.canSyncThemeToCloud(pushCtx)
+		defer func() { apiSecret = "" }()
+		if !ok || panelURL == "" {
+			return
+		}
+		if err := s.hub.pushLocalThemeOptionsToCloudPanel(pushCtx, panelURL, cacheEP, apiSecret, themeOptions); err != nil {
+			s.hub.logMsg("warn", "probe.theme_sync", fmt.Sprintf("auto-sync local theme options to cloud skipped: %v", err), nil)
+		}
+	}()
 }
 
 func isAllowedLoopbackHost(rawHost string) bool {
@@ -920,7 +1330,7 @@ func (s *CFSMLocalServer) loadThemeIndexHTML(ctx context.Context, resolved resol
 }
 
 func (s *CFSMLocalServer) handleAdminRedirect(w http.ResponseWriter, r *http.Request) {
-	page := `<!doctype html><html><head><meta charset="utf-8"><title>RouteHelm</title></head><body><script>try{window.parent.postMessage({type:'rh-cfsm-open-settings'},'*');}catch(_){}if(window.history.length>1){window.history.back();}</script></body></html>`
+	page := `<!doctype html><html><head><meta charset="utf-8"><title>RouteHelm</title></head><body><script>(function(){var ok=false;try{var ts=Number(sessionStorage.getItem('__rh_cfsm_user_gesture_at')||'0');if(ts>0&&Date.now()-ts<4000){ok=true;sessionStorage.removeItem('__rh_cfsm_user_gesture_at');}}catch(_){}if(ok){try{window.parent.postMessage({type:'rh-cfsm-open-settings',userInitiated:true,source:'admin_redirect'},'*');}catch(_){}if(window.history.length>1){window.history.back();}}else{try{window.parent.postMessage({type:'rh-cfsm-admin-redirect-blocked',source:'admin_redirect'},'*');}catch(_){}}})();</script></body></html>`
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -947,12 +1357,41 @@ func extractCFSMRequestThemeOverride(r *http.Request) string {
 func (s *CFSMLocalServer) resolveAssetThemeForRequest(r *http.Request) (resolvedLocalTheme, bool) {
 	override := extractCFSMRequestThemeOverride(r)
 	active := s.resolveActiveTheme("")
-	if override == "" {
+	if override == "" || strings.EqualFold(NormalizeCFSMThemeID(override), active.activeID) {
 		return active, true
 	}
 	resolved := s.resolveActiveTheme(override)
 	allowRemoteFetch := strings.EqualFold(resolved.activeID, active.activeID) && strings.EqualFold(resolved.activeURL, active.activeURL)
 	return resolved, allowRemoteFetch
+}
+
+func themeAssetCacheControl(relPath string) string {
+	if reHashedAssetName.MatchString(relPath) {
+		return "public, max-age=3600"
+	}
+	// Unhashed theme filenames (e.g. app.js, theme.css, main.js) can differ across themes on
+	// the same loopback origin; force ETag revalidation so manual theme switches never serve
+	// stale assets from browser HTTP cache.
+	return "no-cache"
+}
+
+func sanitizeLocalCSSBytes(cacheKey string, data []byte, contentType string) []byte {
+	if len(data) == 0 || !strings.HasPrefix(strings.ToLower(contentType), "text/css") {
+		return data
+	}
+	if !bytes.Contains(data, []byte("fonts.g")) {
+		return data
+	}
+	if cacheKey != "" {
+		if cached, ok := sanitizedCSSCache.Load(cacheKey); ok {
+			return cached.([]byte)
+		}
+	}
+	cleaned := reStripExternalCSSFontImport.ReplaceAll(data, nil)
+	if cacheKey != "" {
+		sanitizedCSSCache.Store(cacheKey, cleaned)
+	}
+	return cleaned
 }
 
 func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Request, relPath string) {
@@ -961,25 +1400,30 @@ func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	resolved, allowRemoteFetch := s.resolveAssetThemeForRequest(r)
+	cc := themeAssetCacheControl(relPath)
 	if cfsmassets.HasTheme(resolved.activeID) {
 		if data, ct, ok := cfsmassets.OpenThemeFile(resolved.activeID, relPath); ok {
-			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+			data = sanitizeLocalCSSBytes("theme:"+resolved.activeID+":"+relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 	}
 	if resolved.activeURL != "" {
 		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
-			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+			data = sanitizeLocalCSSBytes("", data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
-				writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+				data = sanitizeLocalCSSBytes("", data, ct)
+				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
 		}
 	}
 	if data, ct, ok := cfsmassets.OpenSharedFile(relPath); ok {
+		data = sanitizeLocalCSSBytes("shared:"+relPath, data, ct)
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
 	}
@@ -992,6 +1436,7 @@ func (s *CFSMLocalServer) handleSharedOrThemeAsset(w http.ResponseWriter, r *htt
 		return
 	}
 	if data, ct, ok := cfsmassets.OpenSharedFile(relPath); ok {
+		data = sanitizeLocalCSSBytes("shared:"+relPath, data, ct)
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
 	}
@@ -1004,25 +1449,30 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 		return
 	}
 	resolved, allowRemoteFetch := s.resolveAssetThemeForRequest(r)
+	cc := themeAssetCacheControl(relPath)
 	if cfsmassets.HasTheme(resolved.activeID) {
 		if data, ct, ok := cfsmassets.OpenThemeFile(resolved.activeID, relPath); ok {
-			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+			data = sanitizeLocalCSSBytes("theme:"+resolved.activeID+":"+relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 	}
 	if resolved.activeURL != "" {
 		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
-			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+			data = sanitizeLocalCSSBytes("", data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch && relPath != "favicon.ico" && relPath != "manifest.json" {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
-				writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+				data = sanitizeLocalCSSBytes("", data, ct)
+				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
 		}
 	}
 	if data, ct, ok := cfsmassets.OpenSharedFile(relPath); ok {
+		data = sanitizeLocalCSSBytes("shared:"+relPath, data, ct)
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
 	}
@@ -1230,6 +1680,9 @@ func (s *CFSMLocalServer) handleAPIThemeOptions(w http.ResponseWriter, r *http.R
 	if err := s.setThemeOptionsFor(resolved.activeID, optsMap); err != nil {
 		writeCFSMError(w, http.StatusInternalServerError, "saveThemeOptionsFailed")
 		return
+	}
+	if s.hub != nil {
+		s.launchLocalToCloudOptionsPush(cloneAnyMap(optsMap))
 	}
 
 	writeCFSMJSON(w, http.StatusOK, map[string]any{
@@ -1729,15 +2182,15 @@ func (s *CFSMLocalServer) assembleFusedServers(ctx context.Context, includeLaten
 	)
 	if s.hub != nil {
 		rawServers, rawSysConfig, serverToHost, _ = s.hub.GetRawCFSMState()
-		snap := s.hub.GetMonitorSnapshot(ctx)
-		for _, f := range snap.Frames {
-			if strings.TrimSpace(f.HostID) != "" {
-				framesByHost[strings.ToLower(f.HostID)] = f
+		frames, panelSrvs := s.hub.GetLocalFusionSnapshot()
+		for _, f := range frames {
+			if fid := strings.TrimSpace(f.HostID); fid != "" && !isBogusCFSMCacheKey(fid) {
+				framesByHost[strings.ToLower(fid)] = f
 			}
 		}
-		for _, ps := range snap.PanelServers {
-			if strings.TrimSpace(ps.ServerID) != "" {
-				panelByServer[strings.ToLower(ps.ServerID)] = ps
+		for _, ps := range panelSrvs {
+			if sid := strings.TrimSpace(ps.ServerID); sid != "" && !isBogusCFSMCacheKey(sid) {
+				panelByServer[strings.ToLower(sid)] = ps
 			}
 		}
 	}
@@ -1795,7 +2248,8 @@ func (s *CFSMLocalServer) assembleFusedServers(ctx context.Context, includeLaten
 				if usedPanelKeys[pk] {
 					continue
 				}
-				if strings.EqualFold(dto.BoundHostID, h.ID) {
+				if strings.EqualFold(dto.BoundHostID, h.ID) ||
+					matchRouteHelmHostForCFSM([]store.HostRecord{h}, dto.ServerID, dto.Name, dto.IP) != nil {
 					cp := dto
 					matchedDTO = &cp
 					usedPanelKeys[pk] = true
@@ -1809,6 +2263,28 @@ func (s *CFSMLocalServer) assembleFusedServers(ctx context.Context, includeLaten
 			cp := f
 			framePtr = &cp
 			usedFrameKeys[strings.ToLower(h.ID)] = true
+		} else if matchedDTO != nil {
+			if sidLower := strings.ToLower(strings.TrimSpace(matchedDTO.ServerID)); sidLower != "" {
+				if f, ok := framesByHost[sidLower]; ok {
+					cp := f
+					framePtr = &cp
+					usedFrameKeys[sidLower] = true
+				}
+			}
+		} else if matchedRaw != nil {
+			if sidLower := strings.ToLower(strings.TrimSpace(firstCFSMString(matchedRaw, "id", "server_id", "serverId"))); sidLower != "" {
+				if f, ok := framesByHost[sidLower]; ok {
+					cp := f
+					framePtr = &cp
+					usedFrameKeys[sidLower] = true
+				}
+			}
+		}
+
+		// Hosts without a probe installed (no live/cached telemetry frame and no matched CFSM server)
+		// must not be synthesized into Monitoring Dashboard server entries.
+		if matchedRaw == nil && matchedDTO == nil && framePtr == nil {
+			continue
 		}
 
 		srv := synthesizeCFSMServer(&h, matchedRaw, matchedDTO, framePtr, sortOrder, nowMs, includeLatencyWindow)
@@ -1821,7 +2297,7 @@ func (s *CFSMLocalServer) assembleFusedServers(ctx context.Context, includeLaten
 
 	remainingRawKeys := make([]string, 0, len(rawServers))
 	for rk := range rawServers {
-		if !usedRawKeys[rk] {
+		if !usedRawKeys[rk] && !isBogusCFSMCacheKey(rk) {
 			remainingRawKeys = append(remainingRawKeys, rk)
 		}
 	}
@@ -2274,19 +2750,23 @@ func synthesizeCFSMServer(
 	}
 
 	if frame == nil && dto == nil && raw == nil {
-		if host != nil && strings.EqualFold(host.Status, "online") {
-			online = true
-			srv["last_updated"] = nowMs
-			srv["timestamp"] = nowMs
-		} else {
-			srv["last_updated"] = int64(0)
-			srv["timestamp"] = int64(0)
-		}
+		srv["last_updated"] = int64(0)
+		srv["timestamp"] = int64(0)
 	} else if frame == nil && dto == nil && raw != nil {
 		lu, _ := cfsmFloat(srv["last_updated"])
 		online = lu > 0 && (nowMs-int64(lu)) < cfsmOnlineWindowMs
+		if b, ok := raw["is_online"].(bool); ok && !b {
+			online = false
+		}
 	}
 
+	if !online {
+		if lu, ok := cfsmFloat(srv["last_updated"]); ok && lu > 0 && nowMs-int64(lu) < cfsmOnlineWindowMs {
+			staleTS := nowMs - cfsmOnlineWindowMs - 60_000
+			srv["last_updated"] = staleTS
+			srv["timestamp"] = staleTS
+		}
+	}
 	srv["is_online"] = online
 	srv["ip_v4"] = toPublicIPReachability(srv["ip_v4"])
 	srv["ip_v6"] = toPublicIPReachability(srv["ip_v6"])
@@ -2551,6 +3031,7 @@ func isASCIIAlpha(b byte) bool {
 
 func injectLocalCFSMHTML(rawHTML, siteTitle, sessionToken string) string {
 	out := reStripCSPMeta.ReplaceAllString(rawHTML, "")
+	out = reStripExternalFontLinks.ReplaceAllString(out, "")
 	out = reThemeAssetAttr.ReplaceAllString(out, `$1=$2/assets/`)
 
 	title := strings.TrimSpace(siteTitle)
@@ -2584,7 +3065,7 @@ func injectLocalCFSMHTML(rawHTML, siteTitle, sessionToken string) string {
 
 func buildLocalCFSMHeadShim(sessionToken string) string {
 	tokJSON, _ := json.Marshal(sessionToken)
-	return fmt.Sprintf(`<script>(function(){var T=%s,H=%q,Q=%q,O=window.location.origin;var origFetch=window.fetch;if(typeof origFetch==='function'){window.fetch=function(input,init){try{var rawUrl=typeof input==='string'?input:(input&&typeof input.url==='string'?input.url:'');var u=new URL(rawUrl,O);if(u.origin===O&&u.pathname.indexOf('/api/')===0){if(input instanceof Request){var rh=new Headers(input.headers);if(!rh.has(H))rh.set(H,T);if(init&&init.headers){new Headers(init.headers).forEach(function(v,k){rh.set(k,v);});}return origFetch.call(this,new Request(input,Object.assign({},init,{headers:rh})));}var nextInit=Object.assign({},init);var h=new Headers(nextInit.headers||{});if(!h.has(H))h.set(H,T);nextInit.headers=h;return origFetch.call(this,input,nextInit);}}catch(_){}return origFetch.call(this,input,init);};}var OrigWS=window.WebSocket;if(typeof OrigWS==='function'){function PatchedWS(url,protocols){try{var u=new URL(String(url),O);if((u.host===window.location.host)&&u.pathname.indexOf('/api/ws')===0){if(!u.searchParams.has(Q))u.searchParams.set(Q,T);url=u.toString();}}catch(_){}return protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);}PatchedWS.prototype=OrigWS.prototype;PatchedWS.CONNECTING=OrigWS.CONNECTING;PatchedWS.OPEN=OrigWS.OPEN;PatchedWS.CLOSING=OrigWS.CLOSING;PatchedWS.CLOSED=OrigWS.CLOSED;window.WebSocket=PatchedWS;}document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var href=a.getAttribute('href')||'';if(href==='/admin'||href.indexOf('/admin#')===0||href.indexOf('/admin/')===0||href==='#/admin'||href==='#admin'){e.preventDefault();try{window.parent.postMessage({type:'rh-cfsm-open-settings'},'*');}catch(_){}return;}try{var u=new URL(a.href,O);if((u.protocol==='http:'||u.protocol==='https:')&&u.origin!==O){e.preventDefault();window.parent.postMessage({type:'rh-cfsm-open-external',url:u.href},'*');}}catch(_){}},true);var origOpen=window.open;window.open=function(url){try{var s=String(url||'');if(s==='/admin'||s.indexOf('/admin#')===0){window.parent.postMessage({type:'rh-cfsm-open-settings'},'*');return null;}var u=new URL(s,O);if((u.protocol==='http:'||u.protocol==='https:')&&u.origin!==O){window.parent.postMessage({type:'rh-cfsm-open-external',url:u.href},'*');return null;}}catch(_){}return origOpen?origOpen.apply(this,arguments):null;};})();</script>`,
+	return fmt.Sprintf(`<script>(function(){var T=%s,H=%q,Q=%q,O=window.location.origin;function ensureStorage(name){try{var st=window[name];var k='__rh_st_probe__';st.setItem(k,'1');st.removeItem(k);}catch(_){var m={};var poly={get length(){return Object.keys(m).length;},key:function(i){return Object.keys(m)[i]||null;},getItem:function(k){return Object.prototype.hasOwnProperty.call(m,String(k))?m[String(k)]:null;},setItem:function(k,v){m[String(k)]=String(v);},removeItem:function(k){delete m[String(k)];},clear:function(){m={};}};try{Object.defineProperty(window,name,{configurable:true,value:poly});}catch(__){}}}ensureStorage('localStorage');ensureStorage('sessionStorage');var GKEY='__rh_cfsm_user_gesture_at',lastGestureAt=0;function markGesture(e){if(e&&e.isTrusted===false)return;lastGestureAt=Date.now();try{sessionStorage.setItem(GKEY,String(lastGestureAt));}catch(_){}}function hasRecentGesture(){return lastGestureAt>0&&Date.now()-lastGestureAt<4000;}['pointerdown','mousedown','click','keydown'].forEach(function(ev){document.addEventListener(ev,markGesture,true);});var origFetch=window.fetch;if(typeof origFetch==='function'){function doAuthFetch(input,init){if(input instanceof Request){var rh=new Headers(input.headers);if(!rh.has(H))rh.set(H,T);if(init&&init.headers){new Headers(init.headers).forEach(function(v,k){rh.set(k,v);});}return origFetch.call(window,new Request(input,Object.assign({},init,{headers:rh})));}var nextInit=Object.assign({},init);var h=new Headers(nextInit.headers||{});if(!h.has(H))h.set(H,T);nextInit.headers=h;return origFetch.call(window,input,nextInit);}var pf={},pfAt=Date.now();try{var pfHdr={};pfHdr[H]=T;['/api/config','/api/servers'].forEach(function(ep){var p=origFetch.call(window,ep,{headers:pfHdr});p.then(function(){},function(){});pf[ep]=p;});}catch(_){pf={};}window.fetch=function(input,init){try{var rawUrl=typeof input==='string'?input:(input instanceof URL?input.href:(input&&typeof input.url==='string'?input.url:''));var u=new URL(rawUrl,O);if(u.origin===O&&u.pathname.indexOf('/api/')===0){var method=(init&&init.method)||(input instanceof Request?input.method:'GET')||'GET';if(String(method).toUpperCase()==='GET'&&!u.search&&!(init&&init.signal&&init.signal.aborted)&&pf[u.pathname]&&Date.now()-pfAt<15000){var hit=pf[u.pathname];delete pf[u.pathname];return hit.then(function(r){if(r&&r.ok)return r;return doAuthFetch(input,init);},function(){return doAuthFetch(input,init);});}return doAuthFetch(input,init);}}catch(_){}return origFetch.call(window,input,init);};}var OrigXHR=window.XMLHttpRequest;if(OrigXHR&&OrigXHR.prototype){var origXhrOpen=OrigXHR.prototype.open;var origXhrSend=OrigXHR.prototype.send;OrigXHR.prototype.open=function(method,url){try{var u=new URL(String(url),O);this.__rhNeedsTok=(u.origin===O&&u.pathname.indexOf('/api/')===0);}catch(_){this.__rhNeedsTok=false;}return origXhrOpen.apply(this,arguments);};OrigXHR.prototype.send=function(){if(this.__rhNeedsTok){try{this.setRequestHeader(H,T);}catch(_){}}return origXhrSend.apply(this,arguments);};}var OrigWS=window.WebSocket;if(typeof OrigWS==='function'){function PatchedWS(url,protocols){try{var u=new URL(String(url),O);if((u.host===window.location.host)&&u.pathname.indexOf('/api/ws')===0){if(!u.searchParams.has(Q))u.searchParams.set(Q,T);url=u.toString();}}catch(_){}return protocols!==undefined?new OrigWS(url,protocols):new OrigWS(url);}PatchedWS.prototype=OrigWS.prototype;PatchedWS.CONNECTING=OrigWS.CONNECTING;PatchedWS.OPEN=OrigWS.OPEN;PatchedWS.CLOSING=OrigWS.CLOSING;PatchedWS.CLOSED=OrigWS.CLOSED;window.WebSocket=PatchedWS;}document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var href=a.getAttribute('href')||'';if(href==='/admin'||href.indexOf('/admin#')===0||href.indexOf('/admin/')===0||href==='#/admin'||href==='#admin'){e.preventDefault();if(e.isTrusted!==false||hasRecentGesture()){try{window.parent.postMessage({type:'rh-cfsm-open-settings',userInitiated:true,source:'admin_link'},'*');}catch(_){}}return;}try{var u=new URL(a.href,O);if((u.protocol==='http:'||u.protocol==='https:')&&u.origin!==O){e.preventDefault();window.parent.postMessage({type:'rh-cfsm-open-external',url:u.href},'*');}}catch(_){}},true);var origOpen=window.open;window.open=function(url){try{var s=String(url||'');if(s==='/admin'||s.indexOf('/admin#')===0||s.indexOf('/admin/')===0){if(hasRecentGesture()){window.parent.postMessage({type:'rh-cfsm-open-settings',userInitiated:true,source:'window_open'},'*');}return null;}var u=new URL(s,O);if((u.protocol==='http:'||u.protocol==='https:')&&u.origin!==O){window.parent.postMessage({type:'rh-cfsm-open-external',url:u.href},'*');return null;}}catch(_){}return origOpen?origOpen.apply(this,arguments):null;};})();</script>`,
 		string(tokJSON), cfsmTokenHeaderName, cfsmTokenQueryName)
 }
 
@@ -2595,6 +3076,15 @@ func writeStaticAsset(w http.ResponseWriter, r *http.Request, data []byte, conte
 	w.Header().Set("Content-Type", contentType)
 	if cacheControl != "" {
 		w.Header().Set("Cache-Control", cacheControl)
+	}
+	if cacheControl == "no-cache" {
+		sum := sha256.Sum256(data)
+		etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+		w.Header().Set("ETag", etag)
+		if match := strings.TrimSpace(r.Header.Get("If-None-Match")); match == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	w.WriteHeader(http.StatusOK)
 	if r.Method != http.MethodHead {

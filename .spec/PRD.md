@@ -1,6 +1,6 @@
 # 交付面向实际使用的 RouteHelm v1 跨平台桌面主机运维工作台与可视化流程编排器
 
-> 形态：`desktop`（Go + Wails v3.1（14服务/38注册事件含setup:updated与托盘/纯Go零CGO SQLite WAL）+ 纯Go线性目录即流程引擎 + 模块化Agent能力总线/会话管理/前端领域桥接 + 内置连接器与/init配置收件箱 + 订阅节点编排与Cloudflare Workers单链UA自适应发布 + 本机代理内置快照解耦更新；React 19 + TS 5.8 + Vite 7 + @base-ui/react 1.9（34项Route A统一封装）+ 统一PolicyEngine三级风险总线 + 2,213项1:1双语键） ｜ 本波必做进度：`33/33` 已落地 ｜ 状态真源：`.spec/state.db`
+> 形态：`desktop`（Go + Wails v3.1（14服务/38注册事件含setup:updated与托盘/纯Go零CGO SQLite WAL）+ 纯Go线性目录即流程引擎 + 模块化Agent能力总线/会话管理/前端领域桥接 + 内置连接器与/init配置收件箱 + 订阅节点编排与Cloudflare Workers单链UA自适应发布 + 本机代理内置快照解耦更新；React 19 + TS 5.8 + Vite 7 + @base-ui/react 1.9（34项Route A统一封装）+ 统一PolicyEngine三级风险总线 + 2,213项1:1双语键） ｜ 本波必做进度：`33/35` 已落地 ｜ 状态真源：`.spec/state.db`
 
 ## 总纲 · 技术底座与不做边界
 
@@ -46,14 +46,14 @@
 - **空间布局**：44px 单行顶栏（折叠左栏 | 标题 | 可点击 DataDir 胶囊 | 代码信任态 | 定时 | 记录 | 运行/审阅并运行 | AI 助手）+ 208px 我的流程左栏 + 居中主区（1 行内联主机条与静态/动态弹层 + 直序步骤行含原位成功/失败恢复条）+ 按需 740px 居中步骤详情与多文件编辑弹窗 / 一次性行级 Diff 信任弹窗 / .rhflow.zip 导入导出
 - **参考原型**：`.spec/prototypes/workflow-canvas/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
-- **承载需求**：8.2、8.3、8.4、4.4
+- **承载需求**：8.2、8.3、8.4、4.4、8.5
 
 ### S6 Flow v2 我的流程左栏、目录模板实体化与便携包导入导出 `[S_WORKFLOW_HUB]`
 - **界面职责**：收敛为 208px 极简「我的流程」左栏、官方模板实体化向导与便携包入口：首次启动自动实体化默认官方模板（vps-5step-onboarding 与 read-only-inspect）至 <DataDir>/flows/<slug>/ 普通目录，与 AI 新建和 .rhflow.zip 导入流程 100% 同构；支持脱敏便携导入导出（导入默认未信任）、旧 SQLite 流程迁移及本地 SQLite v15 Cron 定时调度
 - **空间布局**：208px 可折叠左栏（搜索 + + 新建/导入 .rhflow.zip + 我的流程目录列表与状态徽章）+ 顶栏磁盘目录检查器 / 本地定时调度设置弹窗
 - **参考原型**：`.spec/prototypes/workflow-hub/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
-- **承载需求**：8.1、8.2
+- **承载需求**：8.1、8.2、8.5
 
 ### S7 设置 · 外观与主题（表单/草稿预览/对比度） `[S_SETTINGS_APPEARANCE]`
 - **界面职责**：配置浅色航舵晨光与暗色 obsidian-charcoal-v2 主题预设色板、本地化密度与圆角下拉、主题切片安全导入导出及 WCAG 对比度审计
@@ -88,7 +88,7 @@
 - **空间布局**：顶部纯净四标签栏（节点池 | 外部订阅源 | 分流策略 | 发布与二维码，无顶栏浮空跳板框）+ 100vh 独立滚动内容区（左右分栏五卡分流策略/发布工作区 + 右侧脱敏交付卡、按需实测连通性、离线 SVG 二维码与发布历史）
 - **参考原型**：`.spec/prototypes/subscription-v2/`
 - **Figma 稿件**：https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n
-- **承载需求**：4.4、9.1、9.2、9.3
+- **承载需求**：4.4、9.1、9.2、9.3、9.7
 
 ### S12 本机代理独立客户端工作台（对齐官方 SFW 启停动态视图：停机 仪表/日志/工具 ↔ 运行 概述/组/连接/规则/日志/工具） `[S_PROXY_CLIENT]`
 - **界面职责**：左侧主导轨独立一级模块「本机代理」：对齐官方 SFW (sing-box-dashboard) 启停动态状态机与极简双栏留白风格——停机态仅展示 仪表 / 日志 / 工具、顶部正方形纯图标 [ ▶ ] 按钮与单张「配置」卡片；运行态按真实 sing-box 内核状态动态揭示 概述 / 组（有策略组时）/ 连接 / 规则 / 日志 / 工具、顶部 [ HH:MM:SS ■ ] 启停胶囊与「仪表项目」卡片自定义入口，支持配置驱动模式热切（Rule / Global / Direct 及自定义 clash_mode）、本地与远程 URL 自动更新配置管理、策略组折叠彩色延迟点阵摘要及 RFC 5389 STUN 检测；全部内核与代理静态参数统一归口全局「设置 -> 本机代理与内核」
@@ -648,6 +648,23 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 1. 仓库与 `go.mod` 中 `cloudwego/eino` 引用数为 `0`；纯 Go 线性执行器完整通过多机执行、`when` 嵌套深度上限（64 层）、`waiting_canary`、单步失败恢复、NAT 公网端口与分协议节点指标透传、`SingBoxMissing` 透出、真实上游 `CF-Server-Monitor` 心跳验收（含硬拒 `last_updated: 0` 与 `adminJWT` 脱敏清零）及 `$RH_SECRETS_FILE` 拉取擦除的 Go `-race` 与实机 E2E 验证。
 2. 未信任的自包含/导入/AI 流程即便声明 `read_only: true` 亦 100% 强制进入行级 Diff 审阅；修改流程根目录或子目录任意文件 1 字节均令 `codeDigest` 变更并阻断静默运行；切换绑定主机保持 `codeDigest` 不变且零脏态。
 
+#### 8.5 可插拔三协议 sing-box 分步部署器、全系 Linux 自适应与存量归属保护
+> 状态：就绪 ｜ 波次计划：`active` ｜ 前置依赖：9.4、8.4 ｜ 验收命令：`go test -race -count=1 ./internal/flow/... ./internal/probe/... ./internal/app/...` ｜ ID：`F_WF_PLUGGABLE_SINGBOX_DEPLOY`
+
+基于 arrake0101/singbox-deploy 分步架构统一上线流程，支持默认单勾 AnyTLS-Reality 及按需选装 VLESS-Reality、自签证书版 Hysteria2，并自适应全系 Linux 主机与存量归属保护。
+
+### 业务场景与交互流程
+- 合并原有重复的四步与五步上线模板为唯一全透明可编辑分步脚本上线流程；用户在流程内联参数栏按需勾选部署协议（默认仅勾选 `AnyTLS-Reality`，可自由加勾 `VLESS-Reality` 与免域名自签证书版 `Hysteria2`），切换勾选仅更新主机绑定参数而不污染流程 `codeDigest`。
+- 点开部署步骤可在 740px 多文件弹窗内直接审阅或编辑清晰拆分的脚本与协议入站模板；遇到非本项目安装的存量 `/etc/sing-box/config.json` 或外部服务文件时立即挂起保护现场，由用户选择「只读解析并导入存量节点」或「完整备份至 `/var/backups/` 后按当前勾选重装」。
+
+### 核心设计机制
+- **全系 Linux 三层自适应与零越界准则**：不绑死发行版名称，核心二进制按 `glibc -> musl -> 官方纯静态通用包`（全部强校验固定 SHA-256 并实测 `version` 可执行）自动回退；服务按实际运行中的 `systemd / OpenRC / 受控 PID 守护` 注册（严禁 `pkill` 盲杀、严禁篡改系统防火墙与 `sysctl`，检测到 `ufw/firewalld` 未放行端口时输出只读告警提示）；第 2 步统一执行真实隐私模式 `IPQuality`（修复 HTTP 403 误判解锁缺陷）。
+- **分协议按需拼装、核心原生自签证书与套接字真归属核验**：兼容 `singbox-manual-v1/v2` 凭据格式，老机器重跑或增减协议原样复用既有密钥；勾选 `Hysteria2` 时直接通过核心原生 `sing-box generate tls-keypair -m 120` 生成 10 年期 `0600` 自签证书（零 `openssl` 外部依赖）；启动前检查端口冲突、启动后通过 `/proc/<pid>/fd` Socket Inode 精确核验 TCP（`/proc/net/tcp`）与 UDP（`/proc/net/udp`）监听归属并在 1 秒后二次复查防秒退；最后经 `$RH_SECRETS_FILE` 与通用 `endpoints` 数组驱动本机受管 `sing-box` 真测速验通。
+
+### 确定性验收规则与异常边界
+1. 仅勾选 `AnyTLS-Reality` 时服务端仅生成单个入站并监听单端口；加勾 `Hysteria2` 时零 `openssl` 生成自签证书且通过 `/proc/net/udp` 进程级归属核验与本机受管 `sing-box` 公钥证书钉扎真测速；纯 TCP NAT 端口环境下勾选 `Hysteria2` 在前置检查阶段显式拦截提示。
+2. 在已有 `singbox-manual-v1` 老凭据主机上重跑或增配协议时原有密码、UUID 与 Reality 密钥 100% 保持不变；遇到无匹配凭据的外部 `sing-box` 配置或外部占用端口时原进程与原配置文件零篡改。
+
 ### 9. 节点与订阅中台 `[M_SUBSCRIPTION]`
 
 一级导航「节点与订阅」纯净四标签工作台：纯 Go 三格式解析（含 HTTP/SOCKS5 住宅代理）与差分同步、共用「中转」跳板组（__relay_group__）与明文住宅防泄漏门禁、可配置策略组与 V4 DNS/场景专项分流编译（sing-box 1.12+/1.14+ 与 Clash/Mihomo 双格式、ToDesk 远控直连、增量 Agent 补丁与同源双轨命中测试器）、公网主机 SFTP 原子发布、按需实测连通性与离线 SVG 二维码
@@ -793,6 +810,23 @@ SQLite WAL v15（零 CGO、5 张 Flow v2 本地状态表、6 复合索引与启�
 ### 确定性验收规则与异常边界
 1. `Single` 默认模式与 `speed.skk.moe` 数学原语（中位数、相邻差抖动、`1.5s` 慢启动剔除、`-20%/-10%` 非对称截尾均值、`2s < ±4%` 自适应早停与满载膨胀计算）单测 100% 精确对齐；带中转跳板链的 `HTTP/SOCKS5` 住宅节点严格经前置跳板出站测速，零明文凭据直连泄漏。
 2. 并发提交多个测速任务（手动 + Flow `app.speedtest` + Agent `speedtest_run`）时全局活跃运行数始终 `<= 1`，后续任务进入 FIFO 排队并支持随时取消；`app.speedtest` 不篡改节点路由分组配置，主机月流量超阈值自动熔断跳过后台压测。
+
+#### 9.7 基于 IPQuality 的可配置节点自动分级规则卡与严选候选确认入池
+> 状态：等前置 ｜ 波次计划：`active` ｜ 前置依赖：9.2、9.1、8.5 ｜ 验收命令：`go test -race -count=1 ./internal/subscription/... ./internal/app/... && npm --prefix frontend run test -- --run src/features/subscription` ｜ ID：`F_SUB_IPQUALITY_GRADING`
+
+打通全协议通用上线入池桥接，并在分流策略页提供基于 IPQuality 的可视化自动分级规则卡与严选候选人工确认保护。
+
+### 业务场景与交互流程
+- 在「节点与订阅 -> 分流策略」新增直观的「自建节点 IP 自动分级规则」卡片，支持基于 `IPQuality` 检测结果调整三档规则：严选候选线（允许的 IP 属性如家宽/原生商宽、风控分上限、0 黑名单与 Claude 解锁）、`AI` 组线（风控分上限与主流 AI 解锁）以及高风控/AI 受限自动降级目标（`日常` 或 `下载` 组）。
+- 新机上线或点击「保存并重算未锁定节点」时，达到严选条件的节点默认安全归入 `AI` 组并在节点池点亮「达标可升严选」提示，用户点击确认后才晋升并锁定至 `Claude 严选`；高风控机房广播节点自动降级至 `日常/下载` 组，绝不混入 `AI` 组；所有人工手动锁过档位（`tier_locked = 1`）的节点一律跳过不覆盖。
+
+### 核心设计机制
+- **通用协议入池契约**：升级 `UpsertFlowNode` 与 `SelfHostedNodeSpec` 支持通用 `endpoints` 协议清单（覆盖 `AnyTLS-Reality`、`VLESS-Reality`、`Hysteria2` 自签证书公钥钉扎/指纹校验及任意标准分享链接扩展），并在 `sing-box` 与 `Clash/Mihomo` 双编译器中自动注入自签证书校验参数（免域名且防中间人）。
+- **确定性纯函数分级器**：基于主机最新 `IPQualityReport` 执行可配置分级求值，输出目标 `tier`、命中原因摘要与 `strictCandidate` 标记，持久化于分流配置并支持无重测历史即时重算。
+
+### 确定性验收规则与异常边界
+1. `UpsertFlowNode` 准确注册单选或多选的 `AnyTLS-Reality`、`VLESS-Reality`、`Hysteria2` 节点并完成双格式订阅编译；高风控（如分数 `>= 60`）节点自动降级入 `日常/下载` 组，不再硬编码塞入 `AI` 组。
+2. 满足严选规则的新节点初始 `tier` 严格为 `quality` 且 `strictCandidate = true`，未经用户二次确认前绝不自动进入 `strict`；执行一键重算时 `tier_locked = 1` 的节点档位 100% 不变。
 
 ## 业务状态流转闭环
 

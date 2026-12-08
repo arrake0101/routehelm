@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"routehelm/internal/netsec"
@@ -116,6 +117,539 @@ type AdoptPanelServerResult struct {
 
 const cfsmThemeCacheTTL = 5 * time.Minute
 
+var (
+	cfsmCloudThemePollIntervalNanos atomic.Int64
+	cfsmLocalPushGraceNanos         atomic.Int64
+)
+
+func init() {
+	cfsmCloudThemePollIntervalNanos.Store(int64(30 * time.Second))
+	cfsmLocalPushGraceNanos.Store(int64(3 * time.Second))
+}
+
+func getCFSMCloudThemePollInterval() time.Duration {
+	d := time.Duration(cfsmCloudThemePollIntervalNanos.Load())
+	if d <= 0 {
+		return 30 * time.Second
+	}
+	return d
+}
+
+func setCFSMCloudThemePollIntervalForTest(d time.Duration) func() {
+	prev := cfsmCloudThemePollIntervalNanos.Swap(int64(d))
+	return func() { cfsmCloudThemePollIntervalNanos.Store(prev) }
+}
+
+func getCFSMLocalPushGrace() time.Duration {
+	d := time.Duration(cfsmLocalPushGraceNanos.Load())
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
+func setCFSMLocalPushGraceForTest(d time.Duration) func() {
+	prev := cfsmLocalPushGraceNanos.Swap(int64(d))
+	return func() { cfsmLocalPushGraceNanos.Store(prev) }
+}
+
+// CloudThemeSnapshot represents an authoritative or observed cloud CF-Server-Monitor theme state
+// propagated from HubManager to CFSMLocalServer for automatic Cloud -> Local synchronization.
+type CloudThemeSnapshot struct {
+	Endpoint              string
+	ActiveThemeURL        string
+	ActiveThemeName       string
+	SiteTitle             string
+	ThemeOptions          map[string]any
+	HasAuthoritativeTheme bool
+	Source                string // "poll" | "list" | "apply"
+	Gen                   uint64
+}
+
+// canonicalCFSMThemeIdentity normalizes a (themeID, themeURL) pair into a canonical
+// (id, url) pair so cloud theme_url values and local manifest theme IDs compare 1:1.
+func canonicalCFSMThemeIdentity(themeID, themeURL string) (canonID, canonURL string) {
+	cleanURL := strings.TrimRight(strings.TrimSpace(themeURL), "/")
+	rawID := strings.TrimSpace(themeID)
+	normID := ""
+	if rawID != "" {
+		normID = NormalizeCFSMThemeID(rawID)
+	}
+	if cleanURL != "" {
+		if m, ok := findManifestThemeByIDOrURL("", cleanURL); ok {
+			if m.Official || strings.EqualFold(m.ID, "official-default") {
+				return "official-default", ""
+			}
+			mURL := strings.TrimRight(strings.TrimSpace(m.ThemeURL), "/")
+			if mURL == "" {
+				mURL = cleanURL
+			}
+			return m.ID, mURL
+		}
+		if normID == "" || normID == "sync" || normID == "official-default" || !reSafeLocalTheme.MatchString(normID) {
+			return "custom", cleanURL
+		}
+		return normID, cleanURL
+	}
+	if normID == "" || normID == "official-default" {
+		return "official-default", ""
+	}
+	if normID == "sync" {
+		return "sync", ""
+	}
+	if m, ok := findManifestThemeByIDOrURL(normID, ""); ok {
+		if m.Official || strings.EqualFold(m.ID, "official-default") {
+			return "official-default", ""
+		}
+		return m.ID, strings.TrimRight(strings.TrimSpace(m.ThemeURL), "/")
+	}
+	return normID, ""
+}
+
+func sameCFSMTheme(idA, urlA, idB, urlB string) bool {
+	cIDA, cURLA := canonicalCFSMThemeIdentity(idA, urlA)
+	cIDB, cURLB := canonicalCFSMThemeIdentity(idB, urlB)
+	if cIDA != cIDB {
+		return false
+	}
+	return strings.EqualFold(cURLA, cURLB)
+}
+
+func equalJSONMaps(a, b map[string]any) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	if len(a) != len(b) {
+		return false
+	}
+	ab, errA := json.Marshal(a)
+	bb, errB := json.Marshal(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return bytes.Equal(ab, bb)
+}
+
+func (m *HubManager) SubscribeCloudTheme(fn func(CloudThemeSnapshot)) func() {
+	if m == nil || fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	if m.cloudThemeSubs == nil {
+		m.cloudThemeSubs = make(map[uint64]func(CloudThemeSnapshot))
+	}
+	m.nextCloudThemeSub++
+	id := m.nextCloudThemeSub
+	m.cloudThemeSubs[id] = fn
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		delete(m.cloudThemeSubs, id)
+		m.mu.Unlock()
+	}
+}
+
+func (m *HubManager) notifyCloudThemeListeners(snap CloudThemeSnapshot) {
+	if m == nil {
+		return
+	}
+	m.mu.RLock()
+	if len(m.cloudThemeSubs) == 0 {
+		m.mu.RUnlock()
+		return
+	}
+	subs := make([]func(CloudThemeSnapshot), 0, len(m.cloudThemeSubs))
+	for _, fn := range m.cloudThemeSubs {
+		subs = append(subs, fn)
+	}
+	m.mu.RUnlock()
+	for _, fn := range subs {
+		fn(snap)
+	}
+}
+
+func (m *HubManager) emitThemeSyncedEvent() {
+	if m == nil {
+		return
+	}
+	m.emit("probe:telemetry", ProbeTelemetryEvent{
+		Status:    m.getHubStatus(true),
+		Frames:    []HostTelemetryFrame{},
+		EventType: "theme_synced",
+		Seq:       m.telemetrySeq.Add(1),
+	})
+}
+
+func (m *HubManager) canSyncThemeToCloud(ctx context.Context) (panelURL, cacheEP, apiSecret string, ok bool) {
+	if m == nil || m.cfgMgr == nil {
+		return "", "", "", false
+	}
+	cfg, backend, rawEndpoint, cep := m.activePanelCacheEndpoint()
+	if backend == "none" || rawEndpoint == "" || !IsNativeCFSMHub(cfg) {
+		return "", "", "", false
+	}
+	pURL := normalizeCFSMPanelBaseURL(rawEndpoint)
+	if pURL == "" {
+		return "", "", "", false
+	}
+	sec, _ := resolveTokenOrRef(ctx, m.vault, cfg.APISecretRef)
+	if sec == "" {
+		return pURL, cep, "", false
+	}
+	return pURL, cep, sec, true
+}
+
+func (m *HubManager) beginLocalThemePush(cacheEP, targetURL string) uint64 {
+	if m == nil {
+		return 0
+	}
+	gen := m.themeSyncGen.Add(1)
+	m.mu.Lock()
+	m.localPushActiveCount++
+	m.activeLocalPushGen = gen
+	m.lastLocalPushAt = time.Now()
+	m.lastLocalPushEP = cacheEP
+	m.lastLocalPushURL = strings.TrimRight(strings.TrimSpace(targetURL), "/")
+	m.mu.Unlock()
+	return gen
+}
+
+func (m *HubManager) clearLocalThemePushGrace() uint64 {
+	if m == nil {
+		return 0
+	}
+	gen := m.themeSyncGen.Add(1)
+	m.mu.Lock()
+	m.activeLocalPushGen = 0
+	m.lastLocalPushAt = time.Time{}
+	m.lastLocalPushEP = ""
+	m.lastLocalPushURL = ""
+	m.mu.Unlock()
+	return gen
+}
+
+func (m *HubManager) endLocalThemePush(cacheEP, targetURL, siteTitle string, themeOptions map[string]any, pushedOK bool, gen uint64) {
+	if m == nil {
+		return
+	}
+	cleanURL := strings.TrimRight(strings.TrimSpace(targetURL), "/")
+	m.mu.Lock()
+	if m.localPushActiveCount > 0 {
+		m.localPushActiveCount--
+	}
+	if m.activeLocalPushGen == gen {
+		m.activeLocalPushGen = 0
+	}
+	if m.themeSyncGen.Load() == gen {
+		m.lastLocalPushAt = time.Now()
+		m.lastLocalPushEP = cacheEP
+		m.lastLocalPushURL = cleanURL
+		if pushedOK && cacheEP != "" {
+			m.upsertCachedThemeMetaLocked(cacheEP, "", cleanURL, strings.TrimSpace(siteTitle), themeOptions, true, false, "")
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *HubManager) shouldSuppressCloudThemePollLocked(cacheEP, polledThemeURL string) bool {
+	if m.activeLocalPushGen != 0 && m.activeLocalPushGen == m.themeSyncGen.Load() {
+		return true
+	}
+	grace := getCFSMLocalPushGrace()
+	if grace > 0 && m.lastLocalPushEP == cacheEP && !m.lastLocalPushAt.IsZero() && time.Since(m.lastLocalPushAt) < grace {
+		if sameCFSMTheme("", polledThemeURL, "", m.lastLocalPushURL) {
+			// Cloud has converged to the theme we pushed; clear grace immediately.
+			m.lastLocalPushAt = time.Time{}
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func (m *HubManager) upsertCachedThemeMetaLocked(
+	cacheEP string,
+	panelURL string,
+	themeURL string,
+	siteTitle string,
+	themeOptions map[string]any,
+	hasAuthoritativeTheme bool,
+	saveDefault bool,
+	defaultThemeURL string,
+) {
+	if cacheEP == "" {
+		return
+	}
+	cleanURL := strings.TrimRight(strings.TrimSpace(themeURL), "/")
+	var cur CFSMThemeState
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+		cur = cloneCFSMThemeState(*m.cachedThemes)
+	} else {
+		cur = CFSMThemeState{
+			PanelURL:      panelURL,
+			Themes:        curatedBuiltinCFSMThemes(),
+			CatalogSource: "builtin",
+			CanManage:     true,
+		}
+		if m.cfgMgr != nil {
+			cur.DefaultThemeURL = strings.TrimSpace(m.cfgMgr.Get().ProbeHub.DefaultThemeURL)
+		}
+	}
+	if panelURL != "" {
+		cur.PanelURL = panelURL
+	}
+	if hasAuthoritativeTheme {
+		cur.ActiveThemeURL = cleanURL
+		cur.ActiveThemeName = resolveThemeNameByURL(cleanURL, cur.Themes)
+	}
+	if siteTitle != "" {
+		cur.SiteTitle = siteTitle
+	}
+	if len(themeOptions) > 0 {
+		cur.ThemeOptions = cloneAnyMap(themeOptions)
+	}
+	if saveDefault {
+		cur.DefaultThemeURL = strings.TrimRight(strings.TrimSpace(defaultThemeURL), "/")
+	}
+	cp := cloneCFSMThemeState(cur)
+	m.cachedThemes = &cp
+	// Do NOT bump cachedThemesAt here: cachedThemesAt tracks full ListCFSMThemes catalog TTL so
+	// ApplyCFSMTheme / background theme sync still lets the next ListCFSMThemes refresh the catalog
+	// while GetMonitorSnapshot & GetThemeMetaSnapshot immediately see the updated active theme!
+	m.cachedThemesEP = cacheEP
+}
+
+func (m *HubManager) pushLocalThemeToCloudPanel(
+	ctx context.Context,
+	panelURL string,
+	cacheEP string,
+	apiSecret string,
+	themeURL string,
+	siteTitle string,
+	themeOptions map[string]any,
+) error {
+	cleanURL, err := validateCFSMThemeURL(themeURL)
+	if err != nil {
+		return err
+	}
+	_, cachedJWT := m.getCachedCFSMAuth(cacheEP)
+	obtainedJWT, err := applyCFSMThemeOnPanelWithJWT(ctx, m.deployDeps().httpClient(), panelURL, apiSecret, cachedJWT, cleanURL, strings.TrimSpace(siteTitle), themeOptions)
+	if err != nil {
+		return fmt.Errorf("sync local theme to cloud: %s", scrubCFSMVerifyErr(m.vault, err.Error(), apiSecret))
+	}
+	if cacheEP != "" && obtainedJWT != "" {
+		m.updateCachedCFSMAuth(cacheEP, "", obtainedJWT, false)
+	}
+	return nil
+}
+
+func (m *HubManager) pushLocalThemeOptionsToCloudPanel(
+	ctx context.Context,
+	panelURL string,
+	cacheEP string,
+	apiSecret string,
+	themeOptions map[string]any,
+) error {
+	if len(themeOptions) == 0 {
+		return nil
+	}
+	if _, err := netsec.ValidatePublicURL(panelURL+"/admin/api", allowLoopbackProbeHub()); err != nil {
+		return err
+	}
+	hc := m.deployDeps().httpClient()
+	_, jwtTok := m.getCachedCFSMAuth(cacheEP)
+	jwtTok = strings.TrimSpace(jwtTok)
+	var err error
+	if jwtTok != "" {
+		_, err = postCFSMAdminAction(ctx, hc, panelURL, jwtTok, map[string]any{
+			"action":        "save_theme_options",
+			"theme_options": themeOptions,
+		})
+		if err != nil {
+			jwtTok = ""
+		}
+	}
+	if jwtTok == "" {
+		jwtTok, err = loginCFSMAdminJWT(ctx, hc, panelURL, apiSecret)
+		if err != nil || jwtTok == "" {
+			if err == nil {
+				err = errors.New("empty admin token")
+			}
+			return fmt.Errorf("admin login failed: %s", scrubCFSMVerifyErr(m.vault, err.Error(), apiSecret))
+		}
+		if cacheEP != "" {
+			m.updateCachedCFSMAuth(cacheEP, "", jwtTok, false)
+		}
+		if _, err = postCFSMAdminAction(ctx, hc, panelURL, jwtTok, map[string]any{
+			"action":        "save_theme_options",
+			"theme_options": themeOptions,
+		}); err != nil {
+			return fmt.Errorf("save_theme_options failed: %s", scrubCFSMVerifyErr(m.vault, err.Error(), apiSecret))
+		}
+	}
+	m.mu.Lock()
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+		m.cachedThemes.ThemeOptions = cloneAnyMap(themeOptions)
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+func (m *HubManager) triggerCloudThemeSyncAsync(force bool) {
+	if m == nil {
+		return
+	}
+	cfg, backend, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	if backend == "none" || rawEndpoint == "" || cacheEP == "" || !IsNativeCFSMHub(cfg) {
+		return
+	}
+	m.mu.Lock()
+	if m.closed || m.cloudThemePollFlight || (!force && m.activeLocalPushGen != 0 && m.activeLocalPushGen == m.themeSyncGen.Load()) {
+		m.mu.Unlock()
+		return
+	}
+	if !force && m.lastCloudThemePollEP == cacheEP && !m.lastCloudThemePollAt.IsZero() && time.Since(m.lastCloudThemePollAt) < getCFSMCloudThemePollInterval() {
+		m.mu.Unlock()
+		return
+	}
+	parentCtx := m.loopCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	if parentCtx.Err() != nil {
+		m.mu.Unlock()
+		return
+	}
+	m.cloudThemePollFlight = true
+	m.wg.Add(1)
+	m.mu.Unlock()
+
+	go func() {
+		defer m.wg.Done()
+		defer func() {
+			m.mu.Lock()
+			m.cloudThemePollFlight = false
+			m.mu.Unlock()
+		}()
+		reqCtx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+		defer cancel()
+		_, _ = m.syncCloudThemeFromPanel(reqCtx)
+	}()
+}
+
+// syncCloudThemeFromPanel reads the active theme_url / site_title / theme_options from the
+// connected CF-Server-Monitor panel, updates the in-memory theme cache, and notifies listeners
+// (such as CFSMLocalServer) unless superseded by a newer local theme switch.
+func (m *HubManager) syncCloudThemeFromPanel(ctx context.Context) (CloudThemeSnapshot, bool) {
+	if m == nil || m.cfgMgr == nil {
+		return CloudThemeSnapshot{}, false
+	}
+	startGen := m.themeSyncGen.Load()
+	cfg, backend, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	if backend == "none" || rawEndpoint == "" || cacheEP == "" || !IsNativeCFSMHub(cfg) {
+		return CloudThemeSnapshot{}, false
+	}
+	panelURL := normalizeCFSMPanelBaseURL(rawEndpoint)
+	if panelURL == "" {
+		return CloudThemeSnapshot{}, false
+	}
+	if _, err := netsec.ValidatePublicURL(panelURL+"/api/config", allowLoopbackProbeHub()); err != nil {
+		return CloudThemeSnapshot{}, false
+	}
+
+	apiSecret, _ := resolveTokenOrRef(ctx, m.vault, cfg.APISecretRef)
+	defer func() { apiSecret = "" }()
+
+	hc := m.deployDeps().httpClient()
+	var (
+		activeThemeURL        string
+		siteTitle             string
+		themeOpts             map[string]any
+		hasAuthoritativeTheme bool
+		readOK                bool
+	)
+
+	if apiSecret != "" {
+		_, cachedJWT := m.getCachedCFSMAuth(cacheEP)
+		jwtTok := strings.TrimSpace(cachedJWT)
+		var adminSettings map[string]any
+		var serr error
+		if jwtTok != "" {
+			adminSettings, serr = fetchCFSMAdminSettings(ctx, hc, panelURL, jwtTok)
+			if serr != nil {
+				jwtTok = ""
+			}
+		}
+		if jwtTok == "" {
+			if freshJWT, lerr := loginCFSMAdminJWT(ctx, hc, panelURL, apiSecret); lerr == nil && freshJWT != "" {
+				m.updateCachedCFSMAuth(cacheEP, "", freshJWT, false)
+				adminSettings, serr = fetchCFSMAdminSettings(ctx, hc, panelURL, freshJWT)
+			}
+		}
+		if serr == nil && adminSettings != nil {
+			readOK = true
+			hasAuthoritativeTheme = true
+			activeThemeURL = strings.TrimRight(strings.TrimSpace(firstCFSMString(adminSettings, "theme_url", "themeUrl")), "/")
+			siteTitle = strings.TrimSpace(firstCFSMString(adminSettings, "site_title", "siteTitle"))
+			if to := parseThemeOptionsValue(adminSettings["theme_options"]); len(to) > 0 {
+				themeOpts = to
+			}
+		}
+	}
+
+	if !readOK {
+		if cfgMap, err := fetchCFSMJSONGet(ctx, hc, panelURL+"/api/config", 4*time.Second); err == nil && cfgMap != nil {
+			readOK = true
+			siteTitle = strings.TrimSpace(firstCFSMString(cfgMap, "site_title", "siteTitle"))
+			if to := parseThemeOptionsValue(cfgMap["theme_options"]); len(to) > 0 {
+				themeOpts = to
+			}
+			if _, hasKey := cfgMap["theme_url"]; hasKey {
+				hasAuthoritativeTheme = true
+				activeThemeURL = strings.TrimRight(strings.TrimSpace(firstCFSMString(cfgMap, "theme_url")), "/")
+			} else if _, hasKey := cfgMap["themeUrl"]; hasKey {
+				hasAuthoritativeTheme = true
+				activeThemeURL = strings.TrimRight(strings.TrimSpace(firstCFSMString(cfgMap, "themeUrl")), "/")
+			}
+		}
+	}
+
+	if !readOK {
+		return CloudThemeSnapshot{}, false
+	}
+
+	m.mu.Lock()
+	m.lastCloudThemePollAt = time.Now()
+	m.lastCloudThemePollEP = cacheEP
+	if m.themeSyncGen.Load() != startGen {
+		m.mu.Unlock()
+		return CloudThemeSnapshot{}, false
+	}
+	if hasAuthoritativeTheme && m.shouldSuppressCloudThemePollLocked(cacheEP, activeThemeURL) {
+		m.mu.Unlock()
+		return CloudThemeSnapshot{}, false
+	}
+	m.upsertCachedThemeMetaLocked(cacheEP, panelURL, activeThemeURL, siteTitle, themeOpts, hasAuthoritativeTheme, false, "")
+	activeName := cfsmOfficialDefaultName
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+		activeName = m.cachedThemes.ActiveThemeName
+	}
+	m.mu.Unlock()
+
+	snap := CloudThemeSnapshot{
+		Endpoint:              cacheEP,
+		ActiveThemeURL:        activeThemeURL,
+		ActiveThemeName:       activeName,
+		SiteTitle:             siteTitle,
+		ThemeOptions:          cloneAnyMap(themeOpts),
+		HasAuthoritativeTheme: hasAuthoritativeTheme,
+		Source:                "poll",
+		Gen:                   startGen,
+	}
+	m.notifyCloudThemeListeners(snap)
+	return snap, true
+}
+
 func cloneCFSMThemeState(in CFSMThemeState) CFSMThemeState {
 	out := in
 	if len(in.Themes) > 0 {
@@ -140,19 +674,66 @@ func cloneCFSMThemeState(in CFSMThemeState) CFSMThemeState {
 	return out
 }
 
+// GetThemeMetaSnapshot returns the cached active cloud theme URL and site title in O(1) memory
+// without cloning telemetry frames or querying SQLite.
+func (m *HubManager) GetThemeMetaSnapshot() (activeThemeURL, siteTitle string) {
+	u, title, _ := m.GetThemeMetaSnapshotWithPresence()
+	return u, title
+}
+
+// GetThemeMetaSnapshotWithPresence returns the cached cloud theme URL, site title, and whether
+// an authoritative cloud theme record is currently cached for the active endpoint (distinguishing
+// an explicit Official Default "" reset from "no cloud theme fetched yet").
+func (m *HubManager) GetThemeMetaSnapshotWithPresence() (activeThemeURL, siteTitle string, hasCachedTheme bool) {
+	if m == nil {
+		return "", "", false
+	}
+	cfg, _, _, cacheEP := m.activePanelCacheEndpoint()
+	m.mu.RLock()
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+		hasCachedTheme = true
+		activeThemeURL = strings.TrimSpace(m.cachedThemes.ActiveThemeURL)
+		siteTitle = strings.TrimSpace(m.cachedThemes.SiteTitle)
+	}
+	m.mu.RUnlock()
+	if !hasCachedTheme && strings.TrimSpace(cfg.DefaultThemeURL) != "" {
+		activeThemeURL = strings.TrimSpace(cfg.DefaultThemeURL)
+	}
+	return activeThemeURL, siteTitle, hasCachedTheme
+}
+
+// GetLocalFusionSnapshot returns in-memory telemetry frames and cached panel servers without
+// triggering redundant SQLite host/node enrichment queries (the local server enriches with its
+// own single ListHosts call).
+func (m *HubManager) GetLocalFusionSnapshot() ([]HostTelemetryFrame, []CFPanelServerDTO) {
+	if m == nil {
+		return nil, nil
+	}
+	_, _, _, cacheEP := m.activePanelCacheEndpoint()
+	frames := m.GetAllTelemetry()
+	m.mu.RLock()
+	var cachedSrvs []CFPanelServerDTO
+	if cacheEP != "" && m.panelServersEP == cacheEP && len(m.panelServers) > 0 {
+		cachedSrvs = clonePanelServers(m.panelServers)
+	}
+	m.mu.RUnlock()
+	return frames, cachedSrvs
+}
+
 func (m *HubManager) ListCFSMThemes(ctx context.Context) (CFSMThemeState, error) {
 	if m == nil {
 		return CFSMThemeState{}, errors.New("probe hub unavailable")
 	}
 	_, _, _, cacheEP := m.activePanelCacheEndpoint()
 	m.mu.RLock()
-	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP && time.Since(m.cachedThemesAt) < cfsmThemeCacheTTL {
+	if m.cachedThemes != nil && m.cachedThemesEP == cacheEP && !m.cachedThemesAt.IsZero() && time.Since(m.cachedThemesAt) < cfsmThemeCacheTTL {
 		cached := cloneCFSMThemeState(*m.cachedThemes)
 		m.mu.RUnlock()
 		return cached, nil
 	}
 	m.mu.RUnlock()
 
+	startGen := m.themeSyncGen.Load()
 	_, cachedJWT := m.getCachedCFSMAuth(cacheEP)
 	state, obtainedJWT, err := listCFSMThemesWithJWTAndCache(ctx, m.deployDeps(), cachedJWT, m.getCacheDir())
 	if err != nil {
@@ -161,12 +742,47 @@ func (m *HubManager) ListCFSMThemes(ctx context.Context) (CFSMThemeState, error)
 	if cacheEP != "" && obtainedJWT != "" {
 		m.updateCachedCFSMAuth(cacheEP, "", obtainedJWT, false)
 	}
+
+	hasAuthTheme := state.CanManage && !strings.Contains(state.Warning, "admin login unavailable") && !strings.Contains(state.Warning, "could not read admin settings")
+	var (
+		notifySnap   CloudThemeSnapshot
+		shouldNotify bool
+	)
 	cp := cloneCFSMThemeState(state)
 	m.mu.Lock()
+	superseded := m.themeSyncGen.Load() != startGen || (hasAuthTheme && m.shouldSuppressCloudThemePollLocked(cacheEP, state.ActiveThemeURL))
+	if superseded && m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+		// Preserve the fresher local-pushed active theme metadata while refreshing the catalog list.
+		cp.ActiveThemeURL = m.cachedThemes.ActiveThemeURL
+		cp.ActiveThemeName = resolveThemeNameByURL(cp.ActiveThemeURL, cp.Themes)
+		if m.cachedThemes.SiteTitle != "" {
+			cp.SiteTitle = m.cachedThemes.SiteTitle
+		}
+		if len(m.cachedThemes.ThemeOptions) > 0 {
+			cp.ThemeOptions = cloneAnyMap(m.cachedThemes.ThemeOptions)
+		}
+		state = cloneCFSMThemeState(cp)
+	} else if !superseded {
+		shouldNotify = cacheEP != "" && (hasAuthTheme || strings.TrimSpace(state.SiteTitle) != "" || len(state.ThemeOptions) > 0)
+		notifySnap = CloudThemeSnapshot{
+			Endpoint:              cacheEP,
+			ActiveThemeURL:        strings.TrimRight(strings.TrimSpace(state.ActiveThemeURL), "/"),
+			ActiveThemeName:       state.ActiveThemeName,
+			SiteTitle:             strings.TrimSpace(state.SiteTitle),
+			ThemeOptions:          cloneAnyMap(state.ThemeOptions),
+			HasAuthoritativeTheme: hasAuthTheme,
+			Source:                "list",
+			Gen:                   startGen,
+		}
+	}
 	m.cachedThemes = &cp
 	m.cachedThemesAt = time.Now()
 	m.cachedThemesEP = cacheEP
 	m.mu.Unlock()
+
+	if shouldNotify {
+		m.notifyCloudThemeListeners(notifySnap)
+	}
 	return state, nil
 }
 
@@ -175,11 +791,39 @@ func (m *HubManager) ApplyCFSMTheme(ctx context.Context, req ApplyCFSMThemeReque
 	if err != nil {
 		return ApplyCFSMThemeResult{}, err
 	}
+	_, _, rawEndpoint, cacheEP := m.activePanelCacheEndpoint()
+	panelURL := normalizeCFSMPanelBaseURL(rawEndpoint)
+	newGen := m.themeSyncGen.Add(1)
+	cleanURL := strings.TrimRight(strings.TrimSpace(res.ActiveThemeURL), "/")
+	siteTitle := strings.TrimSpace(req.SiteTitle)
+
 	m.mu.Lock()
-	m.invalidateThemeCacheLocked()
+	m.lastLocalPushAt = time.Time{}
+	m.cachedThemesAt = time.Time{}
+	if cacheEP != "" {
+		m.upsertCachedThemeMetaLocked(cacheEP, panelURL, cleanURL, siteTitle, req.ThemeOptions, true, res.DefaultSaved, cleanURL)
+		if siteTitle == "" && m.cachedThemes != nil && m.cachedThemesEP == cacheEP {
+			siteTitle = m.cachedThemes.SiteTitle
+		}
+	} else {
+		m.invalidateThemeCacheLocked()
+	}
 	m.mu.Unlock()
+
 	if res.DefaultSaved && m.cfgMgr != nil {
 		m.emit("settings:updated", m.cfgMgr.Get())
+	}
+	if panelURL != "" {
+		m.notifyCloudThemeListeners(CloudThemeSnapshot{
+			Endpoint:              cacheEP,
+			ActiveThemeURL:        cleanURL,
+			ActiveThemeName:       res.ActiveThemeName,
+			SiteTitle:             siteTitle,
+			ThemeOptions:          cloneAnyMap(req.ThemeOptions),
+			HasAuthoritativeTheme: true,
+			Source:                "apply",
+			Gen:                   newGen,
+		})
 	}
 	return res, nil
 }
@@ -927,18 +1571,42 @@ func applyCFSMThemeOnPanel(
 	siteTitle string,
 	themeOptions map[string]any,
 ) error {
-	if _, err := netsec.ValidatePublicURL(panelURL+"/admin/api", allowLoopbackProbeHub()); err != nil {
-		return err
-	}
-	jwtTok, err := loginCFSMAdminJWT(ctx, hc, panelURL, apiSecret)
-	if err != nil || jwtTok == "" {
-		if err == nil {
-			err = errors.New("empty admin token")
-		}
-		return fmt.Errorf("admin login failed: %w", err)
-	}
+	_, err := applyCFSMThemeOnPanelWithJWT(ctx, hc, panelURL, apiSecret, "", themeURL, siteTitle, themeOptions)
+	return err
+}
 
-	existing, _ := fetchCFSMAdminSettings(ctx, hc, panelURL, jwtTok)
+func applyCFSMThemeOnPanelWithJWT(
+	ctx context.Context,
+	hc *http.Client,
+	panelURL string,
+	apiSecret string,
+	cachedJWT string,
+	themeURL string,
+	siteTitle string,
+	themeOptions map[string]any,
+) (string, error) {
+	if _, err := netsec.ValidatePublicURL(panelURL+"/admin/api", allowLoopbackProbeHub()); err != nil {
+		return "", err
+	}
+	jwtTok := strings.TrimSpace(cachedJWT)
+	var existing map[string]any
+	var err error
+	if jwtTok != "" {
+		existing, err = fetchCFSMAdminSettings(ctx, hc, panelURL, jwtTok)
+		if err != nil {
+			jwtTok = ""
+		}
+	}
+	if jwtTok == "" {
+		jwtTok, err = loginCFSMAdminJWT(ctx, hc, panelURL, apiSecret)
+		if err != nil || jwtTok == "" {
+			if err == nil {
+				err = errors.New("empty admin token")
+			}
+			return "", fmt.Errorf("admin login failed: %w", err)
+		}
+		existing, _ = fetchCFSMAdminSettings(ctx, hc, panelURL, jwtTok)
+	}
 
 	settingsPayload := map[string]any{
 		"theme_url": themeURL,
@@ -985,7 +1653,7 @@ func applyCFSMThemeOnPanel(
 		"action":   "save_settings",
 		"settings": settingsPayload,
 	}); err != nil {
-		return fmt.Errorf("save_settings failed: %w", err)
+		return jwtTok, fmt.Errorf("save_settings failed: %w", err)
 	}
 
 	if len(themeOptions) > 0 {
@@ -993,10 +1661,10 @@ func applyCFSMThemeOnPanel(
 			"action":        "save_theme_options",
 			"theme_options": themeOptions,
 		}); err != nil {
-			return fmt.Errorf("save_theme_options failed: %w", err)
+			return jwtTok, fmt.Errorf("save_theme_options failed: %w", err)
 		}
 	}
-	return nil
+	return jwtTok, nil
 }
 
 // --- 3. PreviewCFSMTheme ---
@@ -1621,6 +2289,52 @@ func writeAtomicCacheFile(dstPath string, data []byte) error {
 	return nil
 }
 
+func recordCachedThemeMetaFiles(cacheDir, themeID, themeURL, rawBase string, relPaths []string) {
+	if strings.TrimSpace(cacheDir) == "" || len(relPaths) == 0 {
+		return
+	}
+	dir, _, derr := themeCacheDirForURL(cacheDir, themeURL)
+	if derr != nil {
+		return
+	}
+	metaPath := filepath.Join(dir, "meta.json")
+	cfsmThemeCacheMetaMu.Lock()
+	defer cfsmThemeCacheMetaMu.Unlock()
+	var meta cachedThemeMeta
+	if rawMeta, rerr := os.ReadFile(metaPath); rerr == nil {
+		_ = json.Unmarshal(rawMeta, &meta)
+	}
+	if strings.TrimSpace(themeID) != "" {
+		meta.ThemeID = strings.TrimSpace(themeID)
+	}
+	meta.ThemeURL = strings.TrimRight(strings.TrimSpace(themeURL), "/")
+	if rawBase != "" {
+		meta.RawBase = rawBase
+	}
+	meta.CachedAt = time.Now().UTC().Format(time.RFC3339)
+	existing := make(map[string]struct{}, len(meta.Files)+len(relPaths))
+	for _, f := range meta.Files {
+		existing[f] = struct{}{}
+	}
+	changed := false
+	for _, rel := range relPaths {
+		if rel == "" {
+			continue
+		}
+		if _, ok := existing[rel]; !ok {
+			existing[rel] = struct{}{}
+			meta.Files = append(meta.Files, rel)
+			changed = true
+		}
+	}
+	if changed || len(meta.Files) > 0 {
+		sort.Strings(meta.Files)
+	}
+	if metaBytes, merr := json.MarshalIndent(meta, "", "  "); merr == nil {
+		_ = writeAtomicCacheFile(metaPath, metaBytes)
+	}
+}
+
 func fetchAndCacheThemeFile(
 	ctx context.Context,
 	hc *http.Client,
@@ -1628,6 +2342,18 @@ func fetchAndCacheThemeFile(
 	themeID string,
 	themeURL string,
 	relPath string,
+) ([]byte, string, bool, error) {
+	return fetchAndCacheThemeFileInternal(ctx, hc, cacheDir, themeID, themeURL, relPath, true)
+}
+
+func fetchAndCacheThemeFileInternal(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	themeID string,
+	themeURL string,
+	relPath string,
+	updateMeta bool,
 ) ([]byte, string, bool, error) {
 	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
 	if !ok {
@@ -1678,33 +2404,9 @@ func fetchAndCacheThemeFile(
 		if dir, _, derr := themeCacheDirForURL(cacheDir, themeURL); derr == nil {
 			if absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel); pok {
 				_ = writeAtomicCacheFile(absPath, body)
-				metaPath := filepath.Join(dir, "meta.json")
-				cfsmThemeCacheMetaMu.Lock()
-				var meta cachedThemeMeta
-				if rawMeta, rerr := os.ReadFile(metaPath); rerr == nil {
-					_ = json.Unmarshal(rawMeta, &meta)
+				if updateMeta {
+					recordCachedThemeMetaFiles(cacheDir, themeID, themeURL, rawBase, []string{cleanRel})
 				}
-				if strings.TrimSpace(themeID) != "" {
-					meta.ThemeID = strings.TrimSpace(themeID)
-				}
-				meta.ThemeURL = strings.TrimRight(strings.TrimSpace(themeURL), "/")
-				meta.RawBase = rawBase
-				meta.CachedAt = time.Now().UTC().Format(time.RFC3339)
-				hasFile := false
-				for _, f := range meta.Files {
-					if f == cleanRel {
-						hasFile = true
-						break
-					}
-				}
-				if !hasFile {
-					meta.Files = append(meta.Files, cleanRel)
-					sort.Strings(meta.Files)
-				}
-				if metaBytes, merr := json.MarshalIndent(meta, "", "  "); merr == nil {
-					_ = writeAtomicCacheFile(metaPath, metaBytes)
-				}
-				cfsmThemeCacheMetaMu.Unlock()
 			}
 		}
 	}
@@ -1739,6 +2441,8 @@ func extractReferencedThemeAssets(html string) []string {
 	return out
 }
 
+const cfsmThemePrefetchConcurrency = 6
+
 func prefetchRemoteTheme(
 	ctx context.Context,
 	hc *http.Client,
@@ -1746,22 +2450,55 @@ func prefetchRemoteTheme(
 	themeID string,
 	themeURL string,
 ) (int, error) {
-	idxBytes, _, downloadedIdx, err := fetchAndCacheThemeFile(ctx, hc, cacheDir, themeID, themeURL, "index.html")
+	if hc == nil {
+		hc = netsec.NewPooledSafeHTTPClient(25*time.Second, allowLoopbackProbeHub(), nil, nil)
+		defer hc.CloseIdleConnections()
+	}
+	_, rawBase, _ := parseRemoteCFSMThemeSource(themeURL)
+	idxBytes, _, downloadedIdx, err := fetchAndCacheThemeFileInternal(ctx, hc, cacheDir, themeID, themeURL, "index.html", false)
 	if err != nil {
 		return 0, err
 	}
-	count := 0
+	downloadedFiles := make([]string, 0, 16)
 	if downloadedIdx {
-		count++
+		downloadedFiles = append(downloadedFiles, "index.html")
 	}
 	refs := extractReferencedThemeAssets(string(idxBytes))
-	for _, rel := range refs {
-		if ctx.Err() != nil {
-			break
+	if len(refs) > 0 {
+		workers := cfsmThemePrefetchConcurrency
+		if len(refs) < workers {
+			workers = len(refs)
 		}
-		if _, _, downloaded, aerr := fetchAndCacheThemeFile(ctx, hc, cacheDir, themeID, themeURL, rel); aerr == nil && downloaded {
-			count++
+		jobs := make(chan string, len(refs))
+		for _, rel := range refs {
+			jobs <- rel
 		}
+		close(jobs)
+
+		var (
+			mu sync.Mutex
+			wg sync.WaitGroup
+		)
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				for rel := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					if _, _, downloaded, aerr := fetchAndCacheThemeFileInternal(ctx, hc, cacheDir, themeID, themeURL, rel, false); aerr == nil && downloaded {
+						mu.Lock()
+						downloadedFiles = append(downloadedFiles, rel)
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
 	}
-	return count, nil
+	if len(downloadedFiles) > 0 {
+		recordCachedThemeMetaFiles(cacheDir, themeID, themeURL, rawBase, downloadedFiles)
+	}
+	return len(downloadedFiles), nil
 }

@@ -1,6 +1,8 @@
 import {
   ActivityIcon,
   BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
   ExternalLinkIcon,
   EyeIcon,
   FolderOpenIcon,
@@ -39,6 +41,7 @@ import {
   CFSM_BUILTIN_THEME_CATALOG,
   detectRuntimeMode,
   HostsApi,
+  LogsApi,
   ProbeApi,
   resolveCanonicalCFSMThemeId,
   SubscriptionsApi,
@@ -212,6 +215,7 @@ function MonitorDashboardImpl({
   const [noticeMsg, setNoticeMsg] = useState('');
 
   const [quickOpsOpen, setQuickOpsOpen] = useState(false);
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [quickSearch, setQuickSearch] = useState('');
   const [detailItemKey, setDetailItemKey] = useState<string | null>(null);
   const [themeStoreOpen, setThemeStoreOpen] = useState(false);
@@ -226,18 +230,32 @@ function MonitorDashboardImpl({
   const wsTickRef = useRef(0);
   const lastThemeNonceRef = useRef(0);
   const lastHostsRefreshTickRef = useRef(hostsRefreshTick);
+  const themeSwitchSeqRef = useRef(0);
+  const nodesLoadedRef = useRef(false);
+  const themeListRef = useRef<HTMLDivElement | null>(null);
+  const iframeInteractedRef = useRef(false);
+  const adminRecoveryAttemptedRef = useRef(false);
+  const lastSettingsThemeKeyRef = useRef(
+    `${(settings.probeHub?.dashboardTheme || '').trim().toLowerCase()}|${(settings.probeHub?.localThemeUrl || '').trim()}`,
+  );
 
   const commitLocalPanelInfo = useCallback((info: LocalPanelInfoDTO) => {
     if (
       cachedLocalPanelInfo &&
       cachedLocalPanelInfo.baseUrl === info.baseUrl &&
+      cachedLocalPanelInfo.token === info.token &&
       info.revision < cachedLocalPanelInfo.revision
     ) {
       return;
     }
     cachedLocalPanelInfo = info;
     setLocalPanelInfo((prev) => {
-      if (prev && prev.baseUrl === info.baseUrl && info.revision < prev.revision) {
+      if (
+        prev &&
+        prev.baseUrl === info.baseUrl &&
+        prev.token === info.token &&
+        info.revision < prev.revision
+      ) {
         return prev;
       }
       return info;
@@ -251,39 +269,60 @@ function MonitorDashboardImpl({
     }
   }, [openThemeStoreNonce]);
 
+  const loadNodesIfNeeded = useCallback(async (force = false) => {
+    if (!force && nodesLoadedRef.current) return;
+    try {
+      const nodeList = await SubscriptionsApi.listNodes();
+      if (Array.isArray(nodeList)) {
+        nodesLoadedRef.current = true;
+        setNodes(nodeList);
+      }
+    } catch {
+      void 0;
+    }
+  }, []);
+
   const hydrateLocal = useCallback(
     async (triggerBackgroundRefreshIfStale = false) => {
       setErrorMsg('');
-      try {
-        const [hList, nodeList, snap, panelInfo] = await Promise.all([
-          HostsApi.list().catch(() => null),
-          SubscriptionsApi.listNodes().catch(() => [] as ProxyNode[]),
-          ProbeApi.getMonitorSnapshot().catch(() => null),
-          ProbeApi.getLocalPanelInfo().catch(() => null),
-        ]);
-        if (Array.isArray(hList)) {
-          setHostsSnapshot(hList);
-        }
-        if (Array.isArray(nodeList)) {
-          setNodes(nodeList);
-        }
-        if (snap) {
-          applyMonitorSnapshot(snap);
-        }
-        if (panelInfo) {
-          commitLocalPanelInfo(panelInfo);
-        }
+      // Decouple local panel bootstrap from hosts/snapshot RPCs so the CFSM iframe starts
+      // loading immediately on mount without waiting behind unrelated data fetches.
+      const panelTask = ProbeApi.getLocalPanelInfo()
+        .then((panelInfo) => {
+          if (panelInfo) {
+            commitLocalPanelInfo(panelInfo);
+          }
+        })
+        .catch(() => null);
 
-        if (triggerBackgroundRefreshIfStale && snap?.panelServersStale) {
-          setMonitorMeta({ syncing: true });
-          void ProbeApi.refreshMonitor()
-            .then((nextSnap) => {
-              if (nextSnap) applyMonitorSnapshot(nextSnap);
-            })
-            .catch(() => {
-              setMonitorMeta({ syncing: false });
-            });
-        }
+      const hostsTask = HostsApi.list()
+        .then((hList) => {
+          if (Array.isArray(hList)) {
+            setHostsSnapshot(hList);
+          }
+        })
+        .catch(() => null);
+
+      const snapshotTask = ProbeApi.getMonitorSnapshot()
+        .then((snap) => {
+          if (snap) {
+            applyMonitorSnapshot(snap);
+            if (triggerBackgroundRefreshIfStale && snap.panelServersStale) {
+              setMonitorMeta({ syncing: true });
+              void ProbeApi.refreshMonitor()
+                .then((nextSnap) => {
+                  if (nextSnap) applyMonitorSnapshot(nextSnap);
+                })
+                .catch(() => {
+                  setMonitorMeta({ syncing: false });
+                });
+            }
+          }
+        })
+        .catch(() => null);
+
+      try {
+        await Promise.all([panelTask, hostsTask, snapshotTask]);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : String(err));
       }
@@ -295,31 +334,48 @@ function MonitorDashboardImpl({
     setRefreshing(true);
     setErrorMsg('');
     try {
-      const [hList, nodeList, snap, panelInfo] = await Promise.all([
-        HostsApi.list().catch(() => null),
-        SubscriptionsApi.listNodes().catch(() => [] as ProxyNode[]),
-        ProbeApi.refreshMonitor().catch(() => null),
-        ProbeApi.getLocalPanelInfo().catch(() => null),
-      ]);
-      if (Array.isArray(hList)) {
-        setHostsSnapshot(hList);
+      const panelTask = ProbeApi.getLocalPanelInfo()
+        .then((panelInfo) => {
+          if (panelInfo) {
+            commitLocalPanelInfo(panelInfo);
+          }
+        })
+        .catch(() => null);
+
+      const hostsTask = HostsApi.list()
+        .then((hList) => {
+          if (Array.isArray(hList)) {
+            setHostsSnapshot(hList);
+          }
+        })
+        .catch(() => null);
+
+      const snapshotTask = ProbeApi.refreshMonitor()
+        .then((snap) => {
+          if (snap) {
+            applyMonitorSnapshot(snap);
+          }
+        })
+        .catch(() => null);
+
+      const tasks: Promise<unknown>[] = [panelTask, hostsTask, snapshotTask];
+      if (nodesLoadedRef.current || quickOpsOpen || detailItemKey) {
+        tasks.push(loadNodesIfNeeded(true));
       }
-      if (Array.isArray(nodeList)) {
-        setNodes(nodeList);
-      }
-      if (snap) {
-        applyMonitorSnapshot(snap);
-      }
-      if (panelInfo) {
-        commitLocalPanelInfo(panelInfo);
-      }
+      await Promise.all(tasks);
       setIframeReloadNonce((v) => v + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setRefreshing(false);
     }
-  }, [commitLocalPanelInfo]);
+  }, [commitLocalPanelInfo, detailItemKey, loadNodesIfNeeded, quickOpsOpen]);
+
+  useEffect(() => {
+    if (quickOpsOpen || detailItemKey) {
+      void loadNodesIfNeeded(false);
+    }
+  }, [quickOpsOpen, detailItemKey, loadNodesIfNeeded]);
 
   useEffect(() => {
     void hydrateLocal(true);
@@ -349,6 +405,57 @@ function MonitorDashboardImpl({
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
+
+  // Auto-refresh embedded local CFSM iframe and cloud metadata whenever backend cloud <-> local
+  // theme synchronization completes (initial connect, periodic poll, cloud apply, or local push).
+  useEffect(() => {
+    if (typeof LogsApi?.subscribe !== 'function') return;
+    let active = true;
+    const unsub = LogsApi.subscribe(
+      (ev, data) => {
+        if (!active || ev !== 'probe:telemetry' || !data || typeof data !== 'object') return;
+        const eventType = (data as { eventType?: string }).eventType;
+        if (eventType !== 'theme_synced') return;
+        const snapSeq = themeSwitchSeqRef.current;
+        void ProbeApi.getLocalPanelInfo()
+          .then((panelInfo) => {
+            if (!active || !panelInfo) return;
+            if (themeSwitchSeqRef.current !== snapSeq) return;
+            commitLocalPanelInfo(panelInfo);
+          })
+          .catch(() => null);
+        void ProbeApi.getMonitorSnapshot()
+          .then((snap) => {
+            if (active && snap) applyMonitorSnapshot(snap);
+          })
+          .catch(() => null);
+      },
+      { events: ['probe:telemetry'] },
+    );
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [commitLocalPanelInfo]);
+
+  // Also keep local panel info in sync if settings.probeHub theme changes externally (e.g. via settings:updated).
+  const settingsThemeKey = `${(settings.probeHub?.dashboardTheme || '').trim().toLowerCase()}|${(settings.probeHub?.localThemeUrl || '').trim()}`;
+  useEffect(() => {
+    if (settingsThemeKey === lastSettingsThemeKeyRef.current) return;
+    lastSettingsThemeKeyRef.current = settingsThemeKey;
+    const snapSeq = themeSwitchSeqRef.current;
+    let active = true;
+    void ProbeApi.getLocalPanelInfo()
+      .then((panelInfo) => {
+        if (!active || !panelInfo) return;
+        if (themeSwitchSeqRef.current !== snapSeq) return;
+        commitLocalPanelInfo(panelInfo);
+      })
+      .catch(() => null);
+    return () => {
+      active = false;
+    };
+  }, [settingsThemeKey, commitLocalPanelInfo]);
 
   const staticMetaByHost = useMemo(() => buildHostStaticMetaMap(hosts, locale), [hosts, locale]);
 
@@ -415,11 +522,11 @@ function MonitorDashboardImpl({
     settings.probeHub?.cfWorkerUrl,
   ]);
 
+  const baseIframeUrl = localPanelInfo?.iframeUrl || '';
   const effectiveIframeUrl = useMemo(() => {
-    const base = localPanelInfo?.iframeUrl || '';
-    if (!base) return '';
-    return appendReloadNonce(base, iframeReloadNonce);
-  }, [localPanelInfo?.iframeUrl, iframeReloadNonce]);
+    if (!baseIframeUrl) return '';
+    return appendReloadNonce(baseIframeUrl, iframeReloadNonce);
+  }, [baseIframeUrl, iframeReloadNonce]);
 
   const bridgeCtxRef = useRef<CFSMBridgeContext>({
     items: allItems,
@@ -447,7 +554,25 @@ function MonitorDashboardImpl({
   useEffect(() => {
     const wsHub = wsHubRef.current;
     wsHub.clear();
+    iframeInteractedRef.current = false;
   }, [effectiveIframeUrl]);
+
+  useEffect(() => {
+    adminRecoveryAttemptedRef.current = false;
+  }, [baseIframeUrl]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onWindowBlur = () => {
+      if (document.activeElement === iframeRef.current) {
+        iframeInteractedRef.current = true;
+      }
+    };
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isStandalone) return;
@@ -471,7 +596,32 @@ function MonitorDashboardImpl({
       const type = data.type;
 
       if (type === 'rh-cfsm-open-settings') {
+        if (data.userInitiated === false) return;
+        const explicitUserGesture = data.userInitiated === true;
+        const iframeFocused =
+          typeof document !== 'undefined' && document.activeElement === iframeRef.current;
+        if (!explicitUserGesture && !iframeInteractedRef.current && !iframeFocused) {
+          return;
+        }
         onOpenProbeSettingsRef.current?.();
+        return;
+      }
+
+      if (type === 'rh-cfsm-admin-redirect-blocked') {
+        if (!adminRecoveryAttemptedRef.current) {
+          adminRecoveryAttemptedRef.current = true;
+          void ProbeApi.getLocalPanelInfo()
+            .then((freshInfo) => {
+              if (freshInfo) {
+                cachedLocalPanelInfo = freshInfo;
+                setLocalPanelInfo(freshInfo);
+              }
+              setIframeReloadNonce((v) => v + 1);
+            })
+            .catch(() => {
+              setIframeReloadNonce((v) => v + 1);
+            });
+        }
         return;
       }
 
@@ -542,6 +692,18 @@ function MonitorDashboardImpl({
   }, [isStandalone]);
 
   useEffect(() => {
+    if (!themeMenuOpen) return;
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') return;
+    const raf = window.requestAnimationFrame(() => {
+      const selectedEl = themeListRef.current?.querySelector<HTMLElement>('[data-selected="true"]');
+      if (selectedEl && typeof selectedEl.scrollIntoView === 'function') {
+        selectedEl.scrollIntoView({ block: 'nearest' });
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [themeMenuOpen]);
+
+  useEffect(() => {
     if (!noticeMsg) return;
     const timer = setTimeout(() => {
       setNoticeMsg('');
@@ -551,7 +713,9 @@ function MonitorDashboardImpl({
 
   const handleSelectLocalTheme = useCallback(
     async (nextThemeId: string) => {
-      if (!nextThemeId || switchingTheme) return;
+      if (!nextThemeId) return;
+      const reqSeq = ++themeSwitchSeqRef.current;
+      setThemeMenuOpen(false);
       setSwitchingTheme(true);
       setErrorMsg('');
       setNoticeMsg('');
@@ -565,6 +729,9 @@ function MonitorDashboardImpl({
           ...(entry ? { themeUrl: entry.themeUrl } : {}),
           persist: true,
         });
+        if (reqSeq !== themeSwitchSeqRef.current) {
+          return;
+        }
         if (res.info) {
           commitLocalPanelInfo(res.info);
         }
@@ -580,16 +747,22 @@ function MonitorDashboardImpl({
           setNoticeMsg(res.message);
         }
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
+        if (reqSeq === themeSwitchSeqRef.current) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
       } finally {
-        setSwitchingTheme(false);
+        if (reqSeq === themeSwitchSeqRef.current) {
+          setSwitchingTheme(false);
+        }
       }
     },
-    [commitLocalPanelInfo, locale, switchingTheme],
+    [commitLocalPanelInfo, locale],
   );
 
   const handleLocalThemeAppliedFromStore = useCallback(
     (res: SetLocalCFSMThemeResult) => {
+      themeSwitchSeqRef.current += 1;
+      setSwitchingTheme(false);
       if (res.info) {
         commitLocalPanelInfo(res.info);
       }
@@ -747,12 +920,14 @@ function MonitorDashboardImpl({
         ? t('core.monitor.cachedStaleBadge')
         : t('core.monitor.syncingBadge');
 
-  const selectValue =
+  const selectedSwitcherId =
     configuredTheme === 'sync'
       ? 'sync'
-      : THEME_BY_ID.has(resolveCanonicalCFSMThemeId(configuredTheme))
-        ? resolveCanonicalCFSMThemeId(configuredTheme)
-        : 'sync';
+      : configuredTheme === 'custom'
+        ? 'custom'
+        : THEME_BY_ID.has(resolveCanonicalCFSMThemeId(configuredTheme))
+          ? resolveCanonicalCFSMThemeId(configuredTheme)
+          : '';
 
   const switcherDisplayText =
     configuredTheme === 'sync'
@@ -817,83 +992,152 @@ function MonitorDashboardImpl({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <Select
-            value={selectValue}
-            disabled={switchingTheme}
-            onValueChange={(v) => v && void handleSelectLocalTheme(v)}
-          >
-            <SelectTrigger
+          <Popover open={themeMenuOpen} onOpenChange={setThemeMenuOpen}>
+            <PopoverTrigger
+              type="button"
               aria-label={t('core.monitor.themeSwitcher.label')}
+              aria-haspopup="listbox"
+              aria-expanded={themeMenuOpen}
               data-testid="monitor-skin-select"
-              className="h-7 w-auto min-w-[156px] max-w-[230px] gap-1.5 text-[11px]"
+              data-switching={switchingTheme ? 'true' : undefined}
+              className={cn(
+                'inline-flex h-7 w-auto min-w-[156px] max-w-[230px] cursor-pointer items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-2 text-[11px] font-medium text-[var(--rh-text-primary)] transition-colors hover:bg-[var(--rh-bg-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)]',
+                themeMenuOpen &&
+                  'border-[var(--rh-primary)] bg-[var(--rh-primary-soft)]/50 text-[var(--rh-brand-text)]',
+              )}
             >
-              <SelectValue>
-                <span className="inline-flex min-w-0 items-center gap-1.5 pr-1">
-                  {switchingTheme ? (
-                    <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--rh-brand-text)]" />
-                  ) : (
-                    <SparklesIcon className="h-3 w-3 shrink-0 text-[var(--rh-brand-text)]" />
+              <span className="inline-flex min-w-0 items-center gap-1.5 pr-1">
+                {switchingTheme ? (
+                  <Loader2 className="h-3 w-3 shrink-0 animate-spin text-[var(--rh-brand-text)]" />
+                ) : (
+                  <SparklesIcon className="h-3 w-3 shrink-0 text-[var(--rh-brand-text)]" />
+                )}
+                <span className="truncate">{switcherDisplayText}</span>
+              </span>
+              <ChevronDownIcon
+                className={cn(
+                  'h-3 w-3 shrink-0 text-[var(--rh-text-muted)] transition-transform',
+                  themeMenuOpen && 'rotate-180',
+                )}
+              />
+            </PopoverTrigger>
+            <PopoverPopup
+              side="bottom"
+              align="end"
+              sideOffset={6}
+              data-testid="monitor-skin-popover"
+              className="flex max-h-[360px] w-[276px] flex-col overflow-hidden p-1"
+            >
+              <div
+                ref={themeListRef}
+                role="listbox"
+                aria-label={t('core.monitor.themeSwitcher.label')}
+                className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pr-0.5"
+              >
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={selectedSwitcherId === 'sync'}
+                  data-selected={selectedSwitcherId === 'sync' ? 'true' : undefined}
+                  data-testid="monitor-skin-option-sync"
+                  onClick={() => void handleSelectLocalTheme('sync')}
+                  className={cn(
+                    'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border-0 px-2 py-1.5 text-left text-[11.5px] transition-colors',
+                    selectedSwitcherId === 'sync'
+                      ? 'bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-brand-text)]'
+                      : 'bg-transparent text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]',
                   )}
-                  <span className="truncate">{switcherDisplayText}</span>
-                </span>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup className="max-h-[340px] min-w-[260px]">
-              <SelectItem value="sync" data-testid="monitor-skin-option-sync">
-                <div className="flex items-center justify-between gap-2">
-                  <span>{t('core.monitor.themeSwitcher.followCloud')}</span>
-                  <span className="text-[10px] text-[var(--rh-text-muted)]">1:1</span>
+                >
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                      {selectedSwitcherId === 'sync' && <CheckIcon className="h-3 w-3" />}
+                    </span>
+                    <span className="truncate">{t('core.monitor.themeSwitcher.followCloud')}</span>
+                  </span>
+                  <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">1:1</span>
+                </button>
+
+                <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-[var(--rh-text-muted)]">
+                  {t('core.monitor.themeSwitcher.bundledGroup')}
                 </div>
-              </SelectItem>
+                {BUNDLED_THEMES.map((theme) => {
+                  const isSelected = selectedSwitcherId === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-selected={isSelected ? 'true' : undefined}
+                      data-testid={`monitor-skin-option-${theme.id}`}
+                      onClick={() => void handleSelectLocalTheme(theme.id)}
+                      className={cn(
+                        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border-0 px-2 py-1.5 text-left text-[11.5px] transition-colors',
+                        isSelected
+                          ? 'bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-brand-text)]'
+                          : 'bg-transparent text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]',
+                      )}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                          {isSelected && <CheckIcon className="h-3 w-3" />}
+                        </span>
+                        <span className="truncate">
+                          {theme.official
+                            ? t('core.monitor.themeStore.officialDefault')
+                            : theme.name}
+                        </span>
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                        {theme.official
+                          ? t('core.monitor.themeStore.officialBadge')
+                          : bundledThemeSet.has(theme.id)
+                            ? t('core.monitor.themeStore.bundledBadge')
+                            : ''}
+                      </span>
+                    </button>
+                  );
+                })}
 
-              <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-semibold text-[var(--rh-text-muted)]">
-                {t('core.monitor.themeSwitcher.bundledGroup')}
+                <div className="my-1 border-t border-[var(--rh-border-subtle)]" />
+                <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold text-[var(--rh-text-muted)]">
+                  {t('core.monitor.themeSwitcher.onDemandGroup')}
+                </div>
+                {ON_DEMAND_THEMES.map((theme) => {
+                  const isSelected = selectedSwitcherId === theme.id;
+                  return (
+                    <button
+                      key={theme.id}
+                      type="button"
+                      role="option"
+                      aria-selected={isSelected}
+                      data-selected={isSelected ? 'true' : undefined}
+                      data-testid={`monitor-skin-option-${theme.id}`}
+                      onClick={() => void handleSelectLocalTheme(theme.id)}
+                      className={cn(
+                        'flex w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border-0 px-2 py-1.5 text-left text-[11.5px] transition-colors',
+                        isSelected
+                          ? 'bg-[var(--rh-primary-soft)] font-medium text-[var(--rh-brand-text)]'
+                          : 'bg-transparent text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)]',
+                      )}
+                    >
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                          {isSelected && <CheckIcon className="h-3 w-3" />}
+                        </span>
+                        <span className="truncate">{theme.name}</span>
+                      </span>
+                      <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                        {cachedThemeSet.has(theme.id)
+                          ? t('core.monitor.themeStore.cachedBadge')
+                          : t('core.monitor.themeStore.onDemandBadge')}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-              {BUNDLED_THEMES.map((theme) => (
-                <SelectItem
-                  key={theme.id}
-                  value={theme.id}
-                  data-testid={`monitor-skin-option-${theme.id}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">
-                      {theme.official
-                        ? t('core.monitor.themeStore.officialDefault')
-                        : theme.name}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
-                      {theme.official
-                        ? t('core.monitor.themeStore.officialBadge')
-                        : bundledThemeSet.has(theme.id)
-                          ? t('core.monitor.themeStore.bundledBadge')
-                          : ''}
-                    </span>
-                  </div>
-                </SelectItem>
-              ))}
-
-              <div className="my-1 border-t border-[var(--rh-border-subtle)]" />
-              <div className="px-2 pt-1 pb-0.5 text-[10px] font-semibold text-[var(--rh-text-muted)]">
-                {t('core.monitor.themeSwitcher.onDemandGroup')}
-              </div>
-              {ON_DEMAND_THEMES.map((theme) => (
-                <SelectItem
-                  key={theme.id}
-                  value={theme.id}
-                  data-testid={`monitor-skin-option-${theme.id}`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate">{theme.name}</span>
-                    <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
-                      {cachedThemeSet.has(theme.id)
-                        ? t('core.monitor.themeStore.cachedBadge')
-                        : t('core.monitor.themeStore.onDemandBadge')}
-                    </span>
-                  </div>
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+            </PopoverPopup>
+          </Popover>
 
           <Button
             type="button"
@@ -1298,14 +1542,26 @@ function MonitorDashboardImpl({
         </div>
       )}
 
-      <div className="relative min-h-0 flex-1 overflow-hidden">
+      <div
+        className="relative min-h-0 flex-1 overflow-hidden"
+        onPointerDown={() => {
+          iframeInteractedRef.current = true;
+        }}
+        onMouseDown={() => {
+          iframeInteractedRef.current = true;
+        }}
+      >
         {effectiveIframeUrl ? (
           <iframe
+            key={effectiveIframeUrl}
             ref={iframeRef}
             data-testid="cfsm-panel-iframe"
             title={resolvedSiteTitle || t('core.monitor.title')}
             src={effectiveIframeUrl}
-            className="block h-full w-full border-0"
+            className={cn(
+              'block h-full w-full border-0',
+              (themeMenuOpen || quickOpsOpen) && 'pointer-events-none',
+            )}
             allow="autoplay; clipboard-write"
           />
         ) : (
@@ -1327,6 +1583,7 @@ function MonitorDashboardImpl({
             activeLocalTheme={configuredTheme}
             activeLocalThemeId={activeThemeId}
             activeLocalThemeUrl={localPanelInfo?.activeThemeUrl}
+            cachedThemeIds={localPanelInfo?.cachedThemes}
             onOpenChange={setThemeStoreOpen}
             onLocalThemeApplied={handleLocalThemeAppliedFromStore}
             onThemeApplied={() => {

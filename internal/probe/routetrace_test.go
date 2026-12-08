@@ -104,4 +104,101 @@ TTL=3|PING 218.105.10.20: From 218.105.2.10 icmp_seq=1 Time to live exceeded tim
 	if masked.ReturnHops[3].IP != "116.228.*.*" {
 		t.Fatalf("expected final subscriber return hop masked, got %q", masked.ReturnHops[3].IP)
 	}
+
+	// 5. Chinese Windows `毫秒` tracert locale parsing + Mainland China public IP extraction
+	zhWinRaw := `
+通过最多 22 个跃点跟踪到 167.253.156.4 的路由:
+
+  1    <1 毫秒   <1 毫秒   <1 毫秒  192.168.1.1
+  2     4 毫秒    4 毫秒    5 毫秒  116.228.10.1
+  3    68 毫秒   67 毫秒   69 毫秒  167.253.156.4
+`
+	zhHops := ParseWindowsTracertOutput(zhWinRaw)
+	if len(zhHops) != 3 || zhHops[2].RTTMs != 68.0 {
+		t.Fatalf("expected 3 hops with 68.0ms on Chinese Windows tracert output, got %+v", zhHops)
+	}
+	if got := extractPublicIPFromText("当前 IP：116.228.88.45  来自于：中国 上海 电信"); got != "116.228.88.45" {
+		t.Fatalf("extractPublicIPFromText(ipip) = %q, want 116.228.88.45", got)
+	}
+	if got := extractPublicIPFromText("Current IP Address: 223.104.68.19"); got != "223.104.68.19" {
+		t.Fatalf("extractPublicIPFromText(oray) = %q, want 223.104.68.19", got)
+	}
+
+	// 6. Campus / Multi-layer LAN blocks outbound ICMP (`192.168.31.1 -> 10.60.0.1 -> 192.168.41.1 -> *`) while Direct TCP is healthy:
+	// MUST NOT misclassify Hop 3 `192.168.41.1` as BGP_IEPL (`IEPL/IPLC Tunnel`) or false-alarm `RealBottleneck=true`!
+	campusBlockedHops := []RouteHop{
+		{Hop: 1, IP: "192.168.31.1", RTTMs: 3.3, LossPct: 0},
+		{Hop: 2, IP: "10.60.0.1", RTTMs: 11.0, LossPct: 66.7},
+		{Hop: 3, IP: "192.168.41.1", RTTMs: 5.0, LossPct: 66.7},
+		{Hop: 4, IP: "*", RTTMs: -1, LossPct: 100},
+	}
+	enCampus, campusGrade, campusNote := EnrichRouteHopsWithTarget(nil, campusBlockedHops, false, "JP", "167.253.156.4", true)
+	if campusGrade == "IEPL/IPLC Tunnel" || campusGrade != "内网屏蔽 ICMP (请看回程)" {
+		t.Fatalf("expected honest campus ICMP-blocked grade, got %q", campusGrade)
+	}
+	if enCampus[2].Backbone == "BGP_IEPL" || enCampus[2].Backbone != "LAN_GW" {
+		t.Fatalf("expected Hop 3 192.168.41.1 classified as LAN_GW, got %+v", enCampus[2])
+	}
+	if enCampus[1].RealBottleneck || enCampus[2].RealBottleneck {
+		t.Fatalf("expected switch rate-limit NOT marked RealBottleneck when DirectTCP is healthy, got hop2=%+v hop3=%+v", enCampus[1], enCampus[2])
+	}
+	if campusNote == "" {
+		t.Fatalf("expected explanatory note when local LAN firewall blocks outbound ICMP")
+	}
+
+	// 7. Parallel `/proc/uptime`-timed `ping-ttl` return sweep truncates at first destination reach & recognizes SoftBank
+	parallelPingRaw := `__TOOL__=ping-ttl
+TTL=1|T0=1000.00|T1=1000.00|PING 116.228.88.45: From 10.91.0.1 icmp_seq=1 Time to live exceeded
+TTL=2|T0=1000.00|T1=1000.01|PING 116.228.88.45: From 61.208.15.1 icmp_seq=1 Time to live exceeded
+TTL=3|T0=1000.00|T1=1000.06|PING 116.228.88.45: From 202.97.90.1 icmp_seq=1 Time to live exceeded
+TTL=4|T0=1000.00|T1=1000.07|64 bytes from 116.228.88.45: icmp_seq=1 ttl=53 time=68.4 ms
+TTL=5|T0=1000.00|T1=1000.07|64 bytes from 116.228.88.45: icmp_seq=1 ttl=53 time=68.6 ms
+`
+	parHops, parTool, err := ParseRemoteReturnOutput(parallelPingRaw)
+	if err != nil || parTool != "ping-ttl" {
+		t.Fatalf("parallel ping-ttl parse failed: err=%v tool=%q", err, parTool)
+	}
+	if len(parHops) != 4 {
+		t.Fatalf("expected parallel ping-ttl to truncate at TTL=4 destination reach, got len=%d (%+v)", len(parHops), parHops)
+	}
+	enPar, parGrade, _ := EnrichRouteHopsWithTarget(nil, parHops, true, "JP", "116.228.88.45", true)
+	if parGrade != "163 + SoftBank" {
+		t.Fatalf("expected return grade '163 + SoftBank', got %q", parGrade)
+	}
+	if enPar[0].BackboneLabel != "机房内网网关" {
+		t.Fatalf("expected return Hop 1 10.91.0.1 labeled '机房内网网关', got %q", enPar[0].BackboneLabel)
+	}
+
+	// 8. RPING direct kernel RTT avoids 60ms subshell fork delay, and BGP batch metadata synthesizes ActualLine verdict
+	rpingRaw := `__TOOL__=ping-ttl
+TTL=1|T0=1000.00|T1=1000.06|From 10.91.0.1 icmp_seq=1 Time to live exceeded|RPING=64 bytes from 10.91.0.1: icmp_seq=1 ttl=64 time=0.45 ms
+TTL=2|T0=1000.00|T1=1000.06|From 203.198.84.254 icmp_seq=1 Time to live exceeded|RPING=64 bytes from 203.198.84.254: icmp_seq=1 ttl=63 time=1.8 ms
+TTL=3|T0=1000.00|T1=1000.07|From 223.120.2.6 icmp_seq=1 Time to live exceeded|RPING=64 bytes from 223.120.2.6: icmp_seq=1 ttl=60 time=6.2 ms
+TTL=4|T0=1000.00|T1=1000.09|64 bytes from 120.235.59.18: icmp_seq=1 ttl=51 time=24.6 ms|RPING=
+`
+	rpHops, _, err := ParseRemoteReturnOutput(rpingRaw)
+	if err != nil || len(rpHops) != 4 {
+		t.Fatalf("expected 4 RPING hops, got err=%v len=%d", err, len(rpHops))
+	}
+	if rpHops[0].RTTMs > 2.0 || rpHops[1].RTTMs != 1.8 || rpHops[2].RTTMs != 6.2 {
+		t.Fatalf("expected true kernel RPING RTTs (0.5 / 1.8 / 6.2ms), got %+v", rpHops)
+	}
+
+	metaMap := map[string]ipMetaInfo{
+		"120.235.59.18": {Status: "success", Query: "120.235.59.18", CountryCode: "CN", ISP: "China Mobile", AS: "AS9808 China Mobile"},
+		"58.152.53.27":  {Status: "success", Query: "58.152.53.27", CountryCode: "HK", ISP: "HKT", Org: "Hong Kong Telecommunications (HKT) Limited", AS: "AS4760 HKT Limited"},
+	}
+	verdict := synthesizeActualLineVerdict(
+		RouteTraceResult{
+			OutboundGrade: "直连可达 (内网拦截中间跳)",
+			ReturnGrade:   "CMI + HKT",
+			DirectRTTMs:   25,
+		},
+		"120.235.59.18",
+		"58.152.53.27",
+		metaMap,
+	)
+	if !strings.Contains(verdict, "中国移动 (AS9808)") || !strings.Contains(verdict, "CMI + HKT") || !strings.Contains(verdict, "25ms") {
+		t.Fatalf("unexpected synthesized actual line verdict: %q", verdict)
+	}
 }

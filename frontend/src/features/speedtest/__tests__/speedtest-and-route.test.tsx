@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentMessageList } from '@/features/agent/AgentMessageList';
@@ -59,18 +59,29 @@ describe('Unified Panel · Side-by-Side Two-Column Speedtest & Route Workbench',
     expect(screen.getByTestId('panel-col-speedtest')).toBeInTheDocument();
     expect(screen.getByTestId('panel-col-routetrace')).toBeInTheDocument();
 
-    // 2. Default Single annotation badge & ready state
-    const singleBadge = screen.getByTestId('speedtest-default-single-badge');
-    expect(singleBadge.textContent).toContain('单线程');
+    // 2. Decorative header remark pills are omitted while Single mode & live controls remain intact
+    expect(screen.queryByTestId('speedtest-default-single-badge')).not.toBeInTheDocument();
+    expect(container.textContent).not.toContain('真实暴露跨海丢包');
+    expect(container.textContent).not.toContain('零流量损耗 (<50 KB)');
+    expect(screen.getByTestId('speedtest-mode-single').textContent).toContain('单线程');
 
     await waitFor(() => {
       expect(screen.getByTestId('speedtest-start-btn')).not.toBeDisabled();
       expect(screen.getByTestId('routetrace-start-btn')).not.toBeDisabled();
     });
+    const leftCol = screen.getByTestId('panel-col-speedtest');
+    expect(within(leftCol).queryByText('自建协议节点')).not.toBeInTheDocument();
+    expect(within(leftCol).queryByText('外部订阅节点')).not.toBeInTheDocument();
+    expect(within(leftCol).queryByText('链式代理出口')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('speedtest-nodes-comparison-table')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unified-target-select')).not.toBeInTheDocument();
 
-    // 3. Switch to Scheduled Plans sub-tab (unified Flow v2 Cron)
+    // 3. Switch to Scheduled Plans sub-tab (unified Flow v2 Cron) — header has no decorative remark pill
     fireEvent.click(screen.getByTestId('speedtest-tab-schedules'));
-    expect(await screen.findByTestId('speedtest-schedules-panel')).toBeInTheDocument();
+    const schedulesPanel = await screen.findByTestId('speedtest-schedules-panel');
+    expect(schedulesPanel).toBeInTheDocument();
+    expect(schedulesPanel.textContent).not.toContain('默认 Single 单线程 + 月流量');
+    expect(schedulesPanel.textContent).not.toContain('零独立守护冲突');
 
     // 4. Switch to Two-Column History & Logs sub-tab
     fireEvent.click(screen.getByTestId('speedtest-tab-logs'));
@@ -89,10 +100,13 @@ describe('Unified Panel · Side-by-Side Two-Column Speedtest & Route Workbench',
       <SpeedtestWorkbench locale="zh-CN" onAskAgent={onAskAgent} />,
     );
 
-    // Select a Bare Host pill ("裸机未装节点") from the Unified Target Bar
-    const bareBadges = await screen.findAllByText('裸机未装节点');
-    expect(bareBadges.length).toBeGreaterThan(0);
-    const bareTargetBtn = bareBadges[0].closest('button');
+    // Select a Bare Host chip from the streamlined Unified Target Bar
+    await waitFor(() => {
+      expect(
+        container.querySelectorAll('button[data-target-kind="bare_host"]').length,
+      ).toBeGreaterThan(0);
+    });
+    const bareTargetBtn = container.querySelector('button[data-target-kind="bare_host"]');
     expect(bareTargetBtn).not.toBeNull();
     fireEvent.click(bareTargetBtn!);
 

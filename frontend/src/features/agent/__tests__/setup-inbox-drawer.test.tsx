@@ -298,6 +298,7 @@ describe('P2.5 SetupInboxBar, InlineSetupWizardCard, Real AgentDrawer Reuse & Bu
 
     // #77-1: Expired non-builtin connector MUST be in Todo section, NEVER Ready
     const todoSec = within(popover).getByTestId('setup-inbox-todo-section');
+    expect(todoSec.textContent).not.toContain('自带分步获取密钥引导');
     const readySec = within(popover).getByTestId('setup-inbox-ready-section');
     const expiredCard = within(todoSec).getByTestId('setup-inbox-todo-cloudflare-2');
     expect(expiredCard.textContent).toContain('独立多账号');
@@ -641,7 +642,9 @@ describe('P2.5 SetupInboxBar, InlineSetupWizardCard, Real AgentDrawer Reuse & Bu
       </TooltipProvider>,
     );
 
-    expect(screen.getByTestId('agent-system-init-card')).toHaveAttribute('data-llm-ready', 'true');
+    const initCard = screen.getByTestId('agent-system-init-card');
+    expect(initCard).toHaveAttribute('data-llm-ready', 'true');
+    expect(initCard.textContent).not.toContain('只读体检 · 0 Token');
     expect(screen.getByTestId('inline-setup-wizard-card')).toHaveAttribute(
       'data-target-id',
       'cloudflare',

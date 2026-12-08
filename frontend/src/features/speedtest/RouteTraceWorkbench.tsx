@@ -16,6 +16,7 @@ import { stripCjkInMono, translate } from '@/lib/i18n';
 import { isZhLocale } from '@/lib/runbook-utils';
 import type {
   RouteHopDTO,
+  RouteProbeSource,
   RouteTargetDTO,
   RouteTraceProgress,
   RouteTraceRunDTO,
@@ -49,6 +50,7 @@ export function RouteTraceColumn({
   );
 
   const [viewMode, setViewMode] = useState<RouteTraceViewMode>(initialView);
+  const [probeSource, setProbeSource] = useState<RouteProbeSource>('auto_public');
   const [maskHomeIp, setMaskHomeIp] = useState<boolean>(true);
   const [running, setRunning] = useState<boolean>(false);
   const [liveProgress, setLiveProgress] = useState<RouteTraceProgress | null>(null);
@@ -68,8 +70,17 @@ export function RouteTraceColumn({
       setViewMode('outbound');
     }
     void SpeedtestApi.listRouteTraceRuns(selectedTarget.targetId, '', 5)
-      .then((list) => {
-        setLatestRun(list[0] ?? null);
+      .then(async (list) => {
+        if (list.length > 0) {
+          setLatestRun(list[0]);
+          return;
+        }
+        if (selectedTarget.hostId && selectedTarget.hostId !== selectedTarget.targetId) {
+          const hostList = await SpeedtestApi.listRouteTraceRuns(selectedTarget.hostId, '', 5);
+          setLatestRun(hostList[0] ?? null);
+          return;
+        }
+        setLatestRun(null);
       })
       .catch(() => {});
   }, [selectedTarget, viewMode]);
@@ -120,6 +131,57 @@ export function RouteTraceColumn({
   const detourAnomaly =
     (running && activeTraceProgress?.detourAnomaly) || latestRun?.detourAnomaly || '';
 
+  const summaryRaw =
+    (running && activeTraceProgress?.summary) || latestRun?.summary || '';
+
+  const actualLineVerdict = useMemo(() => {
+    if (summaryRaw.includes('ActualLine=')) {
+      const seg = summaryRaw
+        .split('|')
+        .map((s) => s.trim())
+        .find((s) => s.startsWith('ActualLine='));
+      if (seg) {
+        return seg.slice('ActualLine='.length).trim();
+      }
+    }
+    // Synthesize human verdict for historical runs before ActualLine= was persisted
+    const cleanGrade = (g: string) =>
+      g &&
+      g !== 'UNKNOWN' &&
+      g !== 'UNAVAILABLE' &&
+      g !== 'NO_SSH' &&
+      g !== 'SSH_ERROR' &&
+      !g.includes('内网') &&
+      !g.includes('屏蔽') &&
+      !g.includes('受限') &&
+      !g.includes('待检测');
+    if (cleanGrade(returnGrade) && cleanGrade(outboundGrade) && returnGrade !== outboundGrade) {
+      return isZh
+        ? `去程 ${outboundGrade} / 回程 ${returnGrade}${directRtt > 0 ? ` · 直连 ${directRtt}ms` : ''}`
+        : `Out ${outboundGrade} / Return ${returnGrade}${directRtt > 0 ? ` · Direct ${directRtt}ms` : ''}`;
+    }
+    if (cleanGrade(returnGrade)) {
+      return isZh
+        ? `实测主干：${returnGrade}${directRtt > 0 ? ` · 本机直连 ${directRtt}ms` : ''}`
+        : `Verified Carrier: ${returnGrade}${directRtt > 0 ? ` · Direct ${directRtt}ms` : ''}`;
+    }
+    if (cleanGrade(outboundGrade) && outboundGrade !== 'BGP Direct') {
+      return isZh
+        ? `实测主干：${outboundGrade}${directRtt > 0 ? ` · 本机直连 ${directRtt}ms` : ''}`
+        : `Verified Carrier: ${outboundGrade}${directRtt > 0 ? ` · Direct ${directRtt}ms` : ''}`;
+    }
+    return '';
+  }, [summaryRaw, returnGrade, outboundGrade, directRtt, isZh]);
+
+  const outboundRelayNote = useMemo(() => {
+    if (!summaryRaw.includes('OutboundRelay=')) return '';
+    const seg = summaryRaw
+      .split('|')
+      .map((s) => s.trim())
+      .find((s) => s.startsWith('OutboundRelay='));
+    return seg ? seg.slice('OutboundRelay='.length).trim() : '';
+  }, [summaryRaw]);
+
   const coppFakeLossCount = useMemo(
     () => [...outboundHops, ...returnHops].filter((h) => h.icmpRateLimited).length,
     [outboundHops, returnHops],
@@ -133,6 +195,7 @@ export function RouteTraceColumn({
       const res = await SpeedtestApi.runRouteTrace({
         targetType: selectedTarget.targetType,
         targetId: selectedTarget.targetId,
+        probeSource,
         outboundOnly: viewMode === 'outbound' || !selectedTarget.canReturn,
         returnOnly: viewMode === 'return' && selectedTarget.canReturn,
       });
@@ -191,13 +254,6 @@ export function RouteTraceColumn({
               'Real Outbound & Return Route Trace',
             )}
           </h2>
-          <Badge variant="neutral" className="text-[10px]">
-            {t(
-              'core.routetrace.zeroTrafficBadge',
-              '零流量损耗 (<50 KB) · 支持裸机主机与节点入口',
-              'Zero-Traffic (<50 KB) · Bare Host & Node Entry Ready',
-            )}
-          </Badge>
         </div>
 
         <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--rh-text-secondary)]">
@@ -211,52 +267,87 @@ export function RouteTraceColumn({
         </label>
       </div>
 
-      {errorMsg && <Alert variant="danger">{errorMsg}</Alert>}
+      {(errorMsg || latestRun?.error) && (
+        <Alert variant="warning" className="text-[11.5px]">
+          {errorMsg || latestRun?.error}
+        </Alert>
+      )}
 
       {/* Controls Row */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div
-          className="inline-flex flex-wrap rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] p-0.5"
-          role="group"
-          aria-label="Trajectory direction view"
-        >
-          <button
-            type="button"
-            onClick={() => setViewMode('dual')}
-            data-testid="routetrace-view-dual"
-            className={`rounded-[3px] px-2 py-1 text-[11px] font-medium ${
-              viewMode === 'dual'
-                ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
-                : 'text-[var(--rh-text-muted)]'
-            }`}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            className="inline-flex flex-wrap rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] p-0.5"
+            role="group"
+            aria-label="Trajectory direction view"
           >
-            {isZh ? '去回程对比' : 'Dual Trace'}
-          </button>
-          <button
-            type="button"
-            disabled={!selectedTarget?.canReturn}
-            onClick={() => setViewMode('return')}
-            data-testid="routetrace-view-return"
-            className={`rounded-[3px] px-2 py-1 text-[11px] font-medium disabled:opacity-40 ${
-              viewMode === 'return'
-                ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
-                : 'text-[var(--rh-text-muted)]'
-            }`}
+            <button
+              type="button"
+              onClick={() => setViewMode('dual')}
+              data-testid="routetrace-view-dual"
+              className={`rounded-[3px] px-2 py-1 text-[11px] font-medium ${
+                viewMode === 'dual'
+                  ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                  : 'text-[var(--rh-text-muted)]'
+              }`}
+            >
+              {isZh ? '去回程对比' : 'Dual Trace'}
+            </button>
+            <button
+              type="button"
+              disabled={!selectedTarget?.canReturn}
+              onClick={() => setViewMode('return')}
+              data-testid="routetrace-view-return"
+              className={`rounded-[3px] px-2 py-1 text-[11px] font-medium disabled:opacity-40 ${
+                viewMode === 'return'
+                  ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                  : 'text-[var(--rh-text-muted)]'
+              }`}
+            >
+              {isZh ? '仅回程' : 'Return'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('outbound')}
+              data-testid="routetrace-view-outbound"
+              className={`rounded-[3px] px-2 py-1 text-[11px] font-medium ${
+                viewMode === 'outbound'
+                  ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                  : 'text-[var(--rh-text-muted)]'
+              }`}
+            >
+              {isZh ? '仅去程' : 'Outbound'}
+            </button>
+          </div>
+
+          <select
+            value={probeSource}
+            onChange={(e) => setProbeSource(e.target.value as RouteProbeSource)}
+            aria-label={isZh ? '去回程监测节点来源' : 'Route probe source'}
+            data-testid="routetrace-probe-source-select"
+            title={
+              isZh
+                ? '默认像 itdog / ping.pe 一样直接从全国公网监测节点发包，彻底避开本机多层内网与代理驱动拦截；也可切换三网公网节点或本机直发'
+                : 'Dispatch from nationwide public carrier monitoring probes (like itdog / ping.pe) or local NIC'
+            }
+            className="h-7 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-canvas)] px-2 text-[11px] text-[var(--rh-text-primary)]"
           >
-            {isZh ? '仅回程' : 'Return'}
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('outbound')}
-            data-testid="routetrace-view-outbound"
-            className={`rounded-[3px] px-2 py-1 text-[11px] font-medium ${
-              viewMode === 'outbound'
-                ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
-                : 'text-[var(--rh-text-muted)]'
-            }`}
-          >
-            {isZh ? '仅去程' : 'Outbound'}
-          </button>
+            <option value="auto_public">
+              {isZh ? '公网监测点 · 自动同宽带' : 'Public Probe · Auto ISP'}
+            </option>
+            <option value="cm_public">
+              {isZh ? '公网监测点 · 中国移动' : 'Public Probe · China Mobile'}
+            </option>
+            <option value="ct_public">
+              {isZh ? '公网监测点 · 中国电信' : 'Public Probe · China Telecom'}
+            </option>
+            <option value="cu_public">
+              {isZh ? '公网监测点 · 中国联通' : 'Public Probe · China Unicom'}
+            </option>
+            <option value="local_nic">
+              {isZh ? '本机网卡直发' : 'Local NIC Direct'}
+            </option>
+          </select>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -312,6 +403,9 @@ export function RouteTraceColumn({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-[10.5px] text-[var(--rh-text-muted)]">
+          <Badge variant="neutral" className="text-[9.5px]" title={isZh ? '显式绑定本机真实网卡源地址发包，直穿跳过 tun0 / 系统代理' : 'Bound directly to local non-TUN interface'}>
+            {isZh ? '已绕过 TUN 直连' : 'TUN Bypassed'}
+          </Badge>
           {selectedTarget && (
             <span className="mono">
               {stripCjkInMono(`${selectedTarget.address}:${selectedTarget.port}`)}
@@ -329,6 +423,23 @@ export function RouteTraceColumn({
           )}
         </div>
       </div>
+
+      {/* Prominent Actual Carrier Line Verdict Card */}
+      {actualLineVerdict && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-primary)]/30 bg-[var(--rh-bg-subtle)] px-3 py-2 text-[11.5px]"
+          data-testid="routetrace-actual-line-verdict"
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Badge variant="success" className="shrink-0 text-[10px]">
+              {isZh ? '实际跑的线路' : 'Actual Line'}
+            </Badge>
+            <span className="font-semibold text-[var(--rh-text-primary)]">
+              {actualLineVerdict}
+            </span>
+          </div>
+        </div>
+      )}
 
       {detourAnomaly && (
         <Alert variant="warning" className="flex items-center gap-2 text-[11.5px]">
@@ -348,12 +459,20 @@ export function RouteTraceColumn({
         {(viewMode === 'dual' || viewMode === 'outbound' || !selectedTarget?.canReturn) && (
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex items-center justify-between text-[11.5px] font-medium text-[var(--rh-text-primary)]">
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex flex-wrap items-center gap-1.5">
                 <ArrowUpRightIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
                 <span>
-                  {isZh
-                    ? '去程跳点轨迹（本机直连 -> 目标入口）'
-                    : 'Outbound Trajectory (Local NIC -> Target)'}
+                  {outboundRelayNote
+                    ? isZh
+                      ? `去程跳点轨迹（公网监测点: ${outboundRelayNote} -> 目标入口）`
+                      : `Outbound Trajectory (Public Probe: ${outboundRelayNote} -> Target)`
+                    : probeSource === 'local_nic'
+                      ? isZh
+                        ? '去程跳点轨迹（本机直连 -> 目标入口）'
+                        : 'Outbound Trajectory (Local NIC -> Target)'
+                      : isZh
+                        ? '去程跳点轨迹（公网监测节点 -> 目标入口）'
+                        : 'Outbound Trajectory (Public Probe -> Target)'}
                 </span>
               </span>
               <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">

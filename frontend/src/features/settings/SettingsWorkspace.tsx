@@ -892,14 +892,9 @@ export function SettingsWorkspace({
 
       <div className="rh-center">
         <div className="rh-pane-header">
-          <div className="flex items-center gap-2">
-            <h1 className="m-0 text-[14px] font-semibold text-[var(--rh-text-primary)]">
-              {t(`core.settings.tab.${activeTab}`)}
-            </h1>
-            <Badge variant="neutral" className="mono">
-              settings.json
-            </Badge>
-          </div>
+          <h1 className="m-0 text-[14px] font-semibold text-[var(--rh-text-primary)]">
+            {t(`core.settings.tab.${activeTab}`)}
+          </h1>
 
           <Tabs
             value={viewMode}

@@ -649,6 +649,10 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
       expect(screen.getByTestId('proxy-tools-section-network')).toBeInTheDocument();
       expect(screen.getByTestId('proxy-tools-section-routehelm')).toBeInTheDocument();
     });
+    const toolsView = screen.getByTestId('proxy-view-tools');
+    expect(toolsView.textContent).not.toContain('RFC 5780');
+    expect(toolsView.textContent).not.toContain('SimulateRoute');
+    expect(toolsView.textContent).not.toContain('自动同步');
 
     fireEvent.click(screen.getByTestId('proxy-tools-check-btn'));
     await waitFor(() => {

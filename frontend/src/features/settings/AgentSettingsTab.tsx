@@ -2,7 +2,6 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   CpuIcon,
-  KeyRoundIcon,
   Loader2,
   PencilIcon,
   PlusIcon,
@@ -543,11 +542,7 @@ export function AgentSettingsTab({
           </Table>
 
           {/* Add / Edit Provider + Vault API Key Binding */}
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <Badge variant="neutral">
-              <KeyRoundIcon className="h-3 w-3" />
-              {t('core.agent.vaultHandlesOnly')}
-            </Badge>
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
               size="xs"
               variant="outline"
@@ -860,7 +855,6 @@ export function AgentSettingsTab({
       <Card>
         <CardHeader>
           <CardTitle>{t('core.agent.autonomy')}</CardTitle>
-          <Badge variant="warning">{t('core.agent.hitlGated')}</Badge>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1 text-[12px] text-[var(--rh-text-secondary)]">
@@ -949,7 +943,6 @@ export function AgentSettingsTab({
               {activeCapCount}/{totalCapCount}
             </Badge>
           </div>
-          <Badge variant="primary">{t('core.agent.manualGuard')}</Badge>
         </CardHeader>
         <CardContent className="grid grid-cols-1 gap-2.5 @[560px]:grid-cols-2">
           {CAPABILITY_ITEMS.map((item) => {

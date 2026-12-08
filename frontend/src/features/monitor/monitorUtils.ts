@@ -524,12 +524,17 @@ export function buildMonitorFleet(params: {
 
   for (const h of hosts) {
     if (panelByHostId.has(h.id)) continue;
-    const found = validPanelServers.find(
-      (srv) =>
-        !matchedServerIds.has(srv.serverId) &&
-        ((srv.name && srv.name.toLowerCase() === h.name.toLowerCase()) ||
-          (srv.ip && srv.ip === h.host)),
-    );
+    const hName = h.name.trim().toLowerCase();
+    const hHost = h.host.trim().toLowerCase();
+    const found = validPanelServers.find((srv) => {
+      if (matchedServerIds.has(srv.serverId)) return false;
+      const srvName = (srv.name ?? '').trim().toLowerCase();
+      const srvIp = (srv.ip ?? '').trim().toLowerCase();
+      return (
+        (Boolean(srvName) && Boolean(hName) && srvName === hName) ||
+        (Boolean(srvIp) && Boolean(hHost) && srvIp === hHost)
+      );
+    });
     if (found) {
       panelByHostId.set(h.id, found);
       matchedServerIds.add(found.serverId);

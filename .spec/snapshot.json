@@ -185,10 +185,11 @@
         "F_UI_POLISH_V2",
         "F_WF_BLOCKS_27",
         "F_WF_CANVAS_INSPECTOR",
-        "F_WF_MULTIHOST_RESCUE"
+        "F_WF_MULTIHOST_RESCUE",
+        "F_WF_PLUGGABLE_SINGBOX_DEPLOY"
       ],
       "created_at": "2026-11-27T20:53:25.317Z",
-      "updated_at": "2026-12-02T18:39:15.222Z"
+      "updated_at": "2026-12-08T14:11:20.706Z"
     },
     {
       "id": "S_WORKFLOW_HUB",
@@ -199,10 +200,11 @@
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
         "F_WF_BLOCKS_27",
-        "F_WF_HUB_CRON"
+        "F_WF_HUB_CRON",
+        "F_WF_PLUGGABLE_SINGBOX_DEPLOY"
       ],
       "created_at": "2026-11-27T20:53:25.317Z",
-      "updated_at": "2026-12-02T18:39:15.223Z"
+      "updated_at": "2026-12-08T14:11:21.095Z"
     },
     {
       "id": "S_SETTINGS_APPEARANCE",
@@ -277,13 +279,14 @@
       "prototype": ".spec/prototypes/subscription-v2/",
       "figma_url": "https://www.figma.com/design/Emiu6US9OLUr1oeDoVMa2n",
       "features": [
+        "F_SUB_IPQUALITY_GRADING",
         "F_SUB_PUBLISH_DELIVERY",
         "F_SUB_ROUTING_COMPILER",
         "F_SUB_STORE_PARSER",
         "F_UI_POLISH_V2"
       ],
       "created_at": "2026-11-30T22:37:50.039Z",
-      "updated_at": "2026-12-04T19:47:33.208Z"
+      "updated_at": "2026-12-08T14:11:32.552Z"
     },
     {
       "id": "S_PROXY_CLIENT",
@@ -823,6 +826,37 @@
       "feat_hash": "9b1724f4f01695e2",
       "created_at": "2026-12-07T19:49:16.810Z",
       "updated_at": "2026-12-07T19:49:16.810Z"
+    },
+    {
+      "id": "F_WF_PLUGGABLE_SINGBOX_DEPLOY",
+      "parent_id": "M_WORKFLOW",
+      "title": "可插拔三协议 sing-box 分步部署器、全系 Linux 自适应与存量归属保护",
+      "rule": "基于 arrake0101/singbox-deploy 分步架构统一上线流程，支持默认单勾 AnyTLS-Reality 及按需选装 VLESS-Reality、自签证书版 Hysteria2，并自适应全系 Linux 主机与存量归属保护。\n\n### 业务场景与交互流程\n- 合并原有重复的四步与五步上线模板为唯一全透明可编辑分步脚本上线流程；用户在流程内联参数栏按需勾选部署协议（默认仅勾选 `AnyTLS-Reality`，可自由加勾 `VLESS-Reality` 与免域名自签证书版 `Hysteria2`），切换勾选仅更新主机绑定参数而不污染流程 `codeDigest`。\n- 点开部署步骤可在 740px 多文件弹窗内直接审阅或编辑清晰拆分的脚本与协议入站模板；遇到非本项目安装的存量 `/etc/sing-box/config.json` 或外部服务文件时立即挂起保护现场，由用户选择「只读解析并导入存量节点」或「完整备份至 `/var/backups/` 后按当前勾选重装」。\n\n### 核心设计机制\n- **全系 Linux 三层自适应与零越界准则**：不绑死发行版名称，核心二进制按 `glibc -> musl -> 官方纯静态通用包`（全部强校验固定 SHA-256 并实测 `version` 可执行）自动回退；服务按实际运行中的 `systemd / OpenRC / 受控 PID 守护` 注册（严禁 `pkill` 盲杀、严禁篡改系统防火墙与 `sysctl`，检测到 `ufw/firewalld` 未放行端口时输出只读告警提示）；第 2 步统一执行真实隐私模式 `IPQuality`（修复 HTTP 403 误判解锁缺陷）。\n- **分协议按需拼装、核心原生自签证书与套接字真归属核验**：兼容 `singbox-manual-v1/v2` 凭据格式，老机器重跑或增减协议原样复用既有密钥；勾选 `Hysteria2` 时直接通过核心原生 `sing-box generate tls-keypair -m 120` 生成 10 年期 `0600` 自签证书（零 `openssl` 外部依赖）；启动前检查端口冲突、启动后通过 `/proc/<pid>/fd` Socket Inode 精确核验 TCP（`/proc/net/tcp`）与 UDP（`/proc/net/udp`）监听归属并在 1 秒后二次复查防秒退；最后经 `$RH_SECRETS_FILE` 与通用 `endpoints` 数组驱动本机受管 `sing-box` 真测速验通。\n\n### 确定性验收规则与异常边界\n1. 仅勾选 `AnyTLS-Reality` 时服务端仅生成单个入站并监听单端口；加勾 `Hysteria2` 时零 `openssl` 生成自签证书且通过 `/proc/net/udp` 进程级归属核验与本机受管 `sing-box` 公钥证书钉扎真测速；纯 TCP NAT 端口环境下勾选 `Hysteria2` 在前置检查阶段显式拦截提示。\n2. 在已有 `singbox-manual-v1` 老凭据主机上重跑或增配协议时原有密码、UUID 与 Reality 密钥 100% 保持不变；遇到无匹配凭据的外部 `sing-box` 配置或外部占用端口时原进程与原配置文件零篡改。",
+      "deps": [
+        "F_SINGBOX_MANAGED_KERNEL",
+        "F_WF_MULTIHOST_RESCUE"
+      ],
+      "plan": "active",
+      "verify_cmd": "go test -race -count=1 ./internal/flow/... ./internal/probe/... ./internal/app/...",
+      "feat_hash": "4681cadf7f9d75f8",
+      "created_at": "2026-12-08T14:11:20.156Z",
+      "updated_at": "2026-12-08T14:11:20.156Z"
+    },
+    {
+      "id": "F_SUB_IPQUALITY_GRADING",
+      "parent_id": "M_SUBSCRIPTION",
+      "title": "基于 IPQuality 的可配置节点自动分级规则卡与严选候选确认入池",
+      "rule": "打通全协议通用上线入池桥接，并在分流策略页提供基于 IPQuality 的可视化自动分级规则卡与严选候选人工确认保护。\n\n### 业务场景与交互流程\n- 在「节点与订阅 -> 分流策略」新增直观的「自建节点 IP 自动分级规则」卡片，支持基于 `IPQuality` 检测结果调整三档规则：严选候选线（允许的 IP 属性如家宽/原生商宽、风控分上限、0 黑名单与 Claude 解锁）、`AI` 组线（风控分上限与主流 AI 解锁）以及高风控/AI 受限自动降级目标（`日常` 或 `下载` 组）。\n- 新机上线或点击「保存并重算未锁定节点」时，达到严选条件的节点默认安全归入 `AI` 组并在节点池点亮「达标可升严选」提示，用户点击确认后才晋升并锁定至 `Claude 严选`；高风控机房广播节点自动降级至 `日常/下载` 组，绝不混入 `AI` 组；所有人工手动锁过档位（`tier_locked = 1`）的节点一律跳过不覆盖。\n\n### 核心设计机制\n- **通用协议入池契约**：升级 `UpsertFlowNode` 与 `SelfHostedNodeSpec` 支持通用 `endpoints` 协议清单（覆盖 `AnyTLS-Reality`、`VLESS-Reality`、`Hysteria2` 自签证书公钥钉扎/指纹校验及任意标准分享链接扩展），并在 `sing-box` 与 `Clash/Mihomo` 双编译器中自动注入自签证书校验参数（免域名且防中间人）。\n- **确定性纯函数分级器**：基于主机最新 `IPQualityReport` 执行可配置分级求值，输出目标 `tier`、命中原因摘要与 `strictCandidate` 标记，持久化于分流配置并支持无重测历史即时重算。\n\n### 确定性验收规则与异常边界\n1. `UpsertFlowNode` 准确注册单选或多选的 `AnyTLS-Reality`、`VLESS-Reality`、`Hysteria2` 节点并完成双格式订阅编译；高风控（如分数 `>= 60`）节点自动降级入 `日常/下载` 组，不再硬编码塞入 `AI` 组。\n2. 满足严选规则的新节点初始 `tier` 严格为 `quality` 且 `strictCandidate = true`，未经用户二次确认前绝不自动进入 `strict`；执行一键重算时 `tier_locked = 1` 的节点档位 100% 不变。",
+      "deps": [
+        "F_SUB_ROUTING_COMPILER",
+        "F_SUB_STORE_PARSER",
+        "F_WF_PLUGGABLE_SINGBOX_DEPLOY"
+      ],
+      "plan": "active",
+      "verify_cmd": "go test -race -count=1 ./internal/subscription/... ./internal/app/... && npm --prefix frontend run test -- --run src/features/subscription",
+      "feat_hash": "992f69a441368730",
+      "created_at": "2026-12-08T14:11:20.448Z",
+      "updated_at": "2026-12-08T14:11:20.448Z"
     }
   ],
   "flows": [

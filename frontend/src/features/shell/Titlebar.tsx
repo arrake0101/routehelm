@@ -2,7 +2,6 @@ import {
   BotIcon,
   CheckIcon,
   ChevronDownIcon,
-  FolderOpenIcon,
   GlobeIcon,
   Maximize2Icon,
   MinusIcon,
@@ -22,7 +21,7 @@ import {
   MenuTrigger,
 } from '@/components/ui';
 import { detectRuntimeMode } from '@/lib/bridge';
-import { hasCjk, stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
+import { stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
 import type { ProxyRuntimeStatus } from '@/lib/proxy-types';
 import { TitlebarProxyChip } from '@/features/proxy/TitlebarProxyChip';
 
@@ -31,15 +30,8 @@ const FALLBACK_LOCALES: LocaleInfo[] = [
   { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
 ];
 
-export interface TitlebarFlowDirBadge {
-  label: string;
-  title?: string;
-  onClick: () => void;
-}
-
 export interface TitlebarProps {
   breadcrumb: string;
-  flowDirBadge?: TitlebarFlowDirBadge | null;
   proxyStatus?: ProxyRuntimeStatus | null;
   setupInboxSlot?: React.ReactNode;
   effectiveMode: 'light' | 'dark';
@@ -61,7 +53,6 @@ export interface TitlebarProps {
 
 function TitlebarImpl({
   breadcrumb,
-  flowDirBadge = null,
   proxyStatus = null,
   setupInboxSlot = null,
   effectiveMode,
@@ -137,21 +128,6 @@ function TitlebarImpl({
           <PanelLeftIcon className="h-3.5 w-3.5" />
         </Button>
         <span className="rh-titlebar-crumb">{breadcrumb}</span>
-        {flowDirBadge && (
-          <button
-            type="button"
-            onClick={flowDirBadge.onClick}
-            title={flowDirBadge.title || flowDirBadge.label}
-            aria-label={flowDirBadge.title || flowDirBadge.label}
-            data-testid="titlebar-flow-dir-pill"
-            className="ml-1.5 inline-flex h-[20px] max-w-[340px] cursor-pointer items-center gap-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/80 px-1.5 text-[11px] text-[var(--rh-text-secondary)] transition-colors hover:border-[var(--rh-primary)]/45 hover:text-[var(--rh-text-primary)]"
-          >
-            <FolderOpenIcon className="h-3 w-3 shrink-0 text-[var(--rh-primary)]" />
-            <span className={hasCjk(flowDirBadge.label) ? 'truncate' : 'mono truncate'}>
-              {hasCjk(flowDirBadge.label) ? flowDirBadge.label : stripCjkInMono(flowDirBadge.label)}
-            </span>
-          </button>
-        )}
       </div>
 
       {/* Wails drag region strictly restricted to empty center spacer */}

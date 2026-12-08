@@ -473,6 +473,11 @@ export interface RunRouteTraceInput {
      */
     "targetType"?: string;
     "targetId": string;
+
+    /**
+     * "auto_public" (default) | "cm_public" | "ct_public" | "cu_public" | "local_nic"
+     */
+    "probeSource"?: string;
     "outboundOnly"?: boolean;
     "returnOnly"?: boolean;
     "toolCallId"?: string;

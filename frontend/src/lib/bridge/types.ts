@@ -87,7 +87,11 @@ export interface PhysicalDirectResult {
   physicalDirectRttMs: number;
   physicalNicName?: string;
   physicalLocalIp?: string;
+  targetHost?: string;
+  targetPort?: number;
+  resolvedIp?: string;
   tunBypassVerified?: boolean;
+  errorCode?: string;
   physicalDirectError?: string;
   probedAt?: string;
 }

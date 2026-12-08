@@ -4,12 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"regexp"
 	"runtime"
@@ -98,6 +101,7 @@ type RouteTraceRequest struct {
 	TargetRegion  string
 	HostID        string
 	PreferredNIC  string
+	ProbeSource   string // "auto_public" (default, like itdog/ping.pe) | "cm_public" | "ct_public" | "cu_public" | "local_nic"
 	MaxHops       int
 	OutboundOnly  bool
 	ReturnOnly    bool
@@ -190,31 +194,93 @@ func RunRouteTrace(ctx context.Context, req RouteTraceRequest) (RouteTraceResult
 		out.PhysicalIP = localIP.String()
 	}
 
-	// Quick physical direct TCP RTT baseline
+	// Quick physical direct TCP RTT baseline (also resolves DDNS/domains via physical-NIC DoH bypassing TUN any:53 hijack)
 	directProbe := ProbePhysicalDirectTCP(ctx, cleanHost, port, req.PreferredNIC)
 	if directProbe.PhysicalDirectReachable && directProbe.PhysicalDirectRttMs > 0 {
 		out.DirectRTTMs = directProbe.PhysicalDirectRttMs
 	}
+	if out.PhysicalNIC == "" && directProbe.PhysicalNicName != "" {
+		out.PhysicalNIC = directProbe.PhysicalNicName
+	}
+	if localIP == nil && directProbe.PhysicalLocalIP != "" {
+		if pip := net.ParseIP(directProbe.PhysicalLocalIP); pip != nil {
+			localIP = pip
+			out.PhysicalIP = pip.String()
+		}
+	}
 
-	resolvedIP := resolveDirectTargetHostIP(ctx, cleanHost, localIP)
+	resolvedIP := ""
+	if dip := net.ParseIP(strings.TrimSpace(directProbe.ResolvedIP)); dip != nil && !IsFakeIP(dip) {
+		resolvedIP = dip.String()
+	}
+	if resolvedIP == "" {
+		resolvedIP = resolveDirectTargetHostIP(ctx, cleanHost, localIP)
+	}
 	if resolvedIP == "" {
 		resolvedIP = cleanHost
 	}
 	out.ResolvedIP = resolvedIP
 
-	// 1. Outbound Trace (Local Physical NIC -> Target)
+	// Discover real local broadband public IP & carrier upfront
+	var rawHomeIP string
+	var homeMeta ipMetaInfo
+	if localIP != nil && !localIP.IsLoopback() {
+		rawHomeIP, _ = detectLocalBroadbandPublicIP(ctx, localIP, req.SSHClient, req.RemoteExec)
+		if rawHomeIP != "" {
+			out.HomeEgressIP = MaskEndpointIP(rawHomeIP)
+			hm := lookupBatchIPMetaBounded(ctx, localIP, []string{rawHomeIP})
+			homeMeta = hm[rawHomeIP]
+		}
+	}
+
+	probeSrc := strings.ToLower(strings.TrimSpace(req.ProbeSource))
+	if probeSrc == "" {
+		probeSrc = "auto_public"
+	}
+
+	// 1. Outbound Trace:
+	// Default ("auto_public" / "cm_public" / "ct_public" / "cu_public") dispatches directly from clean nationwide
+	// public monitoring servers (just like itdog.cn / ipip.net / ping.pe — completely bypassing local campus/dorm NAT & local TUN drivers!),
+	// falling back to local physical-NIC traceroute only when `probeSrc == "local_nic"` or target is private/offline.
+	var outboundRelayLabel string
+	directOK := out.DirectRTTMs > 0
 	if !req.ReturnOnly {
 		emit("outbound", 15)
-		outHops, toolUsed, oerr := runLocalOutboundTraceroute(ctx, resolvedIP, localIP, maxHops, func(partial []RouteHop) {
-			enriched, grade, _ := EnrichRouteHops(partial, false, req.TargetRegion)
-			out.OutboundHops = enriched
-			out.OutboundGrade = grade
-			pct := 15 + int(math.Min(40, float64(len(enriched))*2.0))
-			emit("outbound", pct)
-		})
+		var (
+			outHops  []RouteHop
+			toolUsed string
+			oerr     error
+		)
+		if probeSrc != "local_nic" {
+			if pubHops, relayLabel := runDirectPublicProbeTraceroute(ctx, localIP, resolvedIP, probeSrc, homeMeta); len(pubHops) > 0 {
+				outHops = pubHops
+				outboundRelayLabel = relayLabel
+				toolUsed = "public-probe:" + probeSrc
+			}
+		}
+		if len(outHops) == 0 {
+			outHops, toolUsed, oerr = runLocalOutboundTraceroute(ctx, resolvedIP, localIP, maxHops, func(partial []RouteHop) {
+				enriched, grade, _ := EnrichRouteHops(partial, false, req.TargetRegion)
+				out.OutboundHops = enriched
+				out.OutboundGrade = grade
+				pct := 15 + int(math.Min(35, float64(len(enriched))*2.0))
+				emit("outbound", pct)
+			})
+		}
 		out.OutboundTool = toolUsed
+
 		if len(outHops) > 0 {
-			enriched, grade, anomaly := EnrichRouteHops(outHops, false, req.TargetRegion)
+			enriched, grade, anomaly := EnrichRouteHopsWithTarget(ctx, outHops, false, req.TargetRegion, resolvedIP, directOK)
+			if len(enriched) == 1 && enriched[0].IP == resolvedIP && enriched[0].RTTMs >= 0 && enriched[0].RTTMs < 3.5 && out.DirectRTTMs >= 15 {
+				enriched[0].Backbone = "TUN_HIJACK"
+				enriched[0].BackboneLabel = "本机 TUN 拦截"
+				enriched[0].Tier = "warning"
+				grade = "TUN Hijacked (1-Hop)"
+				anomaly = fmt.Sprintf(
+					"本机外部代理 TUN 虚拟网卡拦截了去程 ICMP 探测（物理直连延迟 %dms，但第 1 跳 <3ms 直接伪造目标回包）；请切换为公网监测点模式",
+					out.DirectRTTMs,
+				)
+			}
 			out.OutboundHops = enriched
 			out.OutboundGrade = grade
 			if anomaly != "" {
@@ -225,16 +291,27 @@ func RunRouteTrace(ctx context.Context, req RouteTraceRequest) (RouteTraceResult
 		}
 	}
 
-	// 2. Return Trace (Remote VPS via SSH -> Local Real Broadband Public IP)
+	// 2. Return Trace (Remote VPS via SSH -> Selected Carrier Public Anchor or Local Broadband Public IP)
+	returnTargetIP := selectReturnTargetIP(probeSrc, rawHomeIP, homeMeta)
 	if (req.SSHClient != nil || req.RemoteExec != nil) && !req.OutboundOnly {
 		emit("return", 60)
-		homeIP := detectLocalBroadbandPublicIP(ctx, localIP, req.SSHClient, req.RemoteExec)
-		if homeIP != "" {
-			out.HomeEgressIP = MaskEndpointIP(homeIP)
-			retHops, retTool, rerr := runRemoteSSHReturnTraceroute(ctx, req.SSHClient, req.RemoteExec, homeIP, maxHops)
+		var homeErr error
+		if returnTargetIP == "" {
+			detected, derr := detectLocalBroadbandPublicIP(ctx, localIP, req.SSHClient, req.RemoteExec)
+			homeErr = derr
+			if detected != "" {
+				rawHomeIP = detected
+				hm := lookupBatchIPMetaBounded(ctx, localIP, []string{rawHomeIP})
+				homeMeta = hm[rawHomeIP]
+				returnTargetIP = selectReturnTargetIP(probeSrc, rawHomeIP, homeMeta)
+			}
+		}
+		if returnTargetIP != "" {
+			out.HomeEgressIP = MaskEndpointIP(returnTargetIP)
+			retHops, retTool, rerr := runRemoteSSHReturnTraceroute(ctx, req.SSHClient, req.RemoteExec, returnTargetIP, maxHops)
 			out.ReturnTool = retTool
 			if len(retHops) > 0 {
-				enriched, grade, anomaly := EnrichRouteHops(retHops, true, req.TargetRegion)
+				enriched, grade, anomaly := EnrichRouteHopsWithTarget(ctx, retHops, true, req.TargetRegion, returnTargetIP, directOK)
 				out.ReturnHops = enriched
 				out.ReturnGrade = grade
 				if anomaly != "" {
@@ -244,17 +321,57 @@ func RunRouteTrace(ctx context.Context, req RouteTraceRequest) (RouteTraceResult
 						out.DetourAnomaly = anomaly
 					}
 				}
-			} else if rerr != nil && out.Error == "" {
-				out.Error = fmt.Sprintf("return trace failed: %v", rerr)
+			} else if rerr != nil {
+				out.ReturnGrade = "SSH_ERROR"
+				if out.Error == "" {
+					out.Error = fmt.Sprintf("回程 SSH 探测失败: %v", rerr)
+				}
 			}
 		} else {
 			out.ReturnGrade = "UNAVAILABLE"
+			if homeErr != nil && out.Error == "" {
+				out.Error = fmt.Sprintf("未能识别本机宽带公网 IP 或回程 SSH 不可达: %v", homeErr)
+			}
 		}
 	} else if !req.ReturnOnly {
+		if returnTargetIP != "" {
+			out.HomeEgressIP = MaskEndpointIP(returnTargetIP)
+		}
 		out.ReturnGrade = "NO_SSH"
 	}
 
-	out.Summary = buildRouteTraceSummary(out)
+	// 3. Batch Physical-NIC BGP ASN & Carrier/City Enrichment across Outbound + Return + Origin + Destination
+	effectiveOriginIP := returnTargetIP
+	if effectiveOriginIP == "" {
+		effectiveOriginIP = rawHomeIP
+	}
+	ipMetaMap := lookupBatchIPMetaBounded(ctx, localIP, collectTracePublicIPs(out.OutboundHops, out.ReturnHops, effectiveOriginIP, resolvedIP))
+	if len(ipMetaMap) > 0 {
+		if len(out.OutboundHops) > 0 {
+			applyBatchIPMetaToHops(out.OutboundHops, ipMetaMap)
+			enriched, grade, anomaly := EnrichRouteHopsWithTarget(ctx, out.OutboundHops, false, req.TargetRegion, resolvedIP, directOK)
+			mergeBatchLabelsIntoEnriched(enriched, ipMetaMap, false)
+			out.OutboundHops = enriched
+			if out.OutboundGrade != "TUN Hijacked (1-Hop)" {
+				out.OutboundGrade = grade
+			}
+			if out.DetourAnomaly == "" && anomaly != "" {
+				out.DetourAnomaly = anomaly
+			}
+		}
+		if len(out.ReturnHops) > 0 {
+			applyBatchIPMetaToHops(out.ReturnHops, ipMetaMap)
+			enriched, grade, anomaly := EnrichRouteHopsWithTarget(ctx, out.ReturnHops, true, req.TargetRegion, effectiveOriginIP, directOK)
+			mergeBatchLabelsIntoEnriched(enriched, ipMetaMap, true)
+			out.ReturnHops = enriched
+			out.ReturnGrade = grade
+			if out.DetourAnomaly == "" && anomaly != "" {
+				out.DetourAnomaly = anomaly
+			}
+		}
+	}
+
+	out.Summary = buildRouteTraceSummaryWithMeta(out, effectiveOriginIP, resolvedIP, ipMetaMap, outboundRelayLabel)
 	emit("done", 100)
 	return out, nil
 }
@@ -332,69 +449,126 @@ func MaskEndpointIP(raw string) string {
 	return "*:*"
 }
 
-// detectLocalBroadbandPublicIP discovers the user's real ISP broadband public IP (bypassing system TUN)
-// so the remote VPS can trace the true return route back to the user's city/ISP edge.
-func detectLocalBroadbandPublicIP(ctx context.Context, localPhysicalIP net.IP, sshClient *gossh.Client, remoteExec func(context.Context, string) (string, error)) string {
-	// Method A: Direct physical-NIC HTTP echo against Cloudflare cdn-cgi/trace or checkip.amazonaws.com
-	if localPhysicalIP != nil && !localPhysicalIP.IsLoopback() {
-		dialer := &net.Dialer{
-			Timeout:   2500 * time.Millisecond,
-			LocalAddr: &net.TCPAddr{IP: localPhysicalIP},
+func extractPublicIPFromText(text string) string {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "ip=") {
+		for _, line := range strings.Split(trimmed, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(line), "ip=") {
+				cand := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "ip="))
+				if parsed := net.ParseIP(cand); parsed != nil && !IsNonPublicIP(parsed) {
+					return parsed.String()
+				}
+			}
 		}
+	}
+	if parsed := net.ParseIP(trimmed); parsed != nil && !IsNonPublicIP(parsed) {
+		return parsed.String()
+	}
+	for _, tok := range reIPv4OrV6Token.FindAllString(trimmed, -1) {
+		clean := strings.Trim(tok, ":(),[]")
+		if parsed := net.ParseIP(clean); parsed != nil && !IsNonPublicIP(parsed) {
+			return parsed.String()
+		}
+	}
+	return ""
+}
+
+// detectLocalBroadbandPublicIP discovers the user's real ISP broadband public IP (bypassing system TUN & Fake-IP DNS)
+// so the remote VPS can trace the true return route back to the user's city/ISP edge.
+func detectLocalBroadbandPublicIP(ctx context.Context, localPhysicalIP net.IP, sshClient *gossh.Client, remoteExec func(context.Context, string) (string, error)) (string, error) {
+	var lastErr error
+
+	// Method A: Direct physical-NIC DNS (223.5.5.5 / 119.29.29.29) + physical-NIC HTTP/HTTPS echo
+	// against fast Mainland China & global IP echo services (immune to Fake-IP 198.18.0.x & 1.1.1.1 GFW blocks).
+	if localPhysicalIP != nil && !localPhysicalIP.IsLoopback() {
 		network := "tcp4"
+		echoURLs := []string{
+			"http://4.ipw.cn",
+			"https://4.ipw.cn",
+			"http://myip.ipip.net",
+			"http://ddns.oray.com/checkip",
+			"https://speed.cloudflare.com/cdn-cgi/trace",
+		}
 		if localPhysicalIP.To4() == nil {
 			network = "tcp6"
+			echoURLs = []string{
+				"http://6.ipw.cn",
+				"https://6.ipw.cn",
+				"https://speed.cloudflare.com/cdn-cgi/trace",
+			}
 		}
-		tr := &http.Transport{
-			DisableKeepAlives: true,
-			DialContext: func(dctx context.Context, _, addr string) (net.Conn, error) {
-				return dialer.DialContext(dctx, network, addr)
-			},
-		}
-		client := &http.Client{Transport: tr, Timeout: 3 * time.Second}
-		defer tr.CloseIdleConnections()
 
-		for _, echoURL := range []string{
-			"https://1.1.1.1/cdn-cgi/trace",
-			"https://checkip.amazonaws.com",
-		} {
-			qctx, cancel := context.WithTimeout(ctx, 2800*time.Millisecond)
-			req, err := http.NewRequestWithContext(qctx, http.MethodGet, echoURL, nil)
+		for _, rawURL := range echoURLs {
+			u, err := url.Parse(rawURL)
 			if err != nil {
-				cancel()
 				continue
 			}
-			resp, err := client.Do(req)
+			hostName := u.Hostname()
+			port := u.Port()
+			if port == "" {
+				if u.Scheme == "https" {
+					port = "443"
+				} else {
+					port = "80"
+				}
+			}
+			resolvedHost := resolveDirectTargetHostIP(ctx, hostName, localPhysicalIP)
+			if resolvedHost == "" {
+				continue
+			}
+			dialAddr := net.JoinHostPort(resolvedHost, port)
+			dialer := &net.Dialer{
+				Timeout:   2000 * time.Millisecond,
+				LocalAddr: &net.TCPAddr{IP: localPhysicalIP},
+			}
+			tr := &http.Transport{
+				DisableKeepAlives: true,
+				TLSClientConfig:   &tls.Config{ServerName: hostName},
+				DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+					return dialer.DialContext(dctx, network, dialAddr)
+				},
+			}
+			client := &http.Client{Transport: tr, Timeout: 2300 * time.Millisecond}
+			qctx, cancel := context.WithTimeout(ctx, 2300*time.Millisecond)
+			req, err := http.NewRequestWithContext(qctx, http.MethodGet, rawURL, nil)
 			if err != nil {
 				cancel()
+				tr.CloseIdleConnections()
+				continue
+			}
+			req.Host = hostName
+			req.Header.Set("User-Agent", "curl/8.7.1")
+			resp, err := client.Do(req)
+			if err != nil {
+				lastErr = err
+				cancel()
+				tr.CloseIdleConnections()
 				continue
 			}
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			_ = resp.Body.Close()
 			cancel()
-			text := strings.TrimSpace(string(body))
-			if strings.Contains(text, "ip=") {
-				for _, line := range strings.Split(text, "\n") {
-					if strings.HasPrefix(line, "ip=") {
-						cand := strings.TrimSpace(strings.TrimPrefix(line, "ip="))
-						if parsed := net.ParseIP(cand); parsed != nil && !IsNonPublicIP(parsed) {
-							return parsed.String()
-						}
-					}
-				}
-			} else if parsed := net.ParseIP(text); parsed != nil && !IsNonPublicIP(parsed) {
-				return parsed.String()
+			tr.CloseIdleConnections()
+
+			if ipStr := extractPublicIPFromText(string(body)); ipStr != "" {
+				return ipStr, nil
 			}
 		}
 	}
 
-	// Method B: Fallback to remote SSH_CLIENT peer IP if publicly routable
+	// Method B: Fallback to remote SSH_CLIENT / SSH_CONNECTION peer IP if publicly routable
+	sshProbeCmd := `printf '%s' "${SSH_CLIENT%% *}"; if [ -z "$SSH_CLIENT" ] && [ -n "$SSH_CONNECTION" ]; then printf '%s' "${SSH_CONNECTION%% *}"; fi`
 	if remoteExec != nil {
-		if raw, err := remoteExec(ctx, `printf '%s' "${SSH_CLIENT%% *}"`); err == nil {
-			cand := strings.TrimSpace(raw)
-			if parsed := net.ParseIP(cand); parsed != nil && !IsNonPublicIP(parsed) {
-				return parsed.String()
+		raw, err := remoteExec(ctx, sshProbeCmd)
+		if err == nil {
+			if ipStr := extractPublicIPFromText(raw); ipStr != "" {
+				return ipStr, nil
 			}
+		} else {
+			lastErr = err
 		}
 	}
 	if sshClient != nil {
@@ -403,15 +577,18 @@ func detectLocalBroadbandPublicIP(ctx context.Context, localPhysicalIP net.IP, s
 			defer sess.Close()
 			var buf bytes.Buffer
 			sess.Stdout = &buf
-			if serr := sess.Run(`printf '%s' "${SSH_CLIENT%% *}"`); serr == nil {
-				cand := strings.TrimSpace(buf.String())
-				if parsed := net.ParseIP(cand); parsed != nil && !IsNonPublicIP(parsed) {
-					return parsed.String()
+			if serr := sess.Run(sshProbeCmd); serr == nil {
+				if ipStr := extractPublicIPFromText(buf.String()); ipStr != "" {
+					return ipStr, nil
 				}
+			} else {
+				lastErr = serr
 			}
+		} else {
+			lastErr = err
 		}
 	}
-	return ""
+	return "", lastErr
 }
 
 // ============================================================
@@ -432,6 +609,12 @@ func runLocalOutboundTraceroute(
 	defer cancel()
 
 	if runtime.GOOS == "windows" {
+		// Prefer Win32 IcmpSendEcho2Ex bound directly to physical NIC IPv4 (bypasses TUN without Admin rights & immune to GBK locale).
+		if parsed := net.ParseIP(targetIP); parsed != nil && parsed.To4() != nil {
+			if hops, tool, err := runPlatformPhysicalTraceroute(tctx, targetIP, localIP, maxHops, onPartial); err == nil && len(hops) > 0 {
+				return hops, tool, nil
+			}
+		}
 		args := []string{"-d", "-w", "650", "-h", strconv.Itoa(maxHops), targetIP}
 		cmd := exec.CommandContext(tctx, "tracert", args...)
 		cmd.WaitDelay = 2 * time.Second
@@ -540,18 +723,40 @@ func runRemoteSSHReturnTraceroute(ctx context.Context, client *gossh.Client, rem
 		maxHops = 22
 	}
 
+	// Zero-install remote return trace priority:
+	// 1. nexttrace (rich ASN + ICMP)
+	// 2. mtr -i 0.2 (fast 1.5s ICMP report + ASN)
+	// 3. traceroute -I (ICMP mode; if UDP fallback yields <= 2 hops due to firewall, auto-fallback to parallel ping-ttl!)
+	// 4. parallel ping-ttl (launches all 1..MAX ICMP TTL probes concurrently using /proc/uptime timing -> finishes 22 hops in ~2.1s,
+	//    placed BEFORE UDP `tracepath` because minimal Ubuntu/Debian images ship `tracepath` whose UDP high ports get dropped at Hop 1!)
+	// 5. tracepath (last-resort UDP fallback)
+	runParallelPingSh :=
+		`printf '__TOOL__=ping-ttl\n'; ` +
+			`TD="/tmp/rhtrace_$$"; mkdir -p "$TD" 2>/dev/null; ` +
+			`ttl=1; while [ "$ttl" -le "$MAX" ]; do ` +
+			`( t0=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0); ` +
+			`out=$(ping -n -c 1 -W 1 -t "$ttl" "$TGT" 2>&1); ` +
+			`t1=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo 0); ` +
+			`rping=""; ` +
+			`case "$out" in *time=*) ;; *[Ff]rom\ *) ` +
+			`hip=$(printf '%%s' "$out" | sed -n 's/.*[Ff]rom \([0-9a-fA-F.:]*\).*/\1/p' | head -n 1); ` +
+			`if [ -n "$hip" ]; then rping=$(ping -n -c 1 -W 1 "$hip" 2>&1); fi ;; esac; ` +
+			`printf 'TTL=%%d|T0=%%s|T1=%%s|%%s|RPING=%%s\n' "$ttl" "$t0" "$t1" "$(printf '%%s' "$out" | tr '\r\n' '  ')" "$(printf '%%s' "$rping" | tr '\r\n' '  ')" > "$TD/$ttl" ) & ` +
+			`ttl=$((ttl+1)); done; wait; ` +
+			`ttl=1; while [ "$ttl" -le "$MAX" ]; do [ -f "$TD/$ttl" ] && cat "$TD/$ttl"; ttl=$((ttl+1)); done; ` +
+			`rm -rf "$TD" 2>/dev/null`
+
 	script := fmt.Sprintf(
 		`TGT=%s; MAX=%d; `+
-			`if command -v mtr >/dev/null 2>&1; then printf '__TOOL__=mtr\n'; mtr -n -z -c 3 --report-wide -m "$MAX" "$TGT" 2>/dev/null || mtr -n -c 3 --report-wide -m "$MAX" "$TGT" 2>/dev/null; `+
-			`elif command -v traceroute >/dev/null 2>&1; then printf '__TOOL__=traceroute\n'; traceroute -n -q 3 -w 1 -m "$MAX" "$TGT" 2>/dev/null; `+
-			`elif command -v nexttrace >/dev/null 2>&1; then printf '__TOOL__=nexttrace\n'; nexttrace -n -q 3 -m "$MAX" --raw "$TGT" 2>/dev/null; `+
+			`if command -v nexttrace >/dev/null 2>&1; then printf '__TOOL__=nexttrace\n'; nexttrace -n -q 2 -m "$MAX" --raw "$TGT" 2>/dev/null; `+
+			`elif command -v mtr >/dev/null 2>&1; then printf '__TOOL__=mtr\n'; mtr -n -z -c 3 -i 0.2 --report-wide -m "$MAX" "$TGT" 2>/dev/null || mtr -n -c 3 -i 0.2 --report-wide -m "$MAX" "$TGT" 2>/dev/null; `+
+			`elif command -v traceroute >/dev/null 2>&1; then `+
+			`trout=$(traceroute -I -n -q 2 -w 1 -m "$MAX" "$TGT" 2>/dev/null || traceroute -n -q 2 -w 1 -m "$MAX" "$TGT" 2>/dev/null); `+
+			`resp_cnt=$(printf '%%s\n' "$trout" | grep -E 'ms' | wc -l); `+
+			`if [ "$resp_cnt" -ge 3 ] || ! command -v ping >/dev/null 2>&1; then printf '__TOOL__=traceroute\n%%s\n' "$trout"; `+
+			`else `+runParallelPingSh+`; fi; `+
+			`elif command -v ping >/dev/null 2>&1; then `+runParallelPingSh+`; `+
 			`elif command -v tracepath >/dev/null 2>&1; then printf '__TOOL__=tracepath\n'; tracepath -n -m "$MAX" "$TGT" 2>/dev/null; `+
-			`elif command -v ping >/dev/null 2>&1; then printf '__TOOL__=ping-ttl\n'; `+
-			`ttl=1; while [ "$ttl" -le "$MAX" ]; do `+
-			`out=$(ping -n -c 1 -W 1 -t "$ttl" "$TGT" 2>&1); `+
-			`printf 'TTL=%%d|%%s\n' "$ttl" "$(printf '%%s' "$out" | tr '\r\n' '  ')"; `+
-			`case "$out" in *"bytes from $TGT"*|*"0%% packet loss"*) break ;; esac; `+
-			`ttl=$((ttl+1)); done; `+
 			`else printf '__TOOL__=none\n'; fi`,
 		quotedIP, maxHops,
 	)
@@ -627,7 +832,7 @@ func ParseRemoteReturnOutput(raw string) ([]RouteHop, string, error) {
 }
 
 var (
-	reWinTracertRTT = regexp.MustCompile(`(<\s*1|\d+)\s*ms`)
+	reWinTracertRTT = regexp.MustCompile(`(<\s*1|\d+)\s*(?:ms|毫秒|\xba\xc1\xc3\xeb)`)
 	reIPv4OrV6Token = regexp.MustCompile(`([0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9a-fA-F:]{3,})`)
 	reMTRLine       = regexp.MustCompile(`^\s*(\d+)\.\|--\s+(\S+)(?:\s+(AS\d+|\?\?\?))?\s+([0-9.]+)%?\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)`)
 	reFloatMs       = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)\s*ms`)
@@ -971,14 +1176,19 @@ func ParseTracepathOutput(raw string) []RouteHop {
 	return out
 }
 
-// ParsePingTTLSweep parses our zero-install POSIX `TTL=<n>|<ping output>` fallback lines.
+// ParsePingTTLSweep parses our zero-install POSIX `TTL=<n>|[T0=..|T1=..|]<ping output>` fallback lines.
 func ParsePingTTLSweep(raw string) []RouteHop {
 	var out []RouteHop
+	var targetReachedIP string
+	rePingTimeMs := regexp.MustCompile(`time[=<]([0-9.]+)\s*ms`)
+	reBytesFrom := regexp.MustCompile(`(?i)bytes\s+from\s+([0-9a-fA-F.:]+)`)
+
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		if !strings.HasPrefix(line, "TTL=") {
 			continue
 		}
-		parts := strings.SplitN(strings.TrimPrefix(line, "TTL="), "|", 2)
+		rest := strings.TrimPrefix(line, "TTL=")
+		parts := strings.SplitN(rest, "|", 2)
 		if len(parts) != 2 {
 			continue
 		}
@@ -987,9 +1197,29 @@ func ParsePingTTLSweep(raw string) []RouteHop {
 			continue
 		}
 		body := parts[1]
+		var uptimeDeltaMs float64
+		if strings.HasPrefix(body, "T0=") {
+			segs := strings.SplitN(body, "|", 3)
+			if len(segs) == 3 && strings.HasPrefix(segs[1], "T1=") {
+				t0, e0 := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(segs[0], "T0=")), 64)
+				t1, e1 := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(segs[1], "T1=")), 64)
+				if e0 == nil && e1 == nil && t1 >= t0 && t0 > 0 {
+					uptimeDeltaMs = (t1 - t0) * 1000.0
+				}
+				body = segs[2]
+			}
+		}
+
+		mainBody := body
+		rpingBody := ""
+		if rIdx := strings.Index(body, "|RPING="); rIdx >= 0 {
+			mainBody = body[:rIdx]
+			rpingBody = body[rIdx+len("|RPING="):]
+		}
+
 		hopIP := "*"
-		if idx := strings.Index(strings.ToLower(body), "from "); idx >= 0 {
-			after := body[idx+5:]
+		if idx := strings.Index(strings.ToLower(mainBody), "from "); idx >= 0 {
+			after := mainBody[idx+5:]
 			if m := reIPv4OrV6Token.FindString(after); m != "" {
 				clean := strings.Trim(m, ":(),")
 				if parsed := net.ParseIP(clean); parsed != nil {
@@ -1001,12 +1231,32 @@ func ParsePingTTLSweep(raw string) []RouteHop {
 			out = append(out, RouteHop{Hop: ttl, IP: "*", MaskedIP: "*", RTTMs: -1, LossPct: 100})
 			continue
 		}
-		rtt := 1.0
-		if tm := regexp.MustCompile(`time[=<]([0-9.]+)\s*ms`).FindStringSubmatch(body); len(tm) == 2 {
+
+		rtt := 0.0
+		if tm := rePingTimeMs.FindStringSubmatch(mainBody); len(tm) == 2 {
 			if v, perr := strconv.ParseFloat(tm[1], 64); perr == nil {
 				rtt = round1(v)
 			}
 		}
+		if rtt <= 0 && rpingBody != "" {
+			if tm := rePingTimeMs.FindStringSubmatch(rpingBody); len(tm) == 2 {
+				if v, perr := strconv.ParseFloat(tm[1], 64); perr == nil {
+					rtt = round1(v)
+				}
+			}
+		}
+		// Subtract ~45ms parallel subshell fork+exec overhead when falling back to /proc/uptime on ICMP-silent transit hops
+		if rtt <= 0 && uptimeDeltaMs > 0 && uptimeDeltaMs < 2500 {
+			adj := uptimeDeltaMs - 45.0
+			if adj < 1.0 {
+				adj = 1.0
+			}
+			rtt = round1(adj)
+		}
+		if rtt <= 0 {
+			rtt = 1.0
+		}
+
 		out = append(out, RouteHop{
 			Hop:      ttl,
 			IP:       hopIP,
@@ -1014,6 +1264,18 @@ func ParsePingTTLSweep(raw string) []RouteHop {
 			RTTMs:    rtt,
 			LossPct:  0,
 		})
+
+		// Parallel ping-ttl probes all 1..MAX simultaneously; stop once destination replies "bytes from <dst>" in mainBody!
+		if bm := reBytesFrom.FindStringSubmatch(mainBody); len(bm) == 2 {
+			clean := strings.Trim(bm[1], ":(),")
+			if clean == hopIP {
+				targetReachedIP = hopIP
+				break
+			}
+		}
+		if targetReachedIP != "" && hopIP == targetReachedIP {
+			break
+		}
 	}
 	return out
 }
@@ -1045,21 +1307,54 @@ func trimTrailingTimeoutHops(hops []RouteHop) []RouteHop {
 // EnrichRouteHops classifies each hop's carrier backbone/ASN, marks CoPP router ICMP rate-limits
 // vs genuine downstream packet-loss bottlenecks, summarizes the overall route grade, and flags trans-oceanic detours.
 func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (enriched []RouteHop, grade string, detourAnomaly string) {
+	return EnrichRouteHopsWithTarget(nil, rawHops, isReturn, targetRegion, "", false)
+}
+
+// EnrichRouteHopsWithTarget enriches hops with optional bounded PTR hostname carrier lookup (`ctx != nil`),
+// destination-reach awareness (`expectedDestIP`), and `directTCPReachable` so campus/ISP ICMP firewalls
+// never cause false IEPL grades or false 67% bottleneck alarms.
+func EnrichRouteHopsWithTarget(
+	ctx context.Context,
+	rawHops []RouteHop,
+	isReturn bool,
+	targetRegion string,
+	expectedDestIP string,
+	directTCPReachable bool,
+) (enriched []RouteHop, grade string, detourAnomaly string) {
 	if len(rawHops) == 0 {
 		return []RouteHop{}, "UNKNOWN", ""
 	}
 	enriched = make([]RouteHop, len(rawHops))
 	copy(enriched, rawHops)
 
-	// Find last responding hop to distinguish CoPP fake loss from genuine end-to-end packet loss
+	// Optional bounded parallel PTR hostname lookup for public hops (<= 850ms total)
+	ptrByIP := lookupHopPTRsBounded(ctx, enriched)
+
 	lastRespIdx := -1
-	for i := len(enriched) - 1; i >= 0; i-- {
-		if enriched[i].IP != "*" && enriched[i].IP != "" {
+	publicHopCount := 0
+	firstPublicIdx := -1
+	lastPublicIdx := -1
+	for i, h := range enriched {
+		if h.IP != "*" && h.IP != "" {
 			lastRespIdx = i
-			break
+			if parsed := net.ParseIP(h.IP); parsed != nil && !IsNonPublicIP(parsed) {
+				publicHopCount++
+				if firstPublicIdx < 0 {
+					firstPublicIdx = i
+				}
+				lastPublicIdx = i
+			}
 		}
 	}
-	destClean := lastRespIdx >= 0 && enriched[lastRespIdx].LossPct == 0
+
+	destReached := false
+	if expectedDestIP != "" && lastRespIdx >= 0 {
+		destReached = enriched[lastRespIdx].IP == expectedDestIP
+	} else if lastRespIdx >= 0 && publicHopCount > 0 {
+		destReached = true
+	}
+	destClean := (destReached && lastRespIdx >= 0 && (enriched[lastRespIdx].LossPct == 0 || (directTCPReachable && enriched[lastRespIdx].LossPct <= 35))) ||
+		(!destReached && directTCPReachable)
 
 	var (
 		hasCN2GIA   bool
@@ -1068,8 +1363,11 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 		hasCT163    bool
 		hasCU4837   bool
 		hasCMI      bool
+		hasCERNET   bool
+		hasHKT      bool
 		hasIIJ      bool
 		hasSoftBank bool
+		hasKDDI     bool
 		hasNTT      bool
 		hasPCCW     bool
 		hasCogent   bool
@@ -1085,7 +1383,11 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 		}
 		if h.IP == "*" || h.IP == "" {
 			h.Backbone = "TIMEOUT"
-			h.BackboneLabel = "ICMP 不响应"
+			if i < lastRespIdx {
+				h.BackboneLabel = "隐藏路由跳"
+			} else {
+				h.BackboneLabel = "ICMP 不响应"
+			}
 			h.Tier = "timeout"
 			if destClean && i < lastRespIdx {
 				h.ICMPRateLimited = true
@@ -1093,7 +1395,17 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 			continue
 		}
 
-		asn, bb, label, tier := classifyHopIPAndASN(h.IP, h.ASN, i, nHops, isReturn, enriched)
+		asn, bb, label, tier := classifyHopIPAndASN(
+			h.IP,
+			h.ASN,
+			ptrByIP[h.IP],
+			i,
+			nHops,
+			isReturn,
+			firstPublicIdx,
+			lastPublicIdx,
+			destReached,
+		)
 		h.ASN = asn
 		h.Backbone = bb
 		h.BackboneLabel = label
@@ -1112,10 +1424,16 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 			hasCU4837 = true
 		case "CMI":
 			hasCMI = true
+		case "CERNET":
+			hasCERNET = true
+		case "HKT":
+			hasHKT = true
 		case "IIJ":
 			hasIIJ = true
 		case "SOFTBANK":
 			hasSoftBank = true
+		case "KDDI":
+			hasKDDI = true
 		case "NTT":
 			hasNTT = true
 		case "PCCW":
@@ -1129,10 +1447,13 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 		}
 
 		if h.LossPct > 0 {
-			if destClean && i < lastRespIdx {
+			if destClean && (i < lastRespIdx || !destReached) {
 				h.ICMPRateLimited = true
-			} else if lastRespIdx >= 0 && enriched[lastRespIdx].LossPct > 0 {
-				// Loss persists to final responding hop -> genuine bottleneck!
+				h.RealBottleneck = false
+			} else if destClean && i == lastRespIdx && directTCPReachable && h.LossPct <= 35 {
+				// Single-probe Wi-Fi ICMP jitter when physical TCP handshake succeeded cleanly is NOT a real link bottleneck
+				h.RealBottleneck = false
+			} else if destReached && lastRespIdx >= 0 && enriched[lastRespIdx].LossPct > 0 && !destClean {
 				allDownstreamLossy := true
 				for k := i; k <= lastRespIdx; k++ {
 					if enriched[k].IP != "*" && enriched[k].LossPct == 0 {
@@ -1147,7 +1468,7 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 		}
 	}
 
-	// Detect abnormal trans-oceanic RTT spike / boomerang routing (e.g. HK/JP/SG target jumping > +115ms to US/EU)
+	// Detect abnormal trans-oceanic RTT spike / boomerang routing
 	regUpper := strings.ToUpper(strings.TrimSpace(targetRegion))
 	isAsiaTarget := regUpper == "HK" || regUpper == "JP" || regUpper == "SG" || regUpper == "TW" || regUpper == "KR"
 	prevRTT := 0.0
@@ -1171,30 +1492,81 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 		prevRTT = h.RTTMs
 	}
 
-	// Derive overall route grade
+	// Honest grade when local campus/corporate NAT or remote datacenter firewall blocked ICMP before any public hop responded
+	if publicHopCount == 0 {
+		if !isReturn {
+			if directTCPReachable {
+				grade = "内网屏蔽 ICMP (请看回程)"
+				if detourAnomaly == "" {
+					detourAnomaly = "本机所在多层内网/校园企业网关屏蔽了出站 ICMP 路由回包（仅显示内网网关跳点，TCP 直连正常）；跨海骨干线路请以下方「远端只读 SSH 回程跳点」为准"
+				}
+			} else {
+				grade = "出站 ICMP 被屏蔽"
+			}
+		} else {
+			grade = "机房回程 ICMP 受限"
+		}
+		return enriched, grade, detourAnomaly
+	}
+
+	// When ONLY the final destination IP itself replied (Echo Reply Type 0 allowed) while ALL intermediate public routers
+	// timed out (upstream campus/corporate NAT gateway dropped inbound ICMP Time Exceeded Type 11), report honestly instead of guessing BGP Direct.
+	timeoutBetween := 0
+	for i := 0; i < lastRespIdx; i++ {
+		if enriched[i].IP == "*" || enriched[i].IP == "" {
+			timeoutBetween++
+		}
+	}
+	if !isReturn && destReached && publicHopCount == 1 && timeoutBetween >= 3 {
+		return enriched, "直连可达 (内网拦截中间跳)", detourAnomaly
+	}
+
+	// Derive overall route grade from verified carrier hops
 	switch {
 	case hasIEPL && !hasCT163 && !hasCU4837:
 		grade = "IEPL/IPLC Tunnel"
+	case hasCN2GIA && hasSoftBank:
+		grade = "CN2 GIA + SoftBank"
+	case hasCN2GIA && hasHKT:
+		grade = "CN2 GIA + HKT"
 	case hasCN2GIA:
 		grade = "CN2 GIA (AS4809)"
+	case hasCU9929 && hasSoftBank:
+		grade = "CUII 9929 + SoftBank"
 	case hasCU9929:
 		grade = "CUII 9929 (AS9929)"
 	case hasCMIN2:
 		grade = "CMIN2 (AS58807)"
+	case hasCT163 && hasSoftBank:
+		grade = "163 + SoftBank"
+	case hasCT163 && hasIIJ:
+		grade = "163 + IIJ"
+	case hasCT163 && hasHKT:
+		grade = "163 + HKT"
+	case hasCT163 && hasPCCW:
+		grade = "163 + PCCW"
 	case hasCT163 && hasNTT:
 		grade = "163 + NTT"
 	case hasCT163 && (hasCogent || hasHE):
 		grade = "163 + Cogent/HE"
-	case hasCT163 && hasIIJ:
-		grade = "163 + IIJ"
-	case hasCT163 && hasPCCW:
-		grade = "163 + PCCW"
 	case hasCU4837 && hasSoftBank:
 		grade = "4837 + SoftBank"
 	case hasCU4837 && hasIIJ:
 		grade = "4837 + IIJ"
+	case hasCU4837 && hasNTT:
+		grade = "4837 + NTT"
+	case hasCMI && hasSoftBank:
+		grade = "CMI + SoftBank"
+	case hasCMI && hasHKT:
+		grade = "CMI + HKT"
 	case hasCMI && hasPCCW:
 		grade = "CMI + PCCW"
+	case hasCERNET && hasSoftBank:
+		grade = "CERNET + SoftBank"
+	case hasCERNET:
+		grade = "教育网 CERNET (AS4538)"
+	case hasHKT:
+		grade = "HKT 商宽 (AS4760)"
 	case hasCMI:
 		grade = "CMI (AS58453)"
 	case hasCU4837:
@@ -1207,6 +1579,8 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 		grade = "SoftBank (AS17676)"
 	case hasIIJ:
 		grade = "IIJ (AS2497)"
+	case hasKDDI:
+		grade = "KDDI (AS2516)"
 	case hasNTT && (hasCogent || hasHE):
 		grade = "NTT + Cogent/HE"
 	case hasNTT:
@@ -1222,21 +1596,99 @@ func EnrichRouteHops(rawHops []RouteHop, isReturn bool, targetRegion string) (en
 	return enriched, grade, detourAnomaly
 }
 
-func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, all []RouteHop) (asn, backbone, label, tier string) {
+func lookupHopPTRsBounded(ctx context.Context, hops []RouteHop) map[string]string {
+	out := make(map[string]string)
+	if ctx == nil {
+		return out
+	}
+	var uniqueIPs []string
+	seen := make(map[string]bool)
+	for _, h := range hops {
+		if h.IP == "" || h.IP == "*" || seen[h.IP] {
+			continue
+		}
+		parsed := net.ParseIP(h.IP)
+		if parsed == nil || IsNonPublicIP(parsed) {
+			continue
+		}
+		seen[h.IP] = true
+		uniqueIPs = append(uniqueIPs, h.IP)
+		if len(uniqueIPs) >= 20 {
+			break
+		}
+	}
+	if len(uniqueIPs) == 0 {
+		return out
+	}
+
+	lctx, cancel := context.WithTimeout(ctx, 850*time.Millisecond)
+	defer cancel()
+
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, ipStr := range uniqueIPs {
+		wg.Add(1)
+		go func(target string) {
+			defer wg.Done()
+			names, err := net.DefaultResolver.LookupAddr(lctx, target)
+			if err == nil && len(names) > 0 {
+				ptr := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(names[0]), "."))
+				if ptr != "" {
+					mu.Lock()
+					out[target] = ptr
+					mu.Unlock()
+				}
+			}
+		}(ipStr)
+	}
+	wg.Wait()
+	return out
+}
+
+func classifyHopIPAndASN(
+	ipStr, rawASN, ptrHost string,
+	idx, total int,
+	isReturn bool,
+	firstPublicIdx, lastPublicIdx int,
+	destReached bool,
+) (asn, backbone, label, tier string) {
 	asn = strings.ToUpper(strings.TrimSpace(rawASN))
 	ip := net.ParseIP(ipStr)
 	if ip == nil {
 		return asn, "TRANSIT", "骨干路由", "standard"
 	}
 
-	// Private / CGNAT hops: distinguish LAN gateway vs IEPL/BGP private tunnel
+	// Private / CGNAT hops:
+	// - Any private hop BEFORE the first public IP (e.g. 192.168.31.1 -> 10.60.0.1 -> 192.168.41.1 multi-layer campus/LAN,
+	//   or VPS datacenter internal bridge 10.91.0.1 on return Hop 1) is strictly a local/origin gateway — NEVER IEPL!
+	// - IEPL/BGP private tunnel hop ONLY applies when sandwiched strictly BETWEEN a seen public ingress IP and a seen public egress IP
+	//   on a completed route!
 	if IsNonPublicIP(ip) {
-		isLocalEdge := (!isReturn && idx <= 1) || (isReturn && idx >= total-2)
-		if isLocalEdge {
-			return "RFC1918", "LAN_GW", "本地网关", "local"
+		v4 := ip.To4()
+		isCGNAT := v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127
+		if !isReturn {
+			if firstPublicIdx < 0 || idx < firstPublicIdx {
+				if isCGNAT {
+					return "CGNAT", "LAN_GW", "运营商内网 CGNAT", "local"
+				}
+				if idx == 0 {
+					return "RFC1918", "LAN_GW", "本地路由器", "local"
+				}
+				return "RFC1918", "LAN_GW", "上级内网网关", "local"
+			}
+			if destReached && lastPublicIdx > firstPublicIdx && idx > firstPublicIdx && idx < lastPublicIdx {
+				return "PRIVATE", "BGP_IEPL", "内网/专线跳", "premium"
+			}
+			return "RFC1918", "LAN_GW", "机房内网跳", "local"
 		}
-		// Mid-route private IP with low latency jump and no 163/4837 carrier hop -> likely BGP/IEPL inner tunnel
-		if idx >= 2 && idx < total-1 {
+		// Return direction (VPS -> Home):
+		if firstPublicIdx < 0 || idx < firstPublicIdx {
+			return "RFC1918", "LAN_GW", "机房内网网关", "local"
+		}
+		if idx > lastPublicIdx {
+			return "RFC1918", "LAN_GW", "本地内网网关", "local"
+		}
+		if destReached && lastPublicIdx > firstPublicIdx && idx > firstPublicIdx && idx < lastPublicIdx {
 			return "PRIVATE", "BGP_IEPL", "内网/专线跳", "premium"
 		}
 		return "RFC1918", "LAN_GW", "内网网关", "local"
@@ -1256,10 +1708,16 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 		return "AS4837", "CU_4837", "联通 4837", "standard"
 	case "AS58453", "AS9808":
 		return asn, "CMI", "移动 CMI", "standard"
+	case "AS4538":
+		return "AS4538", "CERNET", "教育网 CERNET", "standard"
+	case "AS4760", "AS4515":
+		return "AS4760", "HKT", "HKT 香港商宽", "premium"
 	case "AS2497":
-		return "AS2497", "IIJ", "IIJ 日本", "standard"
+		return "AS2497", "IIJ", "IIJ 日本", "premium"
 	case "AS17676":
-		return "AS17676", "SOFTBANK", "SoftBank", "standard"
+		return "AS17676", "SOFTBANK", "SoftBank 软银", "premium"
+	case "AS2516":
+		return "AS2516", "KDDI", "KDDI 日本", "standard"
 	case "AS2914":
 		return "AS2914", "NTT", "NTT 国际", "congested"
 	case "AS3491":
@@ -1270,6 +1728,46 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 		return "AS6939", "HE", "HE.net", "congested"
 	case "AS13335":
 		return "AS13335", "CF_EDGE", "Cloudflare", "standard"
+	}
+
+	// Check Reverse-DNS PTR hostname keywords (catches 99% of SoftBank bbtec.net, IIJ, NTT, HKT, PCCW, Cogent, HE, CERNET routers!)
+	if ptrHost != "" {
+		switch {
+		case strings.Contains(ptrHost, "bbtec.net") || strings.Contains(ptrHost, "softbank") || strings.Contains(ptrHost, "idc.jp"):
+			return "AS17676", "SOFTBANK", "SoftBank 软银", "premium"
+		case strings.Contains(ptrHost, "iij.ad.jp"):
+			return "AS2497", "IIJ", "IIJ 日本", "premium"
+		case strings.Contains(ptrHost, "ntt.net") || strings.Contains(ptrHost, "verio.net"):
+			return "AS2914", "NTT", "NTT 国际", "congested"
+		case strings.Contains(ptrHost, "kddi.net") || strings.Contains(ptrHost, "dion.ne.jp"):
+			return "AS2516", "KDDI", "KDDI 日本", "standard"
+		case strings.Contains(ptrHost, "netvigator") || strings.Contains(ptrHost, "imsbiz") || strings.Contains(ptrHost, "hkt.com"):
+			return "AS4760", "HKT", "HKT 香港商宽", "premium"
+		case strings.Contains(ptrHost, "pccwbtn") || strings.Contains(ptrHost, "pccwglobal"):
+			return "AS3491", "PCCW", "PCCW Global", "premium"
+		case strings.Contains(ptrHost, "cn2"):
+			return "AS4809", "CN2_GIA", "CN2 GIA", "premium"
+		case strings.Contains(ptrHost, "chinanet") || strings.Contains(ptrHost, "chinatelecom") || strings.Contains(ptrHost, "163data"):
+			return "AS4134", "CT_163", "电信 163", "congested"
+		case strings.Contains(ptrHost, "china169") || strings.Contains(ptrHost, "chinaunicom") || strings.Contains(ptrHost, "cncgroup"):
+			return "AS4837", "CU_4837", "联通 4837", "standard"
+		case strings.Contains(ptrHost, "cmi.chinamobile") || strings.Contains(ptrHost, "chinamobile"):
+			return "AS58453", "CMI", "移动 CMI", "standard"
+		case strings.Contains(ptrHost, "cernet") || strings.HasSuffix(ptrHost, ".edu.cn"):
+			return "AS4538", "CERNET", "教育网 CERNET", "standard"
+		case strings.Contains(ptrHost, "cogentco.com"):
+			return "AS174", "COGENT", "Cogent", "congested"
+		case strings.Contains(ptrHost, "he.net"):
+			return "AS6939", "HE", "HE.net", "congested"
+		case strings.Contains(ptrHost, "telia.net") || strings.Contains(ptrHost, "arelion") || strings.Contains(ptrHost, "twelve99"):
+			return "AS1299", "TRANSIT", "Arelion (Telia)", "standard"
+		case strings.Contains(ptrHost, "gtt.net"):
+			return "AS3257", "TRANSIT", "GTT 国际", "standard"
+		case strings.Contains(ptrHost, "level3.net") || strings.Contains(ptrHost, "lumen"):
+			return "AS3356", "TRANSIT", "Lumen (Level3)", "standard"
+		case strings.Contains(ptrHost, "tatacommunications") || strings.Contains(ptrHost, "teleglobe"):
+			return "AS6453", "TRANSIT", "Tata 国际", "standard"
+		}
 	}
 
 	v4 := ip.To4()
@@ -1284,7 +1782,7 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 		case b0 == 202 && b1 == 97:
 			return "AS4134", "CT_163", "电信 163", "congested"
 
-		// China Unicom CUII 9929 (218.105.0.0/16, 210.51.0.0/16, 210.14.128.0/17)
+		// China Unicom CUII 9929 (218.105.0.0/16, 210.51.0.0/16)
 		case (b0 == 218 && b1 == 105) || (b0 == 210 && b1 == 51):
 			return "AS9929", "CU_9929", "CUII 9929", "premium"
 
@@ -1292,16 +1790,28 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 		case b0 == 219 && b1 == 158:
 			return "AS4837", "CU_4837", "联通 4837", "standard"
 
-		// China Mobile CMIN2 (223.120.192.0/18, 223.118.0.0/18) vs CMI (223.118-121.*)
+		// China Mobile CMIN2 vs CMI
 		case b0 == 223 && (b1 >= 118 && b1 <= 121):
 			if (b1 == 120 && b2 >= 192) || (b1 == 118 && b2 < 32) {
 				return "AS58807", "CMIN2", "移动 CMIN2", "premium"
 			}
 			return "AS58453", "CMI", "移动 CMI", "standard"
 
-		// China Mobile domestic core 221.183.0.0/16 / 221.176.0.0/16
 		case b0 == 221 && (b1 == 183 || b1 == 176):
 			return "AS9808", "CMI", "移动骨干", "standard"
+
+		// CERNET Education Network (101.4.0.0/16, 202.112.0.0/14, 210.25.0.0/16)
+		case (b0 == 101 && b1 == 4) || (b0 == 202 && b1 >= 112 && b1 <= 115) || (b0 == 210 && b1 == 25):
+			return "AS4538", "CERNET", "教育网 CERNET", "standard"
+
+		// HKT Hong Kong Broadband / Business (218.102-103.*, 219.76-79.*, 14.136.*, 14.198.*, 42.2-3.*, 203.198.*, 210.0.*)
+		case (b0 == 218 && (b1 == 102 || b1 == 103)) ||
+			(b0 == 219 && b1 >= 76 && b1 <= 79) ||
+			(b0 == 14 && (b1 == 136 || b1 == 198)) ||
+			(b0 == 42 && (b1 == 2 || b1 == 3)) ||
+			(b0 == 203 && b1 == 198) ||
+			(b0 == 210 && b1 == 0):
+			return "AS4760", "HKT", "HKT 香港商宽", "premium"
 
 		// NTT Global (129.250.0.0/16)
 		case b0 == 129 && b1 == 250:
@@ -1309,11 +1819,11 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 
 		// IIJ Japan (210.130.0.0/16, 210.138.0.0/16, 202.232.0.0/16)
 		case (b0 == 210 && (b1 == 130 || b1 == 138)) || (b0 == 202 && b1 == 232):
-			return "AS2497", "IIJ", "IIJ 日本", "standard"
+			return "AS2497", "IIJ", "IIJ 日本", "premium"
 
-		// SoftBank BB (221.111.0.0/16, 61.208.0.0/16, 210.228.0.0/16, 126.0.0.0/8)
-		case b0 == 126 || (b0 == 221 && b1 == 111) || (b0 == 61 && b1 == 208) || (b0 == 210 && b1 == 228):
-			return "AS17676", "SOFTBANK", "SoftBank", "standard"
+		// SoftBank BB (126.0.0.0/8, 221.111.0.0/16, 61.192-215.*, 210.228.*, 103.214.168.0/22)
+		case b0 == 126 || (b0 == 221 && b1 == 111) || (b0 == 61 && b1 >= 192 && b1 <= 215) || (b0 == 210 && b1 == 228) || (b0 == 103 && b1 == 214):
+			return "AS17676", "SOFTBANK", "SoftBank 软银", "premium"
 
 		// PCCW Global (63.218.0.0/16, 63.223.0.0/16)
 		case b0 == 63 && (b1 == 218 || b1 == 223):
@@ -1323,13 +1833,13 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 		case b0 == 38 || (b0 == 154 && b1 == 54):
 			return "AS174", "COGENT", "Cogent", "congested"
 
-		// Hurricane Electric HE.net (72.52.0.0/16, 216.218.0.0/16, 184.105.0.0/16, 64.62.0.0/16)
+		// Hurricane Electric HE.net
 		case (b0 == 72 && b1 == 52) || (b0 == 216 && b1 == 218) || (b0 == 184 && b1 == 105) || (b0 == 64 && b1 == 62):
 			return "AS6939", "HE", "HE.net", "congested"
 
-		// Telia / Arelion (62.115.0.0/16)
+		// Telia / Arelion
 		case b0 == 62 && b1 == 115:
-			return "AS1299", "TRANSIT", "Arelion", "standard"
+			return "AS1299", "TRANSIT", "Arelion (Telia)", "standard"
 
 		// Cloudflare Edge
 		case (b0 == 104 && b1 >= 16 && b1 <= 31) || (b0 == 172 && b1 >= 64 && b1 <= 71) || (b0 == 1 && b1 == 1 && b2 == 1):
@@ -1349,9 +1859,7 @@ func classifyHopIPAndASN(ipStr, rawASN string, idx, total int, isReturn bool, al
 		}
 	}
 
-	// Domestic metro access hop heuristic (early outbound hops or late return hops with < 18ms RTT)
 	if (!isReturn && idx <= 2) || (isReturn && idx >= total-2) {
-		_ = all
 		return firstASN(asn, "ISP"), "ISP_EDGE", "城域宽带", "local"
 	}
 	if idx == total-1 && !isReturn {
@@ -1368,4 +1876,695 @@ func firstASN(a, fallback string) string {
 		return a
 	}
 	return fallback
+}
+
+// ============================================================
+// Physical-NIC Batch BGP ASN / Carrier Enrichment & Actual Line Verdict
+// ============================================================
+
+type ipMetaInfo struct {
+	Status      string `json:"status"`
+	Query       string `json:"query"`
+	CountryCode string `json:"countryCode"`
+	City        string `json:"city"`
+	ISP         string `json:"isp"`
+	Org         string `json:"org"`
+	AS          string `json:"as"`
+}
+
+var ipMetaCache sync.Map // map[string]ipMetaInfo
+
+var reLeadingASN = regexp.MustCompile(`(?i)\b(AS\d+)\b`)
+
+func (m ipMetaInfo) ASNCode() string {
+	if match := reLeadingASN.FindStringSubmatch(m.AS); len(match) == 2 {
+		return strings.ToUpper(match[1])
+	}
+	return ""
+}
+
+func (m ipMetaInfo) ShortCarrierZh() string {
+	asn := m.ASNCode()
+	combined := strings.ToLower(m.AS + " " + m.ISP + " " + m.Org)
+	switch {
+	case asn == "AS4809" || strings.Contains(combined, "cn2"):
+		return "电信 CN2 GIA"
+	case asn == "AS9929" || strings.Contains(combined, "9929"):
+		return "联通 9929"
+	case asn == "AS58807" || strings.Contains(combined, "cmin2"):
+		return "移动 CMIN2"
+	case asn == "AS58453" || strings.Contains(combined, "china mobile international"):
+		return "移动 CMI"
+	case asn == "AS9808" || asn == "AS56040" || asn == "AS56041" || asn == "AS56046" || asn == "AS56047" || asn == "AS56048" || strings.Contains(combined, "china mobile"):
+		return "中国移动"
+	case asn == "AS4134" || asn == "AS4812" || strings.Contains(combined, "chinatelecom") || strings.Contains(combined, "china telecom"):
+		return "中国电信 163"
+	case asn == "AS4837" || asn == "AS4808" || strings.Contains(combined, "china unicom") || strings.Contains(combined, "unicom"):
+		return "中国联通 4837"
+	case asn == "AS4538" || strings.Contains(combined, "cernet"):
+		return "教育网 CERNET"
+	case asn == "AS4760" || asn == "AS4515" || strings.Contains(combined, "hong kong telecommunications") || strings.Contains(combined, "hkt "):
+		return "HKT 香港商宽"
+	case asn == "AS17676" || strings.Contains(combined, "softbank") || strings.Contains(combined, "bbtec"):
+		return "SoftBank 软银"
+	case asn == "AS2497" || strings.Contains(combined, "internet initiative japan"):
+		return "IIJ 日本"
+	case asn == "AS2516" || strings.Contains(combined, "kddi"):
+		return "KDDI 日本"
+	case asn == "AS2914" || strings.Contains(combined, "ntt "):
+		return "NTT 国际"
+	case asn == "AS3491" || strings.Contains(combined, "pccw"):
+		return "PCCW Global"
+	case asn == "AS174" || strings.Contains(combined, "cogent"):
+		return "Cogent"
+	case asn == "AS6939" || strings.Contains(combined, "hurricane electric"):
+		return "HE.net"
+	case asn == "AS13335" || strings.Contains(combined, "cloudflare"):
+		return "Cloudflare"
+	case strings.Contains(combined, "ctgnet") || asn == "AS23764":
+		return "电信 CTGNet GIA"
+	case strings.Contains(combined, "greencloud") || strings.Contains(combined, "xtom"):
+		if m.CountryCode != "" {
+			return fmt.Sprintf("GreenCloud/xTom (%s)", m.CountryCode)
+		}
+		return "GreenCloud/xTom"
+	case strings.Contains(combined, "dmit"):
+		return "DMIT 机房"
+	}
+
+	name := strings.TrimSpace(m.Org)
+	if name == "" || len(name) > 26 {
+		name = strings.TrimSpace(m.ISP)
+	}
+	if name == "" && m.AS != "" {
+		name = strings.TrimSpace(reLeadingASN.ReplaceAllString(m.AS, ""))
+	}
+	for _, suffix := range []string{" Corporation", " Co., Ltd.", " Co., Ltd", " Limited", " LLC", " Inc.", " Inc", " Corp."} {
+		name = strings.TrimSuffix(name, suffix)
+	}
+	name = strings.TrimSpace(name)
+	if len(name) > 22 {
+		name = name[:22]
+	}
+	if name != "" && m.CountryCode != "" {
+		return fmt.Sprintf("%s (%s)", name, m.CountryCode)
+	}
+	if name != "" {
+		return name
+	}
+	if m.CountryCode != "" {
+		return fmt.Sprintf("国际路由 (%s)", m.CountryCode)
+	}
+	return ""
+}
+
+func collectTracePublicIPs(outHops, retHops []RouteHop, homeIP, destIP string) []string {
+	seen := make(map[string]bool)
+	var list []string
+	add := func(raw string) {
+		s := strings.TrimSpace(raw)
+		if s == "" || s == "*" || seen[s] {
+			return
+		}
+		parsed := net.ParseIP(s)
+		if parsed == nil || IsNonPublicIP(parsed) {
+			return
+		}
+		seen[s] = true
+		list = append(list, parsed.String())
+	}
+	add(homeIP)
+	add(destIP)
+	for _, h := range outHops {
+		add(h.IP)
+	}
+	for _, h := range retHops {
+		add(h.IP)
+	}
+	if len(list) > 35 {
+		list = list[:35]
+	}
+	return list
+}
+
+func lookupBatchIPMetaBounded(ctx context.Context, localIP net.IP, ips []string) map[string]ipMetaInfo {
+	out := make(map[string]ipMetaInfo, len(ips))
+	if len(ips) == 0 {
+		return out
+	}
+	var uncached []string
+	for _, ip := range ips {
+		if v, ok := ipMetaCache.Load(ip); ok {
+			out[ip] = v.(ipMetaInfo)
+		} else {
+			uncached = append(uncached, ip)
+		}
+	}
+	if len(uncached) == 0 || ctx == nil || localIP == nil || localIP.IsLoopback() {
+		return out
+	}
+
+	bctx, cancel := context.WithTimeout(ctx, 2200*time.Millisecond)
+	defer cancel()
+
+	apiIP := resolveDirectTargetHostIP(bctx, "ip-api.com", localIP)
+	if apiIP == "" {
+		return out
+	}
+
+	payload, err := json.Marshal(uncached)
+	if err != nil {
+		return out
+	}
+
+	network := "tcp4"
+	if localIP.To4() == nil {
+		network = "tcp6"
+	}
+	dialAddr := net.JoinHostPort(apiIP, "80")
+	dialer := &net.Dialer{
+		Timeout:   1500 * time.Millisecond,
+		LocalAddr: &net.TCPAddr{IP: localIP},
+	}
+	tr := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(dctx, network, dialAddr)
+		},
+	}
+	defer tr.CloseIdleConnections()
+
+	client := &http.Client{Transport: tr, Timeout: 1900 * time.Millisecond}
+	req, err := http.NewRequestWithContext(
+		bctx,
+		http.MethodPost,
+		"http://ip-api.com/batch?fields=status,query,countryCode,city,isp,org,as",
+		bytes.NewReader(payload),
+	)
+	if err != nil {
+		return out
+	}
+	req.Host = "ip-api.com"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "RouteHelm-Probe/1.1")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return out
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return out
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return out
+	}
+	var parsed []ipMetaInfo
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return out
+	}
+	for _, item := range parsed {
+		if item.Status == "success" && item.Query != "" {
+			ipMetaCache.Store(item.Query, item)
+			out[item.Query] = item
+		}
+	}
+	return out
+}
+
+func applyBatchIPMetaToHops(hops []RouteHop, metaMap map[string]ipMetaInfo) {
+	for i := range hops {
+		h := &hops[i]
+		m, ok := metaMap[h.IP]
+		if !ok {
+			continue
+		}
+		code := m.ASNCode()
+		combined := strings.ToLower(m.AS + " " + m.ISP + " " + m.Org)
+		// Normalize carrier subtype ASNs when ISP/Org unambiguously identifies premium vs standard plane
+		switch {
+		case strings.Contains(combined, "cn2") || strings.Contains(combined, "ctgnet") || code == "AS23764":
+			code = "AS4809"
+		case strings.Contains(combined, "cmin2"):
+			code = "AS58807"
+		case code == "AS56040" || code == "AS56041" || code == "AS56046" || code == "AS56047" || code == "AS56048":
+			code = "AS9808"
+		case code == "AS4812":
+			code = "AS4134"
+		}
+		if code != "" && (h.ASN == "" || h.ASN == "ISP" || h.ASN == "DEST" || h.ASN == "ORIGIN") {
+			h.ASN = code
+		}
+	}
+}
+
+func mergeBatchLabelsIntoEnriched(hops []RouteHop, metaMap map[string]ipMetaInfo, isReturn bool) {
+	for i := range hops {
+		h := &hops[i]
+		m, ok := metaMap[h.IP]
+		if !ok {
+			continue
+		}
+		if code := m.ASNCode(); code != "" && (h.ASN == "" || h.ASN == "ISP" || h.ASN == "DEST" || h.ASN == "ORIGIN") {
+			h.ASN = code
+		}
+		// Upgrade generic fallback labels ("国际骨干" / "目标落地机房" / "VPS 机房网关" / "城域宽带") to real ISP/Org + Country!
+		if h.Backbone == "TRANSIT" || h.Backbone == "ISP_EDGE" {
+			if rich := m.ShortCarrierZh(); rich != "" {
+				h.BackboneLabel = rich
+				if !isReturn && i == len(hops)-1 && h.Backbone == "TRANSIT" {
+					h.BackboneLabel = rich
+				}
+			}
+		}
+	}
+}
+
+func buildRouteTraceSummaryWithMeta(r RouteTraceResult, rawHomeIP, resolvedIP string, metaMap map[string]ipMetaInfo, outboundRelayLabel string) string {
+	base := buildRouteTraceSummary(r)
+	verdict := synthesizeActualLineVerdict(r, rawHomeIP, resolvedIP, metaMap)
+	var prefixParts []string
+	if verdict != "" {
+		prefixParts = append(prefixParts, "ActualLine="+verdict)
+	}
+	if outboundRelayLabel != "" {
+		prefixParts = append(prefixParts, "OutboundRelay="+outboundRelayLabel)
+	}
+	if len(prefixParts) == 0 {
+		return base
+	}
+	prefix := strings.Join(prefixParts, " | ")
+	if base == "" {
+		return prefix
+	}
+	return prefix + " | " + base
+}
+
+func synthesizeActualLineVerdict(r RouteTraceResult, rawHomeIP, resolvedIP string, metaMap map[string]ipMetaInfo) string {
+	var originPart string
+	if hm, ok := metaMap[rawHomeIP]; ok {
+		carrier := hm.ShortCarrierZh()
+		asn := hm.ASNCode()
+		if carrier != "" && asn != "" {
+			originPart = fmt.Sprintf("%s (%s)", carrier, asn)
+		} else if carrier != "" {
+			originPart = carrier
+		}
+	}
+	if originPart == "" {
+		originPart = "本机直连宽带"
+	}
+
+	var backbonePart string
+	isCleanGrade := func(g string) bool {
+		return g != "" &&
+			g != "UNKNOWN" &&
+			g != "UNAVAILABLE" &&
+			g != "NO_SSH" &&
+			g != "SSH_ERROR" &&
+			g != "BGP Direct" &&
+			!strings.Contains(g, "内网") &&
+			!strings.Contains(g, "屏蔽") &&
+			!strings.Contains(g, "受限") &&
+			!strings.Contains(g, "TUN")
+	}
+	if isCleanGrade(r.ReturnGrade) && isCleanGrade(r.OutboundGrade) && r.ReturnGrade != r.OutboundGrade {
+		backbonePart = fmt.Sprintf("去程 %s / 回程 %s", r.OutboundGrade, r.ReturnGrade)
+	} else if isCleanGrade(r.ReturnGrade) {
+		backbonePart = r.ReturnGrade
+	} else if isCleanGrade(r.OutboundGrade) {
+		backbonePart = r.OutboundGrade
+	}
+
+	var destPart string
+	var destCC string
+	if dm, ok := metaMap[resolvedIP]; ok {
+		destCC = strings.ToUpper(strings.TrimSpace(dm.CountryCode))
+		carrier := dm.ShortCarrierZh()
+		asn := dm.ASNCode()
+		if carrier != "" && asn != "" && !strings.Contains(backbonePart, asn) {
+			destPart = fmt.Sprintf("落地 %s (%s)", carrier, asn)
+		} else if carrier != "" && !strings.Contains(backbonePart, carrier) {
+			destPart = fmt.Sprintf("落地 %s", carrier)
+		}
+	}
+
+	var rttVerdict string
+	if r.DirectRTTMs > 0 {
+		switch destCC {
+		case "HK", "MO", "TW":
+			if r.DirectRTTMs <= 65 {
+				rttVerdict = fmt.Sprintf("近岸直连 %dms（无绕路）", r.DirectRTTMs)
+			} else if r.DirectRTTMs >= 150 {
+				rttVerdict = fmt.Sprintf("直连 %dms（时延偏高，疑似跨洋绕路）", r.DirectRTTMs)
+			} else {
+				rttVerdict = fmt.Sprintf("直连 %dms", r.DirectRTTMs)
+			}
+		case "JP", "KR", "SG":
+			if r.DirectRTTMs <= 115 {
+				rttVerdict = fmt.Sprintf("亚太直连 %dms（无跨洋绕美）", r.DirectRTTMs)
+			} else if r.DirectRTTMs >= 165 {
+				rttVerdict = fmt.Sprintf("直连 %dms（疑似绕美）", r.DirectRTTMs)
+			} else {
+				rttVerdict = fmt.Sprintf("直连 %dms", r.DirectRTTMs)
+			}
+		case "US", "CA":
+			rttVerdict = fmt.Sprintf("美洲跨洋直连 %dms", r.DirectRTTMs)
+		case "DE", "NL", "GB", "FR":
+			rttVerdict = fmt.Sprintf("欧洲跨洲直连 %dms", r.DirectRTTMs)
+		default:
+			rttVerdict = fmt.Sprintf("直连 %dms", r.DirectRTTMs)
+		}
+	}
+
+	var segs []string
+	if backbonePart != "" {
+		segs = append(segs, fmt.Sprintf("%s ⇄ %s", originPart, backbonePart))
+	} else {
+		segs = append(segs, originPart)
+	}
+	if destPart != "" {
+		segs = append(segs, destPart)
+	}
+	if rttVerdict != "" {
+		segs = append(segs, rttVerdict)
+	}
+	if len(segs) <= 1 && backbonePart == "" && destPart == "" {
+		return ""
+	}
+	return strings.Join(segs, " · ")
+}
+
+// ============================================================
+// Direct Nationwide Public Monitoring Probe Engine (itdog / ping.pe style)
+// ============================================================
+
+const (
+	// Standard Guangdong provincial public carrier DNS/router anchors for 3-carrier return traces (same as backtrace / nexttrace)
+	publicAnchorChinaMobile  = "211.136.192.6"  // 广东广州移动 (AS9808/AS56040)
+	publicAnchorChinaTelecom = "202.96.128.86"  // 广东广州电信 (AS4134)
+	publicAnchorChinaUnicom  = "210.21.196.6"   // 广东广州联通 (AS4837)
+)
+
+func selectReturnTargetIP(probeSrc, rawHomeIP string, homeMeta ipMetaInfo) string {
+	combined := strings.ToLower(homeMeta.AS + " " + homeMeta.ISP + " " + homeMeta.Org)
+	asn := homeMeta.ASNCode()
+	switch probeSrc {
+	case "cm_public":
+		if rawHomeIP != "" && (asn == "AS9808" || asn == "AS56040" || strings.Contains(combined, "mobile")) {
+			return rawHomeIP
+		}
+		return publicAnchorChinaMobile
+	case "ct_public":
+		if rawHomeIP != "" && (asn == "AS4134" || asn == "AS4809" || strings.Contains(combined, "telecom") || strings.Contains(combined, "chinanet")) {
+			return rawHomeIP
+		}
+		return publicAnchorChinaTelecom
+	case "cu_public":
+		if rawHomeIP != "" && (asn == "AS4837" || asn == "AS9929" || strings.Contains(combined, "unicom")) {
+			return rawHomeIP
+		}
+		return publicAnchorChinaUnicom
+	default:
+		return rawHomeIP
+	}
+}
+
+type gpLocationSpec struct {
+	Country string `json:"country,omitempty"`
+	City    string `json:"city,omitempty"`
+	ASN     int    `json:"asn,omitempty"`
+	Network string `json:"network,omitempty"`
+	Limit   int    `json:"limit,omitempty"`
+}
+
+type gpCreateReq struct {
+	Type               string           `json:"type"`
+	Target             string           `json:"target"`
+	Locations          []gpLocationSpec `json:"locations"`
+	Limit              int              `json:"limit,omitempty"`
+	MeasurementOptions map[string]any   `json:"measurementOptions,omitempty"`
+}
+
+type gpCreateResp struct {
+	ID string `json:"id"`
+}
+
+type gpPollResp struct {
+	Status  string `json:"status"`
+	Results []struct {
+		Probe struct {
+			Country string `json:"country"`
+			City    string `json:"city"`
+			ASN     int    `json:"asn"`
+			Network string `json:"network"`
+		} `json:"probe"`
+		Result struct {
+			Status    string `json:"status"`
+			RawOutput string `json:"rawOutput"`
+		} `json:"result"`
+	} `json:"results"`
+}
+
+func buildPublicProbeLocationCandidates(probeSrc string, homeMeta ipMetaInfo) [][]gpLocationSpec {
+	switch probeSrc {
+	case "cm_public":
+		return [][]gpLocationSpec{
+			{{Country: "CN", City: "Guangzhou", ASN: 56040}, {Country: "CN", ASN: 9808}},
+			{{Country: "CN", Network: "China Mobile"}},
+			{{Country: "CN"}},
+		}
+	case "ct_public":
+		return [][]gpLocationSpec{
+			{{Country: "CN", City: "Dongguan", ASN: 4134}, {Country: "CN", ASN: 4134}},
+			{{Country: "CN", ASN: 4134}},
+			{{Country: "CN"}},
+		}
+	case "cu_public":
+		return [][]gpLocationSpec{
+			{{Country: "CN", ASN: 4837}, {Country: "CN", ASN: 9929}},
+			{{Country: "CN", ASN: 4837}},
+			{{Country: "CN"}},
+		}
+	}
+
+	// auto_public: match user's detected broadband carrier
+	cc := strings.ToUpper(strings.TrimSpace(homeMeta.CountryCode))
+	combined := strings.ToLower(homeMeta.AS + " " + homeMeta.ISP + " " + homeMeta.Org)
+	asn := homeMeta.ASNCode()
+
+	if cc == "" || cc == "CN" {
+		switch {
+		case asn == "AS9808" || asn == "AS56040" || strings.Contains(combined, "mobile"):
+			return [][]gpLocationSpec{
+				{{Country: "CN", City: "Guangzhou", ASN: 56040}, {Country: "CN", ASN: 9808}},
+				{{Country: "CN", Network: "China Mobile"}},
+				{{Country: "CN"}},
+			}
+		case asn == "AS4134" || asn == "AS4809" || strings.Contains(combined, "telecom") || strings.Contains(combined, "chinanet"):
+			return [][]gpLocationSpec{
+				{{Country: "CN", City: "Dongguan", ASN: 4134}, {Country: "CN", ASN: 4134}},
+				{{Country: "CN", ASN: 4134}},
+				{{Country: "CN"}},
+			}
+		case asn == "AS4837" || asn == "AS9929" || strings.Contains(combined, "unicom"):
+			return [][]gpLocationSpec{
+				{{Country: "CN", ASN: 4837}, {Country: "CN", ASN: 9929}},
+				{{Country: "CN", ASN: 4837}},
+				{{Country: "CN"}},
+			}
+		default:
+			return [][]gpLocationSpec{{{Country: "CN"}}}
+		}
+	}
+	return [][]gpLocationSpec{{{Country: cc}}}
+}
+
+// runDirectPublicProbeTraceroute dispatches a real public monitoring probe (like itdog.cn / ping.pe)
+// directly to targetIP (strictly public IPv4/IPv6 literal, zero private domain or user IP sent),
+// picks the probe result with the richest public carrier hops, and strips the probe's internal LAN hops
+// so Hop #1 starts cleanly on the public carrier network.
+func runDirectPublicProbeTraceroute(
+	ctx context.Context,
+	localIP net.IP,
+	targetIP string,
+	probeSrc string,
+	homeMeta ipMetaInfo,
+) ([]RouteHop, string) {
+	if ctx == nil || localIP == nil || localIP.IsLoopback() {
+		return nil, ""
+	}
+	dst := net.ParseIP(strings.TrimSpace(targetIP))
+	if dst == nil || IsNonPublicIP(dst) {
+		return nil, ""
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, 11*time.Second)
+	defer cancel()
+
+	gpIP := resolveDirectTargetHostIP(pctx, "api.globalping.io", localIP)
+	if gpIP == "" {
+		return nil, ""
+	}
+
+	network := "tcp4"
+	if localIP.To4() == nil {
+		network = "tcp6"
+	}
+	dialAddr := net.JoinHostPort(gpIP, "443")
+	dialer := &net.Dialer{
+		Timeout:   2500 * time.Millisecond,
+		LocalAddr: &net.TCPAddr{IP: localIP},
+	}
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{ServerName: "api.globalping.io"},
+		DialContext: func(dctx context.Context, _, _ string) (net.Conn, error) {
+			return dialer.DialContext(dctx, network, dialAddr)
+		},
+	}
+	defer tr.CloseIdleConnections()
+	client := &http.Client{Transport: tr, Timeout: 3500 * time.Millisecond}
+
+	var measID string
+	for _, locs := range buildPublicProbeLocationCandidates(probeSrc, homeMeta) {
+		if pctx.Err() != nil {
+			return nil, ""
+		}
+		reqBody, _ := json.Marshal(gpCreateReq{
+			Type:               "traceroute",
+			Target:             dst.String(), // Strictly public IP literal only!
+			Locations:          locs,
+			MeasurementOptions: map[string]any{"protocol": "ICMP"},
+		})
+		creq, err := http.NewRequestWithContext(pctx, http.MethodPost, "https://api.globalping.io/v1/measurements", bytes.NewReader(reqBody))
+		if err != nil {
+			continue
+		}
+		creq.Host = "api.globalping.io"
+		creq.Header.Set("Content-Type", "application/json")
+		creq.Header.Set("User-Agent", "RouteHelm-Probe/1.1")
+		resp, err := client.Do(creq)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			var cr gpCreateResp
+			if json.Unmarshal(body, &cr) == nil && cr.ID != "" {
+				measID = cr.ID
+				break
+			}
+		}
+	}
+	if measID == "" {
+		return nil, ""
+	}
+
+	var poll gpPollResp
+	for attempt := 0; attempt < 6; attempt++ {
+		waitDur := 1800 * time.Millisecond
+		if attempt > 0 {
+			waitDur = 1400 * time.Millisecond
+		}
+		select {
+		case <-pctx.Done():
+			break
+		case <-time.After(waitDur):
+		}
+		greq, err := http.NewRequestWithContext(pctx, http.MethodGet, "https://api.globalping.io/v1/measurements/"+measID, nil)
+		if err != nil {
+			break
+		}
+		greq.Host = "api.globalping.io"
+		greq.Header.Set("User-Agent", "RouteHelm-Probe/1.1")
+		resp, err := client.Do(greq)
+		if err != nil {
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 96*1024))
+		_ = resp.Body.Close()
+		if json.Unmarshal(body, &poll) == nil && len(poll.Results) > 0 {
+			if poll.Status != "in-progress" {
+				break
+			}
+			// If at least one probe already finished with >= 3 public hops after 4.5s, use it without waiting for slower sibling
+			if attempt >= 2 {
+				ready := false
+				for _, r := range poll.Results {
+					if r.Result.Status == "finished" && strings.TrimSpace(r.Result.RawOutput) != "" {
+						ready = true
+						break
+					}
+				}
+				if ready {
+					break
+				}
+			}
+		}
+	}
+
+	if len(poll.Results) == 0 {
+		return nil, ""
+	}
+
+	// Pick the probe result with the richest count of distinct public hop IPs
+	bestScore := -1
+	var bestHops []RouteHop
+	var bestLabel string
+
+	for _, resItem := range poll.Results {
+		rawOut := strings.TrimSpace(resItem.Result.RawOutput)
+		if rawOut == "" {
+			continue
+		}
+		var parsed []RouteHop
+		for _, line := range strings.Split(strings.ReplaceAll(rawOut, "\r\n", "\n"), "\n") {
+			if h, ok := parseUnixTracerouteLine(line); ok {
+				parsed = append(parsed, h)
+			}
+		}
+		parsed = trimTrailingTimeoutHops(parsed)
+		firstPub := -1
+		pubCount := 0
+		for i, h := range parsed {
+			if h.IP != "" && h.IP != "*" {
+				if p := net.ParseIP(h.IP); p != nil && !IsNonPublicIP(p) {
+					pubCount++
+					if firstPub < 0 {
+						firstPub = i
+					}
+				}
+			}
+		}
+		if firstPub < 0 || pubCount == 0 {
+			continue
+		}
+		// Strip probe machine's own private LAN/CGNAT gateway hops so Hop #1 begins cleanly on the public carrier network!
+		cleanTail := make([]RouteHop, len(parsed[firstPub:]))
+		copy(cleanTail, parsed[firstPub:])
+		for i := range cleanTail {
+			cleanTail[i].Hop = i + 1
+		}
+		if pubCount > bestScore {
+			bestScore = pubCount
+			bestHops = cleanTail
+			pr := resItem.Probe
+			city := strings.TrimSpace(pr.City)
+			netLow := strings.ToLower(pr.Network)
+			switch {
+			case strings.Contains(netLow, "mobile"):
+				bestLabel = fmt.Sprintf("%s移动 (AS%d)", city, pr.ASN)
+			case strings.Contains(netLow, "telecom") || strings.Contains(netLow, "chinanet"):
+				bestLabel = fmt.Sprintf("%s电信 (AS%d)", city, pr.ASN)
+			case strings.Contains(netLow, "unicom"):
+				bestLabel = fmt.Sprintf("%s联通 (AS%d)", city, pr.ASN)
+			default:
+				bestLabel = fmt.Sprintf("%s (AS%d)", city, pr.ASN)
+			}
+		}
+	}
+
+	return bestHops, strings.TrimSpace(bestLabel)
 }

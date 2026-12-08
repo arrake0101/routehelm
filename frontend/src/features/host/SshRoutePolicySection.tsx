@@ -95,7 +95,6 @@ export function SshRoutePolicySection({
           <NetworkIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
           <span>{t('host.route.sectionTitle')}</span>
         </span>
-        <span className="text-[10.5px] text-[var(--rh-text-muted)]">{t('host.route.sectionHint')}</span>
       </div>
 
       <div className="flex flex-col gap-1 text-[11.5px]">

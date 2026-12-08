@@ -210,9 +210,17 @@ export interface RouteTargetDTO {
   lastTestedAt?: string;
 }
 
+export type RouteProbeSource =
+  | 'auto_public'
+  | 'cm_public'
+  | 'ct_public'
+  | 'cu_public'
+  | 'local_nic';
+
 export interface RunRouteTraceInput {
   targetType?: 'host' | 'node' | string;
   targetId: string;
+  probeSource?: RouteProbeSource | string;
   outboundOnly?: boolean;
   returnOnly?: boolean;
   toolCallId?: string;

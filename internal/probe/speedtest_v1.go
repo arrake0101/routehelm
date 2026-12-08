@@ -700,29 +700,37 @@ func resolveDirectTargetHostIP(ctx context.Context, host string, localIP net.IP)
 	}
 
 	if localIP != nil {
-		dnsServers := []string{"1.1.1.1:53", "223.5.5.5:53"}
+		// 1. Fast UDP/TCP DNS bound to physical NIC (strictly drops Fake-IP 198.18.0.0/15)
+		hooks := activeDirectProbeHooks()
+		dnsServers := hooks.udpDNSServers4
+		dohEndpoints := hooks.dohEndpoints4
 		if wantV6 {
-			dnsServers = []string{"[2606:4700:4700::1111]:53", "[2400:3200::1]:53"}
+			dnsServers = hooks.udpDNSServers6
+			dohEndpoints = hooks.dohEndpoints6
 		}
-		for _, srv := range dnsServers {
-			serverAddr := srv
-			res := &net.Resolver{
-				PreferGo: true,
-				Dial: func(dctx context.Context, network, _ string) (net.Conn, error) {
-					d := net.Dialer{
-						Timeout:   2 * time.Second,
-						LocalAddr: &net.UDPAddr{IP: localIP},
-					}
-					return d.DialContext(dctx, "udp", serverAddr)
-				},
-			}
+		if len(dnsServers) > 0 {
 			qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			ips, err := res.LookupIPAddr(qctx, clean)
+			qRes := racePhysicalDNSServers(qctx, clean, localIP, wantV6, dnsServers)
 			cancel()
-			if err == nil {
-				if chosen := pickMatchingIP(ips); chosen != "" {
-					return chosen
-				}
+			if len(qRes.ips) > 0 {
+				return qRes.ips[0].String()
+			}
+		}
+		// 2. Physical-NIC DoH directly to literal IP (https://223.5.5.5/resolve & https://1.1.1.1/dns-query):
+		// completely immune to Windows/macOS TUN `dns-hijack: any:53` returning Fake-IP 198.18.0.0/15!
+		if len(dohEndpoints) > 0 {
+			qctx, cancel := context.WithTimeout(ctx, 2800*time.Millisecond)
+			qRes := racePhysicalDoHEndpoints(qctx, clean, localIP, wantV6, dohEndpoints)
+			cancel()
+			if len(qRes.ips) > 0 {
+				return qRes.ips[0].String()
+			}
+			// Check opposite RR family if primary family had no record
+			qctxAlt, cancelAlt := context.WithTimeout(ctx, 2000*time.Millisecond)
+			altRes := racePhysicalDoHEndpoints(qctxAlt, clean, localIP, !wantV6, dohEndpoints)
+			cancelAlt()
+			if len(altRes.ips) > 0 {
+				return altRes.ips[0].String()
 			}
 		}
 	}

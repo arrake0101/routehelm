@@ -56,7 +56,9 @@ type PhysicalDirectProbeResult struct {
 	PhysicalLocalIP         string `json:"physicalLocalIp,omitempty"`
 	TargetHost              string `json:"targetHost,omitempty"`
 	TargetPort              int    `json:"targetPort,omitempty"`
+	ResolvedIP              string `json:"resolvedIp,omitempty"`
 	TunBypassVerified       bool   `json:"tunBypassVerified"`
+	ErrorCode               string `json:"errorCode,omitempty"`
 	PhysicalDirectError     string `json:"physicalDirectError,omitempty"`
 	ProbedAt                string `json:"probedAt"`
 }
@@ -101,67 +103,133 @@ func probePhysicalDirectTCP(ctx context.Context, host string, port int, preferre
 		ProbedAt:            now,
 	}
 	if canonical == "" {
+		res.ErrorCode = DirectProbeErrEmptyHost
 		res.PhysicalDirectError = "target host is empty"
 		return res
 	}
 
-	nicName, localIP, err := ssh.ResolvePhysicalNICIP(preferredNic, canonical)
-	if err != nil {
-		res.PhysicalDirectError = err.Error()
-		return res
+	hooks := activeDirectProbeHooks()
+	resolved := resolvePhysicalDirectTarget(ctx, canonical, preferredNic, hooks)
+	if resolved.nicName != "" {
+		res.PhysicalNicName = resolved.nicName
 	}
-	res.PhysicalNicName = nicName
-	res.PhysicalLocalIP = localIP.String()
-	res.TunBypassVerified = true
-
-	timeout := 3 * time.Second
-	if dl, ok := ctx.Deadline(); ok {
-		if rem := time.Until(dl); rem > 0 && rem < timeout {
-			timeout = rem
-		}
+	if resolved.localIP != nil {
+		res.PhysicalLocalIP = resolved.localIP.String()
+		res.TunBypassVerified = true
 	}
-	addr := net.JoinHostPort(canonical, strconv.Itoa(port))
-	dialer := &net.Dialer{Timeout: timeout}
-	network := "tcp"
-	// Bind explicit physical LocalAddr for non-loopback targets (loopback targets cannot route from LAN NIC IP on Windows/Linux)
-	if tip := net.ParseIP(strings.Trim(canonical, "[]")); tip == nil || !tip.IsLoopback() {
-		dialer.LocalAddr = &net.TCPAddr{IP: localIP}
-		if localIP.To4() != nil {
-			network = "tcp4"
-		} else {
-			network = "tcp6"
-		}
-	}
-
-	start := time.Now()
-	conn, derr := dialer.DialContext(ctx, network, addr)
-	if derr != nil {
+	if resolved.errorCode != "" {
 		res.PhysicalDirectReachable = false
-		res.PhysicalDirectError = derr.Error()
+		res.ErrorCode = resolved.errorCode
+		res.PhysicalDirectError = resolved.errorText
+		if resolved.sawFakeIP != "" {
+			res.ResolvedIP = resolved.sawFakeIP
+		} else if len(resolved.ips) > 0 {
+			res.ResolvedIP = resolved.ips[0].String()
+		}
 		return res
 	}
-	if verifySSHBanner {
-		_ = conn.SetReadDeadline(time.Now().Add(timeout))
-		line, rerr := bufio.NewReader(conn).ReadString('\n')
-		_ = conn.Close()
-		if rerr != nil || !strings.HasPrefix(line, "SSH-") {
-			res.PhysicalDirectReachable = false
-			if rerr != nil {
-				res.PhysicalDirectError = rerr.Error()
-			} else {
-				res.PhysicalDirectError = "ssh banner timeout"
-			}
-			return res
+	if len(resolved.ips) == 0 {
+		res.PhysicalDirectReachable = false
+		res.ErrorCode = DirectProbeErrDNSFailed
+		res.PhysicalDirectError = fmt.Sprintf("no routable IP resolved for %s", canonical)
+		return res
+	}
+
+	maxCandidates := len(resolved.ips)
+	if maxCandidates > 2 {
+		maxCandidates = 2
+	}
+	perAttemptTimeout := 3 * time.Second
+	if maxCandidates > 1 {
+		perAttemptTimeout = 2500 * time.Millisecond
+	}
+
+	var lastErr error
+	var lastErrCode string
+	var lastErrText string
+	var lastIP string
+
+	for i := 0; i < maxCandidates; i++ {
+		if ctx.Err() != nil {
+			lastErr = ctx.Err()
+			lastErrCode = ClassifyDirectProbeError(lastErr, lastErr.Error())
+			lastErrText = lastErr.Error()
+			break
 		}
-	} else {
-		_ = conn.Close()
+		candIP := resolved.ips[i]
+		lastIP = candIP.String()
+
+		timeout := perAttemptTimeout
+		if dl, ok := ctx.Deadline(); ok {
+			rem := time.Until(dl)
+			if rem <= 0 {
+				lastErr = context.DeadlineExceeded
+				lastErrCode = DirectProbeErrTimeout
+				lastErrText = context.DeadlineExceeded.Error()
+				break
+			}
+			if rem < timeout {
+				timeout = rem
+			}
+		}
+
+		var bindIP net.IP
+		network := "tcp"
+		if resolved.bindLocal && resolved.localIP != nil && !candIP.IsLoopback() {
+			bindIP = resolved.localIP
+			if candIP.To4() != nil {
+				network = "tcp4"
+			} else {
+				network = "tcp6"
+			}
+		}
+
+		// Measure pure direct TCP connect RTT (excluding DNS lookup latency)
+		start := time.Now()
+		conn, derr := hooks.dialTCP(ctx, network, directDialAddr(candIP, port), bindIP, timeout)
+		if derr != nil {
+			lastErr = derr
+			lastErrCode = ClassifyDirectProbeError(derr, derr.Error())
+			lastErrText = derr.Error()
+			continue
+		}
+		if verifySSHBanner {
+			_ = conn.SetReadDeadline(time.Now().Add(timeout))
+			line, rerr := bufio.NewReader(conn).ReadString('\n')
+			_ = conn.Close()
+			if rerr != nil || !strings.HasPrefix(line, "SSH-") {
+				res.PhysicalDirectReachable = false
+				res.ResolvedIP = lastIP
+				res.ErrorCode = DirectProbeErrSSHBanner
+				if rerr != nil {
+					res.PhysicalDirectError = "ssh banner: " + rerr.Error()
+				} else {
+					res.PhysicalDirectError = "ssh banner timeout"
+				}
+				return res
+			}
+		} else {
+			_ = conn.Close()
+		}
+		ms := int(time.Since(start).Milliseconds())
+		if ms < 1 {
+			ms = 1
+		}
+		res.PhysicalDirectReachable = true
+		res.PhysicalDirectRttMs = ms
+		res.ResolvedIP = lastIP
+		res.ErrorCode = ""
+		res.PhysicalDirectError = ""
+		return res
 	}
-	ms := int(time.Since(start).Milliseconds())
-	if ms < 1 {
-		ms = 1
+
+	res.PhysicalDirectReachable = false
+	res.ResolvedIP = lastIP
+	if lastErrCode == "" {
+		lastErrCode = ClassifyDirectProbeError(lastErr, lastErrText)
 	}
-	res.PhysicalDirectReachable = true
-	res.PhysicalDirectRttMs = ms
+	res.ErrorCode = lastErrCode
+	res.PhysicalDirectError = lastErrText
 	return res
 }
 

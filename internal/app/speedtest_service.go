@@ -189,6 +189,7 @@ type RouteTargetDTO struct {
 type RunRouteTraceInput struct {
 	TargetType   string `json:"targetType,omitempty"` // "host" | "node" (auto-detected if omitted)
 	TargetID     string `json:"targetId"`
+	ProbeSource  string `json:"probeSource,omitempty"` // "auto_public" (default) | "cm_public" | "ct_public" | "cu_public" | "local_nic"
 	OutboundOnly bool   `json:"outboundOnly,omitempty"`
 	ReturnOnly   bool   `json:"returnOnly,omitempty"`
 	ToolCallID   string `json:"toolCallId,omitempty"`
@@ -1524,11 +1525,11 @@ func (s *SpeedtestService) RunRouteTraceContext(ctx context.Context, in RunRoute
 	if sshHostID != "" && s.deps.SSH != nil && !in.OutboundOnly {
 		hostIDForSSH := sshHostID
 		remoteExec = func(rctx context.Context, script string) (string, error) {
-			res, err := s.deps.SSH.ExecStream(rctx, hostIDForSSH, script, ssh.ExecOptions{
+			res, err := s.deps.SSH.ExecReadOnlyWithDirectNICFallback(rctx, hostIDForSSH, script, ssh.ExecOptions{
 				Timeout:        24 * time.Second,
 				MaxOutputBytes: 512 * 1024,
 				Mutating:       false, // Strictly read-only: preserves zero_write=1 on bare VPS hosts!
-			}, nil)
+			})
 			return res.Stdout, err
 		}
 	}
@@ -1544,6 +1545,7 @@ func (s *SpeedtestService) RunRouteTraceContext(ctx context.Context, in RunRoute
 		TargetRegion: targetRegion,
 		HostID:       sshHostID,
 		PreferredNIC: preferredNIC,
+		ProbeSource:  strings.TrimSpace(in.ProbeSource),
 		OutboundOnly: in.OutboundOnly,
 		ReturnOnly:   in.ReturnOnly,
 		RemoteExec:   remoteExec,

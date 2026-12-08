@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { CFPanelServerDTO, HostRecord, HostTelemetryFrame } from '@/lib/bridge';
 import {
   CfsmVirtualWsHub,
   RH_CFSM_STANDALONE_THEME_OPTIONS_KEY,
@@ -11,7 +12,7 @@ import {
   type CFSMHistoryMetricRow,
   type CFSMServerRecord,
 } from '../cfsmVirtualBridge';
-import type { MonitorItem } from '../monitorUtils';
+import { buildMonitorFleet, type MonitorItem } from '../monitorUtils';
 
 function makeMonitorItem(overrides: Partial<MonitorItem> = {}): MonitorItem {
   return {
@@ -295,5 +296,200 @@ describe('cfsmVirtualBridge — Exact Upstream CF-Server-Monitor RPC & WS Contra
     expect(match![1]).toContain('ev.source!==window.parent||ev.origin!==ORIGIN');
     expect(match![1]).toContain('postMessage(payload,ORIGIN)');
     expect(match![1]).toContain('/^#?\\/?admin(\\/|\\?|#|$)/i');
+  });
+
+  it('excludes unprobed SSH hosts from buildMonitorFleet and virtual /api/servers, /api/server, and WS while keeping probed online, probed offline, and remote CFSM servers', () => {
+    const makeHost = (
+      id: string,
+      name: string,
+      ip: string,
+      region: string,
+      status: HostRecord['status'],
+    ): HostRecord => ({
+      id,
+      name,
+      host: ip,
+      port: 22,
+      username: 'root',
+      credRef: '',
+      hostKeyFp: '',
+      tagsJson: '[]',
+      role: 'direct',
+      provider: 'DemoCloud',
+      region,
+      expireDate: '',
+      monthlyBwGb: 1000,
+      usedBwGb: 0,
+      status,
+      lastRttMs: 25,
+      factsJson: '{}',
+      probeJson: '{}',
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: '',
+      createdAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00Z',
+    });
+
+    const hosts: HostRecord[] = [
+      makeHost('ssh-only-01', 'SSH Only DE', '198.51.100.11', 'Germany', 'online'),
+      makeHost('probed-online-01', 'Tokyo Online', '203.0.113.21', 'Japan', 'online'),
+      makeHost('probed-offline-cache-01', 'Singapore Offline Cache', '203.0.113.22', 'Singapore', 'offline'),
+      makeHost('probed-offline-panel-01', 'Korea Offline Panel', '203.0.113.23', 'South Korea', 'offline'),
+    ];
+
+    const telemetryByHost: Record<string, HostTelemetryFrame> = {
+      'probed-online-01': {
+        hostId: 'probed-online-01',
+        reportedAt: '2026-12-01T06:55:00Z',
+        online: true,
+        uptimeSec: 3600,
+        cpuPct: 21.5,
+        memUsedMb: 512,
+        memTotalMb: 2048,
+        swapUsedMb: 0,
+        diskUsedPct: 30,
+        netRxBps: 1_200_000,
+        netTxBps: 600_000,
+        monthRxBytes: 10_000_000,
+        monthTxBytes: 5_000_000,
+        carrierRttMs: { CT: 35, CU: 38, CM: 44 },
+        lossPct: 0,
+        agentVersion: '1.3.0',
+        sparkline: [],
+      },
+      'probed-offline-cache-01': {
+        hostId: 'probed-offline-cache-01',
+        reportedAt: '2026-12-01T06:00:00Z',
+        online: false,
+        uptimeSec: 0,
+        cpuPct: 0,
+        memUsedMb: 256,
+        memTotalMb: 2048,
+        swapUsedMb: 0,
+        diskUsedPct: 22,
+        netRxBps: 0,
+        netTxBps: 0,
+        monthRxBytes: 0,
+        monthTxBytes: 0,
+        carrierRttMs: { CT: 0, CU: 0, CM: 0 },
+        lossPct: 0,
+        agentVersion: '1.3.0',
+        sparkline: [],
+      },
+    };
+
+    const panelServers: CFPanelServerDTO[] = [
+      {
+        serverId: 'srv-kr-off',
+        name: 'Korea Offline Panel',
+        ip: '203.0.113.23',
+        os: 'Ubuntu 24.04',
+        arch: 'amd64',
+        region: 'KR',
+        online: false,
+        cpuPct: 0,
+        memPct: 0,
+        memUsedMb: 0,
+        memTotalMb: 2048,
+        diskUsedPct: 18,
+        netInSpeed: 0,
+        netOutSpeed: 0,
+        lastUpdated: '2026-12-01T05:00:00Z',
+        boundHostId: 'probed-offline-panel-01',
+      },
+      {
+        serverId: 'remote-cfsm-on',
+        name: 'Remote HK Online',
+        ip: '198.51.100.88',
+        os: 'Debian 12',
+        arch: 'amd64',
+        region: 'HK',
+        online: true,
+        cpuPct: 14.2,
+        memPct: 25,
+        memUsedMb: 512,
+        memTotalMb: 2048,
+        diskUsedPct: 20,
+        netInSpeed: 400_000,
+        netOutSpeed: 200_000,
+        lastUpdated: '2026-12-01T06:55:00Z',
+      },
+      {
+        serverId: 'remote-cfsm-off',
+        name: 'Remote US Offline',
+        ip: '198.51.100.89',
+        os: 'Debian 12',
+        arch: 'amd64',
+        region: 'US',
+        online: false,
+        cpuPct: 0,
+        memPct: 0,
+        memUsedMb: 0,
+        memTotalMb: 1024,
+        diskUsedPct: 15,
+        netInSpeed: 0,
+        netOutSpeed: 0,
+        lastUpdated: '2026-12-01T04:00:00Z',
+      },
+    ];
+
+    const fleet = buildMonitorFleet({
+      hosts,
+      telemetryByHost,
+      panelServers,
+      nodes: [],
+      locale: 'en-US',
+    });
+
+    expect(fleet.unmonitoredHosts.map((h) => h.id)).toEqual(['ssh-only-01']);
+    expect(fleet.kpis.totalCount).toBe(5);
+    expect(fleet.kpis.onlineCount).toBe(2);
+    expect(fleet.kpis.offlineCount).toBe(3);
+    expect(fleet.allItems.some((it) => it.hostId === 'ssh-only-01')).toBe(false);
+
+    const ctx: CFSMBridgeContext = {
+      items: fleet.allItems,
+      hosts,
+      telemetryByHost,
+      activeThemeId: 'official-default',
+      siteTitle: 'RouteHelm',
+      locale: 'en-US',
+      nowMs: 1_796_700_000_000,
+    };
+
+    const listRes = handleCfsmVirtualRpc({ method: 'GET', path: '/api/servers' }, ctx);
+    expect(listRes.status).toBe(200);
+    const listBody = listRes.body as {
+      servers: CFSMServerRecord[];
+      stats: { total: number; online: number; offline: number };
+      regionStats: Record<string, number>;
+    };
+    const ids = listBody.servers.map((s) => s.id);
+    expect(ids).toHaveLength(5);
+    expect(ids).not.toContain('ssh-only-01');
+    expect(listBody.stats).toMatchObject({ total: 5, online: 2, offline: 3 });
+    expect(listBody.regionStats.DE).toBeUndefined();
+    expect(listBody.servers.find((s) => s.id === 'probed-online-01')?.is_online).toBe(true);
+    expect(listBody.servers.find((s) => s.id === 'probed-offline-cache-01')?.is_online).toBe(false);
+    expect(listBody.servers.find((s) => s.id === 'srv-kr-off')?.is_online).toBe(false);
+    expect(listBody.servers.find((s) => s.id === 'remote-cfsm-on')?.is_online).toBe(true);
+    expect(listBody.servers.find((s) => s.id === 'remote-cfsm-off')?.is_online).toBe(false);
+
+    expect(handleCfsmVirtualRpc({ method: 'GET', path: '/api/server?id=ssh-only-01' }, ctx).status).toBe(404);
+    expect(
+      handleCfsmVirtualRpc({ method: 'GET', path: '/api/server?id=probed-offline-cache-01' }, ctx).status,
+    ).toBe(200);
+    expect(
+      handleCfsmVirtualRpc({ method: 'GET', path: '/api/server?id=remote-cfsm-off' }, ctx).status,
+    ).toBe(200);
+
+    const batch = buildCFSMBatchUpdate(ctx, { jitterTick: 1 });
+    expect(batch.updates.map((u) => u.serverId)).not.toContain('ssh-only-01');
+    expect(batch.updates).toHaveLength(5);
   });
 });

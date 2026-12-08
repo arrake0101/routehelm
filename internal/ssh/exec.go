@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -533,4 +535,125 @@ func (m *Manager) ExecStream(ctx context.Context, hostID, command string, opts E
 		fmt.Sprintf("Executed command on %s (exit=%d, mutating=%v): %s", hostID, exitCode, opts.Mutating, auditCmd), nil)
 
 	return res, retErr
+}
+
+// ExecReadOnlyWithDirectNICFallback executes a strictly read-only command via the host's configured
+// SSH route first, and if dialing fails under "system" mode (e.g. local proxy TUN loops on the VPS's own IP),
+// automatically retries once over an ephemeral physical-NIC direct SSH connection (preserving TOFU host-key verification
+// and zero_write=1).
+func (m *Manager) ExecReadOnlyWithDirectNICFallback(ctx context.Context, hostID, command string, opts ExecOptions) (ExecResult, error) {
+	opts.Mutating = false
+	res, err := m.ExecStream(ctx, hostID, command, opts, nil)
+	if err == nil {
+		return res, nil
+	}
+	if m == nil || m.store == nil || m.vault == nil || !errors.Is(err, ErrConnectionLost) {
+		return res, err
+	}
+	host, herr := m.store.GetHost(ctx, hostID)
+	if herr != nil {
+		return res, err
+	}
+	mode := strings.ToLower(strings.TrimSpace(host.SSHRouteMode))
+	if mode != "" && mode != "system" {
+		return res, err
+	}
+	if strings.TrimSpace(host.CredRef) == "" {
+		return res, err
+	}
+	payload, meta, verr := m.vault.Resolve(ctx, host.CredRef)
+	if verr != nil {
+		return res, err
+	}
+	authMethods, aerr := buildAuthMethods(meta.Kind, payload)
+	if aerr != nil {
+		return res, err
+	}
+	username := strings.TrimSpace(host.Username)
+	if username == "" {
+		username = strings.TrimSpace(payload.Username)
+	}
+	if username == "" {
+		username = "root"
+	}
+	port := host.Port
+	if port <= 0 {
+		port = 22
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cfg := &gossh.ClientConfig{
+		User:    username,
+		Auth:    authMethods,
+		Timeout: 10 * time.Second,
+		HostKeyCallback: func(_ string, _ net.Addr, key gossh.PublicKey) error {
+			fp := gossh.FingerprintSHA256(key)
+			if strings.TrimSpace(host.HostKeyFP) != "" {
+				if fp != strings.TrimSpace(host.HostKeyFP) {
+					return fmt.Errorf("%w: expected %s, got %s", ErrHostKeyMismatch, host.HostKeyFP, fp)
+				}
+				return nil
+			}
+			_ = m.store.UpdateHostKeyFP(context.Background(), host.ID, fp)
+			return nil
+		},
+	}
+
+	directHost := host
+	directHost.SSHRouteMode = "direct_nic"
+	dialTarget := strings.TrimSpace(host.Host)
+	if ip := net.ParseIP(strings.Trim(dialTarget, "[]")); ip != nil {
+		dialTarget = ip.String()
+	}
+	addr := net.JoinHostPort(dialTarget, strconv.Itoa(port))
+	rawConn, derr := m.dialRawTransport(dialCtx, directHost, addr, 8*time.Second, map[string]bool{hostID: true})
+	if derr != nil {
+		return res, err
+	}
+	_ = rawConn.SetDeadline(time.Now().Add(10 * time.Second))
+	c, chans, reqs, cerr := gossh.NewClientConn(rawConn, addr, cfg)
+	if cerr != nil {
+		_ = rawConn.Close()
+		return res, err
+	}
+	_ = rawConn.SetDeadline(time.Time{})
+	ephemeralClient := gossh.NewClient(c, chans, reqs)
+	defer ephemeralClient.Close()
+
+	sess, serr := ephemeralClient.NewSession()
+	if serr != nil {
+		return res, err
+	}
+	defer sess.Close()
+
+	maxBytes := opts.MaxOutputBytes
+	if maxBytes <= 0 {
+		maxBytes = 256 * 1024
+	}
+	outBuf := &boundedBuffer{limit: maxBytes}
+	errBuf := &boundedBuffer{limit: maxBytes}
+	sess.Stdout = outBuf
+	sess.Stderr = errBuf
+
+	done := make(chan error, 1)
+	go func() {
+		done <- sess.Run(strings.TrimSpace(command))
+	}()
+	select {
+	case <-dialCtx.Done():
+		_ = sess.Close()
+		return res, dialCtx.Err()
+	case runErr := <-done:
+		return ExecResult{
+			HostID:  hostID,
+			Command: m.scrub(command),
+			Stdout:  m.scrub(outBuf.String()),
+			Stderr:  m.scrub(errBuf.String()),
+		}, runErr
+	}
 }

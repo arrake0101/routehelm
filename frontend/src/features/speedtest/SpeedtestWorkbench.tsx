@@ -1,6 +1,6 @@
 import {
   BotIcon,
-  CheckSquareIcon,
+  CheckIcon,
   ClockIcon,
   GaugeIcon,
   HistoryIcon,
@@ -10,13 +10,15 @@ import {
   PlusIcon,
   RefreshCwIcon,
   RouteIcon,
+  SearchIcon,
   ServerIcon,
   SquareIcon,
   Trash2Icon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Alert, Badge, Button, Checkbox, Input, Switch } from '@/components/ui';
+import { Alert, Badge, Button, Input, Switch } from '@/components/ui';
 import type { HostRecord } from '@/lib/bridge';
 import { SpeedtestApi } from '@/lib/bridge/speedtest';
 import { SubscriptionsApi } from '@/lib/bridge/subscription';
@@ -62,12 +64,20 @@ interface UnifiedWorkbenchItem {
 
 function formatMbBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0.0 MB';
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(2)} GB`;
+  }
+  return `${mb.toFixed(1)} MB`;
+}
+
+function mbpsToMBps(mbps: number): string {
+  if (!mbps || mbps <= 0) return '0.0 MB/s';
+  return `${(mbps / 8).toFixed(1)} MB/s`;
 }
 
 export function SpeedtestWorkbench({
   locale,
-  hosts = [],
   initialTab = 'live',
   initialNodeId = '',
   initialRouteTargetId = '',
@@ -90,9 +100,9 @@ export function SpeedtestWorkbench({
   const [sourceFilter, setSourceFilter] = useState<
     'all' | 'self_hosted' | 'bare_host' | 'subscription' | 'manual'
   >('all');
-  const [hostFilter, setHostFilter] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedKey, setSelectedKey] = useState<string>('');
-  const [batchDrawerOpen, setBatchDrawerOpen] = useState<boolean>(false);
+  const [batchSelectMode, setBatchSelectMode] = useState<boolean>(false);
   const [checkedNodeIds, setCheckedNodeIds] = useState<Set<string>>(new Set());
 
   const [mode, setMode] = useState<SpeedtestMode>('single');
@@ -134,32 +144,57 @@ export function SpeedtestWorkbench({
   }, []);
 
   const loadAll = useCallback(async () => {
-    try {
-      const [nodeList, qState, runList, traceRunList, schedList, rtList] = await Promise.all([
-        SubscriptionsApi.listNodes(),
-        SpeedtestApi.getQueueState(),
-        SpeedtestApi.listSpeedtestRuns({ limit: 40 }),
-        SpeedtestApi.listRouteTraceRuns('', '', 20),
-        SpeedtestApi.listSchedules(),
-        SpeedtestApi.listRouteTargets(),
-      ]);
-      const activeNodes = nodeList.filter(
-        (n: ProxyNode) => n.status !== 'disabled' && n.tier !== 'disabled',
-      );
-      setNodes(activeNodes);
-      setQueueState(qState);
-      setRuns(runList);
-      setRouteRuns(traceRunList);
-      setSchedules(schedList);
-      setRouteTargets(rtList);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    }
+    const errs: string[] = [];
+    const capture = <T,>(p: Promise<T>, fallback: T): Promise<T> =>
+      p.catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg && !errs.includes(msg)) errs.push(msg);
+        return fallback;
+      });
+
+    const [nodeList, qState, runList, traceRunList, schedList, rtList] = await Promise.all([
+      capture(SubscriptionsApi.listNodes(), []),
+      capture(SpeedtestApi.getQueueState(), { running: false, active: null, queued: [] }),
+      capture(SpeedtestApi.listSpeedtestRuns({ limit: 40 }), []),
+      capture(SpeedtestApi.listRouteTraceRuns('', '', 20), []),
+      capture(SpeedtestApi.listSchedules(), []),
+      capture(SpeedtestApi.listRouteTargets(), []),
+    ]);
+
+    const activeNodes = nodeList.filter(
+      (n: ProxyNode) => n.status !== 'disabled' && n.tier !== 'disabled',
+    );
+    setNodes(activeNodes);
+    setQueueState(qState);
+    setRuns(runList);
+    setRouteRuns(traceRunList);
+    setSchedules(schedList);
+    setRouteTargets(rtList);
+    setErrorMsg(errs.join(' · '));
   }, []);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const categoryCounts = useMemo(() => {
+    let selfHosted = 0;
+    let subscription = 0;
+    let manual = 0;
+    for (const n of nodes) {
+      if (n.sourceType === 'self_hosted') selfHosted += 1;
+      else if (n.sourceType === 'subscription') subscription += 1;
+      else manual += 1;
+    }
+    const bare = routeTargets.filter((rt) => rt.isBareHost).length;
+    return {
+      all: nodes.length + bare,
+      self_hosted: selfHosted,
+      bare_host: bare,
+      subscription,
+      manual,
+    };
+  }, [nodes, routeTargets]);
 
   // Build unified items combining runnable ProxyNodes + Bare Hosts (0 proxy nodes)
   const unifiedItems = useMemo<UnifiedWorkbenchItem[]>(() => {
@@ -178,9 +213,11 @@ export function SpeedtestWorkbench({
       }
     }
 
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch = (text: string): boolean => !q || text.toLowerCase().includes(q);
+
     const items: UnifiedWorkbenchItem[] = [];
     for (const n of nodes) {
-      if (hostFilter && n.hostId !== hostFilter) continue;
       if (
         sourceFilter !== 'all' &&
         sourceFilter !== 'bare_host' &&
@@ -189,25 +226,30 @@ export function SpeedtestWorkbench({
         continue;
       }
       if (sourceFilter === 'bare_host') continue;
+      if (!matchesSearch(`${n.name} ${n.server} ${n.protocol} ${n.region || ''}`)) {
+        continue;
+      }
 
-      const linkedRoute: RouteTargetDTO =
-        (n.hostId && hostTargetById.get(n.hostId)) ||
-        nodeTargetById.get(n.id) || {
-          targetType: n.hostId ? 'host' : 'node',
-          targetId: n.hostId || n.id,
-          name: n.name,
-          address: n.server,
-          port: n.hostId ? 22 : n.port,
-          region: n.region,
-          sourceCategory: n.sourceType === 'self_hosted' ? 'self_hosted' : 'external_node',
-          hostId: n.hostId,
-          nodeId: n.id,
-          protocol: n.protocol,
-          isBareHost: false,
-          canReturn: Boolean(n.hostId),
-          nodeCount: 1,
-          lastDirectRttMs: n.rttMs || 0,
-        };
+      const hostTarget = n.hostId ? hostTargetById.get(n.hostId) : undefined;
+      const nodeTarget = nodeTargetById.get(n.id);
+      const linkedRoute: RouteTargetDTO = nodeTarget || {
+        targetType: 'node',
+        targetId: n.id,
+        name: n.name,
+        address: n.server,
+        port: n.port,
+        region: n.region || hostTarget?.region,
+        sourceCategory: n.sourceType === 'self_hosted' ? 'self_hosted' : 'external_node',
+        hostId: n.hostId,
+        nodeId: n.id,
+        protocol: n.protocol,
+        isBareHost: false,
+        canReturn: Boolean(n.hostId && (hostTarget ? hostTarget.canReturn : true)),
+        nodeCount: 1,
+        lastOutboundGrade: hostTarget?.lastOutboundGrade,
+        lastReturnGrade: hostTarget?.lastReturnGrade,
+        lastDirectRttMs: n.rttMs || hostTarget?.lastDirectRttMs || 0,
+      };
 
       items.push({
         key: `node:${n.id}`,
@@ -221,7 +263,9 @@ export function SpeedtestWorkbench({
 
     if (sourceFilter === 'all' || sourceFilter === 'bare_host') {
       for (const bt of bareTargets) {
-        if (hostFilter && bt.hostId !== hostFilter && bt.targetId !== hostFilter) continue;
+        if (!matchesSearch(`${bt.name} ${bt.address} ${bt.region || ''}`)) {
+          continue;
+        }
         items.push({
           key: `bare:${bt.targetId}`,
           kind: 'bare_host',
@@ -233,7 +277,7 @@ export function SpeedtestWorkbench({
     }
 
     return items;
-  }, [nodes, routeTargets, sourceFilter, hostFilter]);
+  }, [nodes, routeTargets, sourceFilter, searchQuery]);
 
   // Deep-link focus resolution for initialNodeId / initialRouteTargetId
   useEffect(() => {
@@ -325,21 +369,49 @@ export function SpeedtestWorkbench({
       .catch(() => {});
   }, [selectedNode]);
 
+  const latestRunByNodeId = useMemo(() => {
+    const map = new Map<string, SpeedtestRunDTO>();
+    for (const r of runs) {
+      if (!map.has(r.nodeId)) {
+        map.set(r.nodeId, r);
+      }
+    }
+    return map;
+  }, [runs]);
+
+  const totalTrafficBytes = useMemo(() => {
+    const persisted = runs.reduce((acc, r) => acc + (r.bytesUsed > 0 ? r.bytesUsed : 0), 0);
+    if (queueState.running && liveProgress && liveProgress.bytesUsed > 0) {
+      return persisted + liveProgress.bytesUsed;
+    }
+    return persisted;
+  }, [runs, queueState.running, liveProgress]);
+
   const latestSelectedRun = useMemo(() => {
     if (!selectedNode) return null;
-    return runs.find((r) => r.nodeId === selectedNode.id) ?? null;
-  }, [runs, selectedNode]);
+    return latestRunByNodeId.get(selectedNode.id) ?? null;
+  }, [latestRunByNodeId, selectedNode]);
 
   const displayProgress = useMemo(() => {
+    if (!liveProgress) return null;
+    if (queueState.running) {
+      return liveProgress;
+    }
     if (
-      liveProgress &&
-      (queueState.running || liveProgress.nodeId === selectedNode?.id) &&
-      (!selectedNode || liveProgress.nodeId === selectedNode.id || queueState.running)
+      selectedNode &&
+      liveProgress.nodeId === selectedNode.id &&
+      !latestRunByNodeId.has(selectedNode.id)
     ) {
       return liveProgress;
     }
     return null;
-  }, [liveProgress, queueState.running, selectedNode]);
+  }, [liveProgress, queueState.running, selectedNode, latestRunByNodeId]);
+
+  const displayNodeName =
+    (queueState.running && (displayProgress?.nodeName || queueState.active?.nodeName)) ||
+    selectedNode?.name ||
+    latestSelectedRun?.nodeName ||
+    '';
 
   const displayPings = displayProgress?.pings?.length
     ? displayProgress.pings
@@ -350,6 +422,11 @@ export function SpeedtestWorkbench({
   const displayUpTrend = displayProgress?.upTrend?.length
     ? displayProgress.upTrend
     : latestSelectedRun?.upTrend ?? [];
+
+  const displayPeakDownMbps = useMemo(() => {
+    if (!displayDownTrend.length) return 0;
+    return Math.max(...displayDownTrend, 0);
+  }, [displayDownTrend]);
 
   const displayIdleRtt = displayProgress?.idleRttMs ?? latestSelectedRun?.idleRttMs ?? 0;
   const displayJitter = displayProgress?.jitterMs ?? latestSelectedRun?.jitterMs ?? 0;
@@ -366,10 +443,6 @@ export function SpeedtestWorkbench({
   const displayUpMbps =
     displayProgress?.sustainedUpMbps ?? latestSelectedRun?.sustainedUpMbps ?? 0;
   const displayBytesUsed = displayProgress?.bytesUsed ?? latestSelectedRun?.bytesUsed ?? 0;
-
-  const isSelectedRunning =
-    queueState.running &&
-    Boolean(selectedNode && queueState.active?.nodeId === selectedNode.id);
 
   const handleStartSingle = async () => {
     if (!selectedNode) return;
@@ -402,7 +475,8 @@ export function SpeedtestWorkbench({
         uploadEnabled,
         triggerSource: 'manual',
       });
-      setBatchDrawerOpen(false);
+      setBatchSelectMode(false);
+      setCheckedNodeIds(new Set());
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
     }
@@ -453,10 +527,66 @@ export function SpeedtestWorkbench({
     });
   };
 
-  const bareHostCount = useMemo(
-    () => routeTargets.filter((rt) => rt.isBareHost).length,
-    [routeTargets],
+  const nodeTargetItems = useMemo(
+    () => unifiedItems.filter((it) => it.kind === 'node'),
+    [unifiedItems],
   );
+  const bareTargetItems = useMemo(
+    () => unifiedItems.filter((it) => it.kind === 'bare_host'),
+    [unifiedItems],
+  );
+
+  const visibleFilterTabs = useMemo(() => {
+    const tabs: Array<{
+      key: 'all' | 'self_hosted' | 'bare_host' | 'subscription' | 'manual';
+      label: string;
+      count: number;
+    }> = [
+      {
+        key: 'all',
+        label: isZh ? '全部' : 'All',
+        count: categoryCounts.all,
+      },
+    ];
+    if (categoryCounts.self_hosted > 0 || sourceFilter === 'self_hosted') {
+      tabs.push({
+        key: 'self_hosted',
+        label: isZh ? '自建节点' : 'Self-Hosted',
+        count: categoryCounts.self_hosted,
+      });
+    }
+    if (categoryCounts.subscription > 0 || sourceFilter === 'subscription') {
+      tabs.push({
+        key: 'subscription',
+        label: isZh ? '外部订阅' : 'Subscription',
+        count: categoryCounts.subscription,
+      });
+    }
+    if (categoryCounts.manual > 0 || sourceFilter === 'manual') {
+      tabs.push({
+        key: 'manual',
+        label: isZh ? '链式/手动' : 'Chained/Manual',
+        count: categoryCounts.manual,
+      });
+    }
+    if (categoryCounts.bare_host > 0 || sourceFilter === 'bare_host') {
+      tabs.push({
+        key: 'bare_host',
+        label: isZh ? '裸机主机' : 'Bare Hosts',
+        count: categoryCounts.bare_host,
+      });
+    }
+    return tabs;
+  }, [categoryCounts, isZh, sourceFilter]);
+
+  const toggleCheckedNode = useCallback((nodeId: string) => {
+    setCheckedNodeIds((prev) => {
+      const cp = new Set(prev);
+      if (cp.has(nodeId)) cp.delete(nodeId);
+      else cp.add(nodeId);
+      return cp;
+    });
+  }, []);
 
   return (
     <section
@@ -470,12 +600,10 @@ export function SpeedtestWorkbench({
           <h1 className="truncate text-[13.5px] font-semibold text-[var(--rh-text-primary)]">
             {t('core.speedtest.title', '测速与线路工作台', 'Speedtest & Route Workbench')}
           </h1>
-          <Badge variant="primary" data-testid="speedtest-default-single-badge">
-            {t(
-              'core.speedtest.defaultSingleNote',
-              '默认单线程 Single（真实暴露跨海丢包与晚高峰限速）',
-              'Default: Single-Thread (Exposes real international packet loss & throttling)',
-            )}
+          <Badge variant="neutral" data-testid="speedtest-total-traffic-badge">
+            {isZh
+              ? `测速累计总耗流 ${formatMbBytes(totalTrafficBytes)}`
+              : `Total Data Used ${formatMbBytes(totalTrafficBytes)}`}
           </Badge>
         </div>
 
@@ -557,179 +685,309 @@ export function SpeedtestWorkbench({
 
       {/* Main Scrollable Area */}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        {/* Unified Target & Batch Selector Bar (shared across Left Speedtest Column & Right Route Trace Column) */}
+        {/* Streamlined Unified Target Bar (shared across Left Speedtest Column & Right Route Trace Column) */}
         <div
-          className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-3"
+          className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2.5"
           data-testid="unified-target-bar"
         >
+          {/* Row 1: Compact Category Tabs + Quick Search + Optional In-Place Multi-Select */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11.5px] font-semibold text-[var(--rh-text-primary)]">
-                {isZh ? '评测目标：' : 'Target:'}
-              </span>
-              {(
-                [
-                  ['all', isZh ? '全部' : 'All'],
-                  ['self_hosted', isZh ? '自建节点' : 'Self-Hosted'],
-                  [
-                    'bare_host',
-                    isZh
-                      ? `裸机主机${bareHostCount > 0 ? ` (${bareHostCount})` : ''}`
-                      : `Bare Hosts${bareHostCount > 0 ? ` (${bareHostCount})` : ''}`,
-                  ],
-                  ['subscription', isZh ? '外部订阅' : 'Subscription'],
-                  ['manual', isZh ? '链式/手动' : 'Chained/Manual'],
-                ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setSourceFilter(key)}
-                  data-testid={`unified-filter-${key}`}
-                  className={`rounded-[var(--rh-radius-sm)] px-2 py-0.5 text-[11px] font-medium transition-colors ${
-                    sourceFilter === key
-                      ? 'bg-[var(--rh-primary)] text-white'
-                      : 'bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              <div
+                className="inline-flex flex-wrap items-center gap-0.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
+                role="tablist"
+                aria-label={isZh ? '目标分类筛选' : 'Target category filter'}
+              >
+                {visibleFilterTabs.map((tab) => {
+                  const active = sourceFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setSourceFilter(tab.key)}
+                      data-testid={`unified-filter-${tab.key}`}
+                      className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] shadow-xs'
+                          : 'text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]'
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      {tab.count > 0 && (
+                        <span className="mono text-[10px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(String(tab.count))}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
-              {hosts.length > 0 && (
-                <select
-                  value={hostFilter}
-                  onChange={(e) => setHostFilter(e.target.value)}
-                  aria-label={isZh ? '按主机筛选' : 'Filter by host'}
-                  className="h-7 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-canvas)] px-2 text-[11.5px] text-[var(--rh-text-primary)]"
-                >
-                  <option value="">{isZh ? '全部主机' : 'All Hosts'}</option>
-                  {hosts.map((h) => (
-                    <option key={h.id} value={h.id}>
-                      {h.name}
-                    </option>
-                  ))}
-                </select>
+              {batchSelectMode && (
+                <span className="text-[11px] text-[var(--rh-text-muted)]">
+                  {isZh
+                    ? '点击下方代理节点即可勾选加入测速队列'
+                    : 'Click node chips below to select for batch queue'}
+                </span>
               )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {unifiedItems.length > 0 && (
-                <select
-                  value={activeItem?.key || ''}
-                  onChange={(e) => setSelectedKey(e.target.value)}
-                  aria-label={isZh ? '快速切换目标' : 'Select target'}
-                  data-testid="unified-target-select"
-                  className="h-7 max-w-[240px] rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-default)] bg-[var(--rh-bg-canvas)] px-2 text-[11.5px] text-[var(--rh-text-primary)]"
-                >
-                  {unifiedItems.map((it) => (
-                    <option key={it.key} value={it.key}>
-                      {it.kind === 'bare_host'
-                        ? `[${isZh ? '裸机' : 'Bare'}] ${it.label}`
-                        : `${it.label} (${it.node?.protocol.toUpperCase()})`}
-                    </option>
-                  ))}
-                </select>
+              {categoryCounts.all > 4 && (
+                <div className="relative flex items-center">
+                  <SearchIcon className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--rh-text-muted)]" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={isZh ? '筛选名称 / IP...' : 'Filter name / IP...'}
+                    aria-label={isZh ? '筛选评测目标' : 'Filter targets'}
+                    data-testid="unified-target-search"
+                    className="h-6.5 w-38 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] pr-6 pl-6 text-[11px] text-[var(--rh-text-primary)] placeholder:text-[var(--rh-text-muted)] focus:border-[var(--rh-border-strong)] focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label={isZh ? '清空筛选' : 'Clear filter'}
+                      className="absolute right-1.5 rounded p-0.5 text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                    >
+                      <XIcon className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
               )}
 
-              <Button
-                size="xs"
-                variant="outline"
-                onClick={() => setBatchDrawerOpen((v) => !v)}
-                data-testid="speedtest-toggle-batch-btn"
-              >
-                <ListChecksIcon className="h-3 w-3" />
-                <span>
-                  {isZh
-                    ? `批量选节点${checkedNodeIds.size > 0 ? ` (${checkedNodeIds.size})` : ''}`
-                    : `Batch Select${checkedNodeIds.size > 0 ? ` (${checkedNodeIds.size})` : ''}`}
-                </span>
-              </Button>
-
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={runnableNodesInScope.length === 0}
-                onClick={() => void handleBatchEnqueue()}
-                data-testid="speedtest-batch-btn"
-              >
-                <CheckSquareIcon className="h-3 w-3" />
-                <span>
-                  {checkedNodeIds.size > 0
-                    ? isZh
-                      ? `单飞队列测选中 (${checkedNodeIds.size})`
-                      : `Queue Selected (${checkedNodeIds.size})`
-                    : isZh
-                      ? `队列测当前列表 (${runnableNodesInScope.length})`
-                      : `Queue All (${runnableNodesInScope.length})`}
-                </span>
-              </Button>
+              {runnableNodesInScope.length > 1 && (
+                <>
+                  {batchSelectMode ? (
+                    <>
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        onClick={() => {
+                          if (checkedNodeIds.size === runnableNodesInScope.length) {
+                            setCheckedNodeIds(new Set());
+                          } else {
+                            setCheckedNodeIds(new Set(runnableNodesInScope.map((n) => n.id)));
+                          }
+                        }}
+                      >
+                        {checkedNodeIds.size === runnableNodesInScope.length
+                          ? isZh
+                            ? '清空'
+                            : 'Clear'
+                          : isZh
+                            ? '全选'
+                            : 'Select All'}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        disabled={checkedNodeIds.size === 0}
+                        onClick={() => void handleBatchEnqueue()}
+                        data-testid="speedtest-batch-btn"
+                      >
+                        <PlayIcon className="h-3 w-3" />
+                        <span>
+                          {isZh
+                            ? `队列测已选 (${checkedNodeIds.size})`
+                            : `Queue Selected (${checkedNodeIds.size})`}
+                        </span>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => {
+                          setBatchSelectMode(false);
+                          setCheckedNodeIds(new Set());
+                        }}
+                        data-testid="speedtest-toggle-batch-btn"
+                      >
+                        {isZh ? '取消多选' : 'Done'}
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setBatchSelectMode(true)}
+                      data-testid="speedtest-toggle-batch-btn"
+                    >
+                      <ListChecksIcon className="h-3 w-3" />
+                      <span>{isZh ? '多选测速' : 'Multi-Select'}</span>
+                    </Button>
+                  )}
+                </>
+              )}
             </div>
           </div>
 
-          {/* Quick Clickable Target Pills (Nodes + Bare Hosts) */}
-          {unifiedItems.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {unifiedItems.slice(0, 12).map((it) => {
-                const isActive = activeItem?.key === it.key;
-                const rawId = it.kind === 'bare_host' ? it.routeTarget?.targetId : it.node?.id;
-                return (
-                  <button
-                    key={it.key}
-                    type="button"
-                    onClick={() => setSelectedKey(it.key)}
-                    data-testid={`unified-target-${rawId || it.key}`}
-                    className={`inline-flex max-w-full items-center gap-1.5 rounded-[var(--rh-radius-sm)] border px-2.5 py-1 text-[11px] transition-colors ${
-                      isActive
-                        ? 'border-[var(--rh-primary)] bg-[var(--rh-bg-subtle)] font-semibold text-[var(--rh-text-primary)]'
-                        : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-default)]'
-                    }`}
-                  >
-                    <span className="truncate">{it.label}</span>
-                    {it.kind === 'bare_host' ? (
-                      <Badge variant="warning" className="shrink-0 text-[9.5px]">
-                        {isZh ? '裸机未装节点' : 'Bare Host'}
-                      </Badge>
-                    ) : (
-                      <span className="mono shrink-0 text-[10px] uppercase text-[var(--rh-text-muted)]">
-                        {stripCjkInMono(it.node?.protocol || '')}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+          {/* Row 2: Clean Grouped Target Chips (ProxyNodes vs Bare Hosts) */}
+          {unifiedItems.length === 0 ? (
+            <div className="py-1 text-[11px] text-[var(--rh-text-muted)]">
+              {searchQuery
+                ? isZh
+                  ? '没有匹配当前筛选条件的目标'
+                  : 'No targets match the current filter'
+                : isZh
+                  ? '暂无可用节点或主机目标'
+                  : 'No nodes or hosts available'}
             </div>
-          )}
+          ) : (
+            <div className="flex max-h-[120px] flex-col gap-1.5 overflow-y-auto pt-0.5">
+              {/* Lane 1: Runnable ProxyNodes (with inline live/last speed & latency) */}
+              {nodeTargetItems.length > 0 && (
+                <div className="flex items-start gap-2">
+                  {bareTargetItems.length > 0 && (
+                    <span className="mt-1 w-13 shrink-0 text-[10.5px] font-medium text-[var(--rh-text-muted)]">
+                      {isZh ? '代理节点' : 'Nodes'}
+                    </span>
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    {nodeTargetItems.map((it) => {
+                      const n = it.node!;
+                      const isActive = activeItem?.key === it.key;
+                      const isChecked = checkedNodeIds.has(n.id);
+                      const isRunningThis =
+                        queueState.running && queueState.active?.nodeId === n.id;
+                      const isQueuedThis = queueState.queued.some((q) => q.nodeId === n.id);
+                      const lastRun = latestRunByNodeId.get(n.id);
+                      const downVal = isRunningThis
+                        ? liveProgress?.sustainedDownMbps ?? 0
+                        : lastRun?.sustainedDownMbps ?? n.throughputMbps ?? 0;
+                      const rttVal = isRunningThis
+                        ? liveProgress?.idleRttMs ?? 0
+                        : lastRun?.idleRttMs ?? n.rttMs ?? 0;
 
-          {/* Optional Collapsible Batch Node Checklist */}
-          {batchDrawerOpen && runnableNodesInScope.length > 0 && (
-            <div
-              className="mt-1 flex flex-wrap items-center gap-2 border-t border-[var(--rh-border-subtle)] pt-2 text-[11px]"
-              data-testid="speedtest-batch-drawer"
-            >
-              {runnableNodesInScope.map((n) => {
-                const checked = checkedNodeIds.has(n.id);
-                return (
-                  <label
-                    key={n.id}
-                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2 py-1"
-                  >
-                    <Checkbox
-                      checked={checked}
-                      aria-label={`Select ${n.name}`}
-                      onCheckedChange={(next) => {
-                        setCheckedNodeIds((prev) => {
-                          const cp = new Set(prev);
-                          if (next) cp.add(n.id);
-                          else cp.delete(n.id);
-                          return cp;
-                        });
-                      }}
-                    />
-                    <span className="truncate text-[var(--rh-text-primary)]">{n.name}</span>
-                  </label>
-                );
-              })}
+                      return (
+                        <button
+                          key={it.key}
+                          type="button"
+                          onClick={() => {
+                            if (batchSelectMode) {
+                              toggleCheckedNode(n.id);
+                            } else {
+                              setSelectedKey(it.key);
+                            }
+                          }}
+                          data-testid={`unified-target-${n.id}`}
+                          data-target-kind="node"
+                          title={it.subLabel}
+                          className={`inline-flex max-w-full items-center gap-1.5 rounded-[var(--rh-radius-sm)] border px-2.5 py-1 text-[11px] transition-colors ${
+                            batchSelectMode
+                              ? isChecked
+                                ? 'border-[var(--rh-primary)] bg-[var(--rh-bg-subtle)] font-semibold text-[var(--rh-text-primary)]'
+                                : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-default)]'
+                              : isActive
+                                ? 'border-[var(--rh-primary)] bg-[var(--rh-bg-subtle)] font-semibold text-[var(--rh-text-primary)]'
+                                : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-default)]'
+                          }`}
+                        >
+                          {batchSelectMode && (
+                            <span
+                              className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border ${
+                                isChecked
+                                  ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-white'
+                                  : 'border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)]'
+                              }`}
+                            >
+                              {isChecked && <CheckIcon className="h-2.5 w-2.5" />}
+                            </span>
+                          )}
+                          {isRunningThis && (
+                            <Loader2Icon className="h-3 w-3 shrink-0 animate-spin text-[var(--rh-primary)]" />
+                          )}
+                          <span className="max-w-[170px] truncate">{it.label}</span>
+                          <span className="mono shrink-0 text-[9.5px] uppercase text-[var(--rh-text-muted)]">
+                            {stripCjkInMono(n.protocol)}
+                          </span>
+                          {downVal > 0 ? (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded bg-[var(--rh-bg-surface)] px-1 py-0.2 text-[10px] font-medium text-[var(--rh-primary)]">
+                              <span className="mono">
+                                {stripCjkInMono(`${downVal.toFixed(1)}M`)}
+                              </span>
+                              {rttVal > 0 && (
+                                <>
+                                  <span className="text-[var(--rh-text-muted)]">/</span>
+                                  <span className="mono">
+                                    {stripCjkInMono(`${Number(rttVal).toFixed(0)}ms`)}
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                          ) : isQueuedThis ? (
+                            <span className="shrink-0 rounded bg-[var(--rh-bg-subtle)] px-1 text-[9.5px] text-[var(--rh-text-muted)]">
+                              {isZh ? '排队' : 'Queued'}
+                            </span>
+                          ) : rttVal > 0 ? (
+                            <span className="mono shrink-0 text-[10px] text-[var(--rh-text-muted)]">
+                              {stripCjkInMono(`${Number(rttVal).toFixed(0)}ms`)}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Lane 2: Bare Hosts (Route-Trace Only, calm visual treatment without repeated warning badges) */}
+              {bareTargetItems.length > 0 && (
+                <div
+                  className={`flex items-start gap-2 ${
+                    nodeTargetItems.length > 0
+                      ? 'border-t border-dashed border-[var(--rh-border-subtle)] pt-1.5'
+                      : ''
+                  }`}
+                >
+                  {nodeTargetItems.length > 0 && (
+                    <span
+                      className="mt-1 w-13 shrink-0 text-[10.5px] font-medium text-[var(--rh-text-muted)]"
+                      title={
+                        isZh
+                          ? '尚未部署代理节点的主机，点击可在右侧直接检测去回程线路'
+                          : 'Bare hosts without proxy nodes; click to trace outbound & return routes'
+                      }
+                    >
+                      {isZh ? '裸机线路' : 'Bare'}
+                    </span>
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                    {bareTargetItems.map((it) => {
+                      const isActive = activeItem?.key === it.key;
+                      const rawId = it.routeTarget?.targetId || it.key;
+                      return (
+                        <button
+                          key={it.key}
+                          type="button"
+                          onClick={() => {
+                            setBatchSelectMode(false);
+                            setSelectedKey(it.key);
+                          }}
+                          data-testid={`unified-target-${rawId}`}
+                          data-target-kind="bare_host"
+                          title={
+                            isZh
+                              ? `${it.subLabel}（裸机未装节点 · 右列直接测去回程线路）`
+                              : `${it.subLabel} (Bare host · trace route in right column)`
+                          }
+                          className={`inline-flex max-w-full items-center gap-1.5 rounded-[var(--rh-radius-sm)] border px-2.5 py-1 text-[11px] transition-colors ${
+                            isActive
+                              ? 'border-[var(--rh-primary)] bg-[var(--rh-bg-subtle)] font-semibold text-[var(--rh-text-primary)]'
+                              : 'border-dashed border-[var(--rh-border-default)] bg-[var(--rh-bg-canvas)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)]'
+                          }`}
+                        >
+                          <ServerIcon className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)]" />
+                          <span className="max-w-[180px] truncate">{it.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -751,19 +1009,15 @@ export function SpeedtestWorkbench({
                   <h2 className="truncate text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
                     {isZh ? '节点基准测速' : 'Node Speedtest Benchmark'}
                   </h2>
-                  {selectedNode && (
-                    <Badge variant="neutral" className="text-[10px]">
-                      {selectedNode.detourNodeId
+                  {displayNodeName && (
+                    <Badge variant="primary" className="max-w-[220px] truncate text-[10.5px]">
+                      {queueState.running
                         ? isZh
-                          ? '链式代理出口'
-                          : 'Chained Relay'
-                        : selectedNode.sourceType === 'self_hosted'
-                          ? isZh
-                            ? '自建协议节点'
-                            : 'Self-Hosted'
-                          : isZh
-                            ? '外部订阅节点'
-                            : 'Subscription'}
+                          ? `正在测：${displayNodeName}`
+                          : `Testing: ${displayNodeName}`
+                        : isZh
+                          ? `当前节点：${displayNodeName}`
+                          : `Node: ${displayNodeName}`}
                     </Badge>
                   )}
                 </div>
@@ -867,31 +1121,48 @@ export function SpeedtestWorkbench({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {isSelectedRunning ? (
+                      {queueState.running ? (
                         <Button
                           size="sm"
                           variant="danger"
-                          onClick={() =>
-                            void SpeedtestApi.cancelSpeedtest(
-                              queueState.active?.jobId || selectedNode?.id || '',
-                            )
-                          }
+                          onClick={() => void SpeedtestApi.cancelSpeedtest('all')}
                           data-testid="speedtest-stop-btn"
                         >
                           <SquareIcon className="h-3 w-3" />
-                          <span>{isZh ? '停止' : 'Stop'}</span>
+                          <span>{isZh ? '停止测速' : 'Stop'}</span>
                         </Button>
                       ) : (
-                        <Button
-                          size="sm"
-                          variant="primary"
-                          disabled={!selectedNode}
-                          onClick={() => void handleStartSingle()}
-                          data-testid="speedtest-start-btn"
-                        >
-                          <PlayIcon className="h-3 w-3" />
-                          <span>{isZh ? '开始测速' : 'Run Speedtest'}</span>
-                        </Button>
+                        <>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={!selectedNode}
+                            onClick={() => void handleStartSingle()}
+                            data-testid="speedtest-start-btn"
+                          >
+                            <PlayIcon className="h-3 w-3" />
+                            <span>{isZh ? '测当前节点' : 'Test Current'}</span>
+                          </Button>
+                          {runnableNodesInScope.length > 1 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() => void handleBatchEnqueue()}
+                              data-testid="speedtest-run-all-inline-btn"
+                            >
+                              <ListChecksIcon className="h-3.5 w-3.5 text-[var(--rh-primary)]" />
+                              <span>
+                                {checkedNodeIds.size > 0
+                                  ? isZh
+                                    ? `测已选 (${checkedNodeIds.size})`
+                                    : `Test Selected (${checkedNodeIds.size})`
+                                  : isZh
+                                    ? `测全部节点 (${runnableNodesInScope.length})`
+                                    : `Test All (${runnableNodesInScope.length})`}
+                              </span>
+                            </Button>
+                          )}
+                        </>
                       )}
 
                       {onAskAgent && (
@@ -908,59 +1179,75 @@ export function SpeedtestWorkbench({
                     </div>
                   </div>
 
-                  {/* 2x2 Metric Cards */}
+                  {/* 2x2 Metric Cards (Plain Human Labels + MB/s + Prominent Traffic Consumed) */}
                   <div className="grid grid-cols-2 gap-2">
                     <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] p-2.5">
                       <div className="text-[10.5px] text-[var(--rh-text-muted)]">
-                        {isZh ? '空载中位数 / 抖动' : 'Idle Median / Jitter'}
+                        {isZh ? '空载延迟 / 波动抖动' : 'Idle Latency / Jitter'}
                       </div>
                       <div className="mono mt-0.5 text-[16px] font-semibold text-[var(--rh-text-primary)]">
                         {stripCjkInMono(
                           displayIdleRtt > 0 ? `${displayIdleRtt.toFixed(1)} ms` : '--',
                         )}
                       </div>
-                      <div className="mono mt-0.5 text-[10px] text-[var(--rh-text-muted)]">
-                        {stripCjkInMono(
-                          `Jitter ${displayJitter.toFixed(1)}ms | TTFB ${displayColdTtfb}/${displayWarmTtfb}ms`,
-                        )}
+                      <div className="mt-0.5 text-[10px] text-[var(--rh-text-muted)]">
+                        {isZh ? '抖动 ' : 'Jitter '}
+                        <span className="mono">{stripCjkInMono(`${displayJitter.toFixed(1)}ms`)}</span>
+                        {isZh ? ' · 首包 ' : ' · TTFB '}
+                        <span className="mono">
+                          {stripCjkInMono(`${displayColdTtfb}/${displayWarmTtfb}ms`)}
+                        </span>
                       </div>
                     </div>
 
                     <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] p-2.5">
                       <div className="text-[10.5px] text-[var(--rh-text-muted)]">
-                        {isZh ? '持续下行 (-20%/+10% 截尾)' : 'Sustained Down (-20%/+10%)'}
+                        {isZh ? '下载速度（稳态均值）' : 'Download Speed (Sustained)'}
                       </div>
-                      <div className="mono mt-0.5 text-[16px] font-semibold text-[var(--rh-primary)]">
-                        {stripCjkInMono(
-                          displayDownMbps > 0 ? `${displayDownMbps.toFixed(1)} Mbps` : '--',
+                      <div className="mt-0.5 flex flex-wrap items-baseline gap-1.5">
+                        <span className="mono text-[16px] font-semibold text-[var(--rh-primary)]">
+                          {stripCjkInMono(
+                            displayDownMbps > 0 ? `${displayDownMbps.toFixed(1)} Mbps` : '--',
+                          )}
+                        </span>
+                        {displayDownMbps > 0 && (
+                          <span className="mono rounded bg-[var(--rh-bg-subtle)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--rh-text-secondary)]">
+                            {stripCjkInMono(`~ ${mbpsToMBps(displayDownMbps)}`)}
+                          </span>
                         )}
                       </div>
                       <div className="mt-0.5 text-[10px] text-[var(--rh-text-muted)]">
-                        {mode === 'single'
-                          ? isZh
-                            ? 'Single 单连接 · 剔除首 1.5s 慢启动'
-                            : 'Single stream · 1.5s warmup dropped'
-                          : isZh
-                            ? 'Multi 并发压测带宽上限'
-                            : 'Multi-stream peak bandwidth'}
+                        {displayPeakDownMbps > 0 ? (
+                          <>
+                            {isZh ? '瞬时峰值 ' : 'Peak '}
+                            <span className="mono">
+                              {stripCjkInMono(
+                                `${displayPeakDownMbps.toFixed(1)} Mbps (${mbpsToMBps(displayPeakDownMbps)})`,
+                              )}
+                            </span>
+                          </>
+                        ) : mode === 'single' ? (
+                          isZh ? (
+                            '单线程稳态速度（已剔除慢启动）'
+                          ) : (
+                            'Single-stream sustained speed'
+                          )
+                        ) : isZh ? (
+                          '多线程并发带宽上限'
+                        ) : (
+                          'Multi-stream peak bandwidth'
+                        )}
                       </div>
                     </div>
 
                     <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] p-2.5">
                       <div className="text-[10.5px] text-[var(--rh-text-muted)]">
-                        {isZh ? '下载有载延迟 (Bufferbloat)' : 'Loaded RTT (Bufferbloat)'}
+                        {isZh ? '下载满载延迟（边下边用抗卡顿）' : 'Loaded Latency (Bufferbloat)'}
                       </div>
-                      <div className="mono mt-0.5 text-[16px] font-semibold text-[var(--rh-text-primary)]">
-                        {stripCjkInMono(
-                          displayLoadedRtt > 0 ? `+${displayBloat.toFixed(1)} ms` : '--',
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-[var(--rh-text-muted)]">
-                        <span className="mono">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="mono text-[16px] font-semibold text-[var(--rh-text-primary)]">
                           {stripCjkInMono(
-                            displayLoadedRtt > 0
-                              ? `Loaded ${displayLoadedRtt.toFixed(1)}ms`
-                              : '200ms HEAD',
+                            displayLoadedRtt > 0 ? `${displayLoadedRtt.toFixed(1)} ms` : '--',
                           )}
                         </span>
                         {displayLoadedRtt > 0 && (
@@ -988,21 +1275,47 @@ export function SpeedtestWorkbench({
                           </Badge>
                         )}
                       </div>
+                      <div className="mt-0.5 text-[10px] text-[var(--rh-text-muted)]">
+                        {displayLoadedRtt > 0 ? (
+                          <>
+                            {isZh ? '较空载升高 ' : 'Inflation '}
+                            <span className="mono">
+                              {stripCjkInMono(`+${displayBloat.toFixed(1)} ms`)}
+                            </span>
+                          </>
+                        ) : isZh ? (
+                          '下载期间每 200ms 实测网页响应'
+                        ) : (
+                          '200ms HEAD probes under load'
+                        )}
+                      </div>
                     </div>
 
                     <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] p-2.5">
                       <div className="text-[10.5px] text-[var(--rh-text-muted)]">
-                        {isZh ? '持续上行 / 本次耗流' : 'Sustained Up / Data Used'}
+                        {isZh ? '本次测速耗流 / 累计总耗流' : 'This Run Traffic / Total Used'}
                       </div>
                       <div className="mono mt-0.5 text-[16px] font-semibold text-[var(--rh-text-primary)]">
-                        {displayUpMbps > 0
-                          ? stripCjkInMono(`${displayUpMbps.toFixed(1)} Mbps`)
-                          : isZh
-                            ? '省流关闭'
-                            : 'Off (Save Quota)'}
+                        {stripCjkInMono(formatMbBytes(displayBytesUsed))}
                       </div>
-                      <div className="mono mt-0.5 text-[10px] text-[var(--rh-text-muted)]">
-                        {stripCjkInMono(`Traffic ${formatMbBytes(displayBytesUsed)}`)}
+                      <div className="mt-0.5 text-[10px] text-[var(--rh-text-muted)]">
+                        {isZh ? '累计共跑 ' : 'Total '}
+                        <span className="mono font-medium text-[var(--rh-text-secondary)]">
+                          {stripCjkInMono(formatMbBytes(totalTrafficBytes))}
+                        </span>
+                        {' · '}
+                        {displayUpMbps > 0 ? (
+                          <>
+                            {isZh ? '上传 ' : 'Up '}
+                            <span className="mono">
+                              {stripCjkInMono(`${displayUpMbps.toFixed(1)} Mbps`)}
+                            </span>
+                          </>
+                        ) : isZh ? (
+                          '上传已关(省流)'
+                        ) : (
+                          'Upload Off'
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1012,26 +1325,34 @@ export function SpeedtestWorkbench({
                     <div className="flex items-center justify-between text-[11px] font-medium text-[var(--rh-text-primary)]">
                       <span>
                         {isZh
-                          ? '40x 50ms 持续延迟柱状序列（首包建连已剥离）'
-                          : '40x 50ms Persistent HEAD Latency Strip'}
+                          ? '延迟稳定性（连续 40 次探测 · 看有无突然跳 Ping 或断流）'
+                          : 'Latency Stability (40 Consecutive Probes · Detects Ping Spikes & Drops)'}
                       </span>
                       {displayProgress?.earlyStopped && (
                         <Badge variant="success" className="text-[9.5px]">
-                          {isZh ? '2s < ±4% 自适应早停' : 'Early-Stopped (< ±4%)'}
+                          {isZh ? '速度稳定已自动早停省流' : 'Steady · Early-Stopped'}
                         </Badge>
                       )}
                     </div>
-                    <PingStrip pings={displayPings} height={38} />
+                    <PingStrip pings={displayPings} height={44} isZh={isZh} />
 
                     <div className="mt-0.5 text-[11px] font-medium text-[var(--rh-text-primary)]">
                       {isZh
-                        ? '100ms 采样吞吐曲线（7~15s 自适应稳态收敛）'
-                        : '100ms Throughput Spline (7~15s Adaptive Convergence)'}
+                        ? '吞吐速度趋势曲线（横向虚线为稳态均值 · 悬停查看分时速度）'
+                        : 'Throughput Trend Curve (Dashed Line = Sustained Rate)'}
                     </div>
                     <CatmullRomTrendChart
                       downTrend={displayDownTrend}
                       upTrend={displayUpTrend}
-                      height={128}
+                      sustainedDownMbps={displayDownMbps}
+                      sustainedUpMbps={displayUpMbps}
+                      isRunning={
+                        queueState.running &&
+                        (displayProgress?.phase === 'download' ||
+                          displayProgress?.phase === 'upload')
+                      }
+                      isZh={isZh}
+                      height={132}
                     />
                   </div>
                 </>
@@ -1058,15 +1379,8 @@ export function SpeedtestWorkbench({
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
-                  {isZh
-                    ? '新建定时测速计划（复用 Flow v2 app.speedtest · 零独立守护冲突）'
-                    : 'New Scheduled Speedtest (Unified Flow v2 app.speedtest)'}
+                  {isZh ? '新建定时测速计划' : 'New Scheduled Speedtest'}
                 </span>
-                <Badge variant="neutral">
-                  {isZh
-                    ? '默认 Single 单线程 + 月流量 >= 85% 自动熔断'
-                    : 'Default Single + 85% Quota Guard'}
-                </Badge>
               </div>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">

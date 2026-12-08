@@ -241,4 +241,43 @@ describe('MonitorDashboard — Zero-Stall Embedded CFSM Iframe & Non-Blocking SW
       expect(getSnapshotSpy).toHaveBeenCalledTimes(3);
     });
   });
+
+  it('mounts CFSM iframe as soon as getLocalPanelInfo resolves without waiting on slow HostsApi/snapshot RPCs, and defers listNodes until Quick Ops opens', async () => {
+    const neverResolvingHosts = new Promise<HostRecord[]>(() => {});
+    const neverResolvingSnap = new Promise<MonitorSnapshotDTO>(() => {});
+
+    vi.spyOn(HostsApi, 'list').mockReturnValue(neverResolvingHosts);
+    const listNodesSpy = vi.spyOn(SubscriptionsApi, 'listNodes').mockResolvedValue([]);
+    vi.spyOn(ProbeApi, 'getMonitorSnapshot').mockReturnValue(neverResolvingSnap);
+    vi.spyOn(ProbeApi, 'getLocalPanelInfo').mockResolvedValue(
+      makeLocalPanelInfo({
+        iframeUrl: 'http://127.0.0.1:43210/?rh_tok=tok1&theme=crt&v=3#/',
+        baseUrl: 'http://127.0.0.1:43210',
+        activeThemeId: 'crt',
+        configuredTheme: 'crt',
+        revision: 3,
+      }),
+    );
+
+    const baseSettings = defaultSettings();
+    render(<MonitorDashboard locale="en-US" settings={baseSettings} hostsRefreshTick={0} />);
+
+    // Even though HostsApi.list and getMonitorSnapshot never resolve, the iframe immediately
+    // receives the resolved local panel URL instead of stalling behind Promise.all.
+    await waitFor(() => {
+      expect(screen.getByTestId('cfsm-panel-iframe')).toHaveAttribute(
+        'src',
+        'http://127.0.0.1:43210/?rh_tok=tok1&theme=crt&v=3#/',
+      );
+    });
+
+    // SubscriptionsApi.listNodes is deferred on initial mount to eliminate unnecessary mount RPCs.
+    expect(listNodesSpy).not.toHaveBeenCalled();
+
+    // Opening Quick Ops triggers lazy loading of proxy nodes.
+    fireEvent.click(screen.getByTestId('monitor-quick-ops-btn'));
+    await waitFor(() => {
+      expect(listNodesSpy).toHaveBeenCalledTimes(1);
+    });
+  });
 });

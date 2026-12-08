@@ -449,21 +449,44 @@ func RunIsolatedNodeSpeedtestV2(ctx context.Context, v *vault.Vault, req Speedte
 		out.Error = scrubWithVaultAndSecrets(v, fmt.Sprintf("start isolated sing-box: %v", err), allSecrets)
 		return out, errors.New(out.Error)
 	}
+	procDone := make(chan error, 1)
+	go func() {
+		procDone <- cmd.Wait()
+	}()
 	defer func() {
 		procCancel()
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
-		_ = cmd.Wait()
+		select {
+		case <-procDone:
+		case <-time.After(1500 * time.Millisecond):
+		}
 	}()
 
 	socksAddr := fmt.Sprintf("127.0.0.1:%d", socksPort)
 	ready := false
-	deadline := time.Now().Add(3000 * time.Millisecond)
+	// Allow up to 8.5s on cold start (Windows Defender / SmartScreen first-run scan can take 3.5-5s),
+	// while failing immediately (<50ms) if sing-box exits early due to config error.
+	deadline := time.Now().Add(8500 * time.Millisecond)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			out.Error = ctx.Err().Error()
 			return out, ctx.Err()
+		}
+		select {
+		case perr := <-procDone:
+			detail := strings.TrimSpace(stderrBuf.String())
+			if len(detail) > 240 {
+				detail = detail[:240]
+			}
+			msg := fmt.Sprintf("isolated sing-box exited early (%v)", perr)
+			if detail != "" {
+				msg += ": " + detail
+			}
+			out.Error = scrubWithVaultAndSecrets(v, msg, allSecrets)
+			return out, errors.New(out.Error)
+		default:
 		}
 		if c, derr := net.DialTimeout("tcp", socksAddr, 120*time.Millisecond); derr == nil {
 			_ = c.Close()
@@ -889,6 +912,8 @@ func RunSpeedtestHTTPBenchmark(
 	}()
 
 	var dlSamples []float64
+	var dlChartSeries []float64
+	var dlChartLine float64
 	var dlSym3s []float64
 	lastBytes := int64(0)
 	lastTick := time.Now()
@@ -920,10 +945,12 @@ dlLoop:
 
 			instMbps := float64(delta*8) / dt / 1_000_000.0
 			dlSamples = append(dlSamples, instMbps)
+			dlChartLine += (calcSkkChartSmoothed(dlSamples, timings.WarmupSamples) - dlChartLine) * skkChartPolishAlpha
+			dlChartSeries = append(dlChartSeries, dlChartLine)
 
 			sustained := round1(CalcSustainedThroughputMbps(dlSamples, timings.WarmupSamples, timings.ReportWindowSamples))
 			res.SustainedDownMbps = sustained
-			res.DownTrend = downsampleTrend(dlSamples, 48)
+			res.DownTrend = downsampleTrend(dlChartSeries, 75)
 
 			if len(dlSamples) > timings.WarmupSamples {
 				post := dlSamples[timings.WarmupSamples:]
@@ -1065,6 +1092,8 @@ dlLoop:
 		}
 
 		var upSamples []float64
+		var upChartSeries []float64
+		var upChartLine float64
 		var upSym3s []float64
 		lastUpEffective := int64(0)
 		lastUpTick := time.Now()
@@ -1102,8 +1131,10 @@ dlLoop:
 
 				instMbps := float64(delta*8) / dt / 1_000_000.0
 				upSamples = append(upSamples, instMbps)
+				upChartLine += (calcSkkChartSmoothed(upSamples, timings.WarmupSamples) - upChartLine) * skkChartPolishAlpha
+				upChartSeries = append(upChartSeries, upChartLine)
 				res.SustainedUpMbps = round1(CalcSustainedThroughputMbps(upSamples, timings.WarmupSamples, timings.ReportWindowSamples))
-				res.UpTrend = downsampleTrend(upSamples, 48)
+				res.UpTrend = downsampleTrend(upChartSeries, 75)
 
 				if len(upSamples) > timings.WarmupSamples {
 					post := upSamples[timings.WarmupSamples:]
@@ -1174,7 +1205,27 @@ func (r *uploadChunkReader) Read(p []byte) (int, error) {
 	return written, nil
 }
 
-// downsampleTrend compacts raw 100ms samples into at most maxPoints smooth points for UI SVG sparklines & SQLite JSON.
+// skkChartPolishAlpha matches speed.skk.moe's `1 - Math.exp(-0.1 / 0.3)` exponential display easing.
+var skkChartPolishAlpha = 1.0 - math.Exp(-0.1/0.3)
+
+// calcSkkChartSmoothed matches speed.skk.moe's `smoothed(samples)` display filter:
+// asymmetric trimmed mean (20% slow / 10% fast) over trailing 1.5s window (15 samples),
+// stripping bimodal 100ms TCP socket burst stalls while keeping genuine slowdowns visible.
+func calcSkkChartSmoothed(samples []float64, chartWindow int) float64 {
+	if len(samples) == 0 {
+		return 0
+	}
+	if chartWindow <= 0 {
+		chartWindow = 15
+	}
+	win := samples
+	if len(win) > chartWindow {
+		win = win[len(win)-chartWindow:]
+	}
+	return CalcTrimmedMean(win, 0.20, 0.10)
+}
+
+// downsampleTrend compacts 100ms chart samples into at most maxPoints smooth points for UI SVG curves & SQLite JSON.
 func downsampleTrend(samples []float64, maxPoints int) []float64 {
 	if len(samples) == 0 || maxPoints <= 0 {
 		return []float64{}

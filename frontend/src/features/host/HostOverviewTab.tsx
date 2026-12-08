@@ -51,7 +51,14 @@ import {
   type ProbeSnapshot,
   type UnlockStatus,
 } from '@/lib/bridge';
-import { hasCjk, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import { formatHostAddress, formatHostPort } from '@/lib/host-format';
+import {
+  hasCjk,
+  isAsciiOnly,
+  resolveEffectiveLocale,
+  stripCjkInMono,
+  translate,
+} from '@/lib/i18n';
 import {
   DEFAULT_MONTHLY_QUOTA_WARN_PCT,
   formatBps,
@@ -64,6 +71,7 @@ import {
   useHostTelemetry,
   useProbeHubStatus,
 } from '@/lib/runtime-stores';
+import { buildDirectProbeDiagnosis } from './directProbeDiagnosis';
 import { normalizeSshRouteMode } from './SshRoutePolicySection';
 import { TelemetrySparkline } from './TelemetrySparkline';
 
@@ -355,8 +363,26 @@ function HostOverviewTabImpl({
       (direct.probedAt ||
         direct.physicalNicName ||
         direct.physicalDirectReachable ||
+        direct.errorCode ||
         direct.physicalDirectError),
   );
+  const directDiagnosis = useMemo(
+    () =>
+      hasDirect
+        ? buildDirectProbeDiagnosis(direct, {
+            locale,
+            hostTarget: host.host,
+            hostPort: host.port,
+            sshOnline: host.status === 'online',
+          })
+        : null,
+    [direct, hasDirect, host.host, host.port, host.status, locale],
+  );
+  const directResolvedIp = formatHostAddress(direct?.resolvedIp ?? '');
+  const normalizedHostAddress = formatHostAddress(host.host);
+  const directTargetHost = formatHostAddress(direct?.targetHost || host.host);
+  const directTargetPort = direct?.targetPort || host.port || 0;
+  const directTargetPortArg = directTargetPort > 0 ? directTargetPort : undefined;
   const isUnprobed =
     !snap.probedAt &&
     !hasFacts &&
@@ -374,11 +400,16 @@ function HostOverviewTabImpl({
           ? { variant: 'neutral' as const, label: t('host.overview.statusNotProbed') }
           : { variant: 'warning' as const, label: t('host.overview.statusError') };
 
-  const directBadge = !hasDirect
-    ? { variant: 'neutral' as const, label: t('host.overview.statusNotProbed') }
-    : direct?.physicalDirectReachable
-      ? { variant: 'success' as const, label: t('host.direct.reachable') }
-      : { variant: 'danger' as const, label: t('host.direct.unreachable') };
+  const directBadge = probingDirect
+    ? { variant: 'primary' as const, label: t('host.direct.probing') }
+    : !hasDirect
+      ? { variant: 'neutral' as const, label: t('host.overview.statusNotProbed') }
+      : direct?.physicalDirectReachable
+        ? { variant: 'success' as const, label: t('host.direct.reachable') }
+        : {
+            variant: (directDiagnosis?.severity ?? 'danger') as 'warning' | 'danger',
+            label: t('host.direct.unreachable'),
+          };
 
   const sshRouteMode = normalizeSshRouteMode(host.sshRouteMode);
   const sshRouteShortLabel = t(`host.route.badge.${sshRouteMode}`);
@@ -836,8 +867,8 @@ function HostOverviewTabImpl({
       {/* Row 1: Container-Responsive 3-Col Vital Strip (Direct NIC | SSH Channel | Compute & Quota) */}
       <div className="rh-overview-vitals">
         {/* Card 1: Physical Direct NIC Probe (strictly separated from SSH Management Channel) */}
-        <Card data-testid="host-physical-direct-card">
-          <CardHeader className="flex-nowrap items-center justify-between gap-1.5 border-b-0 px-3 pt-2.5 pb-1">
+        <Card className="flex flex-col" data-testid="host-physical-direct-card">
+          <CardHeader className="min-h-[34px] flex-nowrap items-center justify-between gap-1.5 border-b-0 px-3 pt-2.5 pb-1">
             <CardTitle className="flex min-w-0 items-center gap-1 truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
               <NetworkIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-primary)]" />
               <span className="truncate">{t('host.direct.cardTitle')}</span>
@@ -845,7 +876,7 @@ function HostOverviewTabImpl({
                 <TooltipTrigger
                   render={
                     <span
-                      title={t('host.direct.tunSeparatedNote')}
+                      aria-label={t('host.direct.tunSeparatedNote')}
                       className="inline-flex shrink-0 cursor-help text-[var(--rh-text-muted)]"
                     >
                       <InfoIcon className="h-3 w-3" />
@@ -858,7 +889,7 @@ function HostOverviewTabImpl({
               </Tooltip>
             </CardTitle>
             <div className="flex shrink-0 items-center gap-1">
-              <Badge variant={directBadge.variant} data-testid="host-direct-status-badge">
+              <Badge variant={directBadge.variant} className="shrink-0" data-testid="host-direct-status-badge">
                 {directBadge.label}
               </Badge>
               {onProbeDirect && (
@@ -876,10 +907,16 @@ function HostOverviewTabImpl({
               )}
             </div>
           </CardHeader>
-          <CardContent className="flex flex-col gap-1 px-3 pt-0.5 pb-2.5">
+          <CardContent className="flex flex-1 flex-col justify-between gap-1.5 px-3 pt-0.5 pb-2.5">
             <div className="flex items-baseline justify-between gap-2">
               <span
-                className="mono whitespace-nowrap text-[18px] font-semibold tracking-tight text-[var(--rh-text-primary)]"
+                className={`mono tabular-nums whitespace-nowrap text-[18px] font-semibold tracking-tight ${
+                  hasDirect && direct?.physicalDirectReachable && (direct.physicalDirectRttMs ?? -1) >= 0
+                    ? probingDirect
+                      ? 'text-[var(--rh-text-primary)] opacity-60'
+                      : 'text-[var(--rh-text-primary)]'
+                    : 'text-[var(--rh-text-muted)]'
+                }`}
                 data-testid="host-direct-rtt"
               >
                 {hasDirect && direct?.physicalDirectReachable && (direct.physicalDirectRttMs ?? -1) >= 0
@@ -914,21 +951,140 @@ function HostOverviewTabImpl({
                 )}
               </span>
             </div>
-            {direct?.physicalDirectError && !direct.physicalDirectReachable && (
-              <span
-                className="truncate text-[10.5px] text-[var(--rh-danger)]"
-                title={direct.physicalDirectError}
-                data-testid="host-direct-error"
+
+            {hasDirect && direct?.physicalDirectReachable ? (
+              <div
+                className="flex min-w-0 items-center justify-between gap-1.5"
+                data-testid="host-direct-meta"
               >
-                {direct.physicalDirectError}
-              </span>
+                {direct.tunBypassVerified !== false && (
+                  <Badge
+                    variant="neutral"
+                    className="shrink-0 px-1.5 py-0 text-[10px]"
+                    data-testid="host-direct-tun-badge"
+                  >
+                    {t('host.direct.tunBypassedShort')}
+                  </Badge>
+                )}
+                {directResolvedIp &&
+                directResolvedIp.toLowerCase() !== normalizedHostAddress.toLowerCase() ? (
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <span
+                          tabIndex={0}
+                          className="inline-flex min-w-0 cursor-help items-center gap-0.5 truncate rounded-[var(--rh-radius-xs)] text-[10.5px] text-[var(--rh-text-muted)] focus-visible:outline-1 focus-visible:outline-[var(--rh-primary)]"
+                          data-testid="host-direct-resolved-ip"
+                        >
+                          <span aria-hidden="true">→</span>
+                          <span className="mono truncate">{stripCjkInMono(directResolvedIp)}</span>
+                        </span>
+                      }
+                    />
+                    <TooltipPopup
+                      side="top"
+                      className="max-w-[280px] text-[11px]"
+                      data-testid="host-direct-resolved-tooltip"
+                    >
+                      <div className="flex flex-col gap-0.5">
+                        <span className="font-medium">{t('host.direct.resolvedTargetLabel')}</span>
+                        <span className="mono break-all text-[10.5px] opacity-85">
+                          {stripCjkInMono(
+                            `${formatHostPort(directTargetHost, directTargetPortArg)} -> ${formatHostPort(directResolvedIp, directTargetPortArg)}`,
+                          )}
+                        </span>
+                      </div>
+                    </TooltipPopup>
+                  </Tooltip>
+                ) : null}
+              </div>
+            ) : directDiagnosis ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <div
+                      tabIndex={0}
+                      aria-label={directDiagnosis.tooltipPlain}
+                      className="flex min-w-0 cursor-help items-center gap-1.5 rounded-[var(--rh-radius-xs)] focus-visible:outline-1 focus-visible:outline-[var(--rh-primary)]"
+                      data-testid="host-direct-error"
+                      data-error-code={directDiagnosis.code}
+                    >
+                      <Badge
+                        variant={directDiagnosis.severity}
+                        className="shrink-0 px-1.5 py-0 text-[10px]"
+                        data-testid="host-direct-error-badge"
+                      >
+                        {directDiagnosis.title}
+                      </Badge>
+                      <span
+                        className="min-w-0 flex-1 truncate text-[10.5px] text-[var(--rh-text-muted)]"
+                        data-testid="host-direct-error-hint"
+                      >
+                        {directDiagnosis.shortHint}
+                      </span>
+                      <InfoIcon
+                        className="h-3 w-3 shrink-0 text-[var(--rh-text-muted)] opacity-75"
+                        aria-hidden="true"
+                      />
+                    </div>
+                  }
+                />
+                <TooltipPopup
+                  side="top"
+                  className="max-w-[320px] text-[11px]"
+                  data-testid="host-direct-error-tooltip"
+                >
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{directDiagnosis.title}</span>
+                    </div>
+                    <p className="leading-snug opacity-90">{directDiagnosis.detailHint}</p>
+                    {directDiagnosis.targetSummary && (
+                      <div className="flex flex-col gap-0.5 border-t border-current/15 pt-1 text-[10px] opacity-85">
+                        <span>{t('host.direct.resolvedTargetLabel')}</span>
+                        <span
+                          className={
+                            isAsciiOnly(directDiagnosis.targetSummary)
+                              ? 'mono break-all'
+                              : 'break-all'
+                          }
+                        >
+                          {directDiagnosis.targetSummary}
+                        </span>
+                      </div>
+                    )}
+                    {directDiagnosis.rawError && (
+                      <div className="flex flex-col gap-0.5 border-t border-current/15 pt-1 text-[10px] opacity-75">
+                        <span>{t('host.direct.rawDetailLabel')}</span>
+                        <span
+                          className={
+                            isAsciiOnly(directDiagnosis.rawError) ? 'mono break-all' : 'break-all'
+                          }
+                        >
+                          {directDiagnosis.rawError}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </TooltipPopup>
+              </Tooltip>
+            ) : (
+              <div
+                className="flex min-w-0 items-center justify-between gap-1.5"
+                data-testid="host-direct-pending-hint"
+              >
+                <span className="truncate text-[10.5px] text-[var(--rh-text-muted)]">
+                  {t('host.direct.pendingHint')}
+                </span>
+              </div>
             )}
           </CardContent>
         </Card>
 
         {/* Card 2: SSH Management Channel */}
-        <Card data-testid="host-ssh-mgmt-card">
-          <CardHeader className="flex-nowrap items-center justify-between gap-1.5 border-b-0 px-3 pt-2.5 pb-1">
+        <Card className="flex flex-col" data-testid="host-ssh-mgmt-card">
+          <CardHeader className="min-h-[34px] flex-nowrap items-center justify-between gap-1.5 border-b-0 px-3 pt-2.5 pb-1">
             <CardTitle className="min-w-0 truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
               {t('host.overview.sshMgmtTitle')}
             </CardTitle>
@@ -936,9 +1092,9 @@ function HostOverviewTabImpl({
               {statusBadge.label}
             </Badge>
           </CardHeader>
-          <CardContent className="flex flex-col gap-1 px-3 pt-0.5 pb-2.5">
+          <CardContent className="flex flex-1 flex-col justify-between gap-1.5 px-3 pt-0.5 pb-2.5">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="mono whitespace-nowrap text-[18px] font-semibold tracking-tight text-[var(--rh-text-primary)]">
+              <span className="mono tabular-nums whitespace-nowrap text-[18px] font-semibold tracking-tight text-[var(--rh-text-primary)]">
                 {host.lastRttMs >= 0 ? `${host.lastRttMs}ms` : '--'}
               </span>
               <span className="whitespace-nowrap text-[11px] text-[var(--rh-text-muted)]">
@@ -972,8 +1128,8 @@ function HostOverviewTabImpl({
         </Card>
 
         {/* Card 3: Compute (CPU / Live RAM / Disk%) & Monthly Quota */}
-        <Card className="rh-overview-vital-compute" data-testid="host-bw-card">
-          <CardHeader className="flex-nowrap items-center justify-between gap-1.5 border-b-0 px-3 pt-2.5 pb-1">
+        <Card className="rh-overview-vital-compute flex flex-col" data-testid="host-bw-card">
+          <CardHeader className="min-h-[34px] flex-nowrap items-center justify-between gap-1.5 border-b-0 px-3 pt-2.5 pb-1">
             <CardTitle className="min-w-0 truncate text-[11.5px] font-medium text-[var(--rh-text-secondary)]">
               {tOr(
                 locale,

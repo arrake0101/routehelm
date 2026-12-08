@@ -358,7 +358,6 @@ export function AppearanceTab({
         <Card>
           <CardHeader>
             <CardTitle>{t('core.settings.appearance.sliceTitle')}</CardTitle>
-            <Badge variant="primary">{t('core.settings.appearance.sliceBadge')}</Badge>
           </CardHeader>
           <CardContent className="flex flex-col gap-2.5">
             <div className="flex flex-wrap gap-2">

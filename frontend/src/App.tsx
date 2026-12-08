@@ -99,7 +99,7 @@ import {
   type ActiveSessionItem,
   type NavRailProps,
 } from '@/features/shell/NavRail';
-import { Titlebar, type TitlebarFlowDirBadge, type TitlebarProps } from '@/features/shell/Titlebar';
+import { Titlebar, type TitlebarProps } from '@/features/shell/Titlebar';
 import type { ProxySubViewId } from '@/features/proxy/ProxyWorkbench';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
 import type { RouteTraceViewMode, SpeedtestSubTabId } from '@/lib/speedtest-types';
@@ -433,7 +433,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     flowSeedNonceRef.current = next;
     return next;
   }, []);
-  const [appDataDir, setAppDataDir] = useState('');
   const [dataDirConfirmOpen, setDataDirConfirmOpen] = useState(false);
   const [dataDirDraft, setDataDirDraft] = useState('');
   const [dataDirConfirming, setDataDirConfirming] = useState(false);
@@ -1329,9 +1328,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         void refreshSetupInbox(false);
         if (updSt) setUpdaterStatus(updSt);
         if (bootstrap) {
-          if (bootstrap.dataDir) {
-            setAppDataDir(bootstrap.dataDir);
-          }
           if (bootstrap.needsDataDirConfirm || bootstrap.needsConfirm) {
             setDataDirDraft(bootstrap.recommendedDataDir || bootstrap.dataDir || '');
             setDataDirConfirmOpen(true);
@@ -2078,8 +2074,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       setDataDirConfirmError('');
       setDataDirConfirming(true);
       try {
-        const res = await SettingsApi.confirmDataDir(dataDirDraft.trim());
-        setAppDataDir(res.dataDir);
+        await SettingsApi.confirmDataDir(dataDirDraft.trim());
         setDataDirConfirmOpen(false);
       } catch (err) {
         setDataDirConfirmError(err instanceof Error ? err.message : String(err));
@@ -2089,25 +2084,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     },
     [dataDirConfirming, dataDirDraft],
   );
-
-  const titlebarFlowDirBadge = useMemo<TitlebarFlowDirBadge | null>(() => {
-    if (activeRoute !== 'workflows' || !activeFlowMeta?.slug) return null;
-    const rawPath =
-      activeFlowMeta.dirPath ||
-      (appDataDir ? `${appDataDir}/flows/${activeFlowMeta.slug}` : `flows/${activeFlowMeta.slug}`);
-    return {
-      label: rawPath,
-      title: `${translate(effectiveLocale, 'flow.topbar.dirBadgeTitle')}: ${rawPath}`,
-      onClick: () => {
-        setShellError('');
-        void loadFlowApi()
-          .then((flowApi) => flowApi.openFlowDir(activeFlowMeta.slug))
-          .catch((err) => {
-            setShellError(err instanceof Error ? err.message : String(err));
-          });
-      },
-    };
-  }, [activeRoute, activeFlowMeta, appDataDir, effectiveLocale]);
 
   const handleHostAskAgent = useCallback(
     ({
@@ -2206,7 +2182,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       <div className="rh-app" data-testid="rh-app">
         <TitlebarWithAgentStatus
           breadcrumb={breadcrumb}
-          flowDirBadge={titlebarFlowDirBadge}
           proxyStatus={proxyStatus}
           setupInboxSlot={
             <SetupInboxBar

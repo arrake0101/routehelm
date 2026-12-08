@@ -382,6 +382,19 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     });
   });
 
+  it('omits the flow folder path pill in Titlebar when viewing Flows while keeping breadcrumb and drag layout intact', async () => {
+    render(<App initialRoute="workflows" />);
+
+    await screen.findByTestId('flow-workspace', undefined, { timeout: 5000 });
+    await screen.findByTestId('flow-title');
+
+    const titlebar = screen.getByTestId('titlebar');
+    expect(titlebar.querySelector('.rh-titlebar-crumb')?.textContent).toBe('RouteHelm / 流程');
+    expect(titlebar.querySelector('.rh-titlebar-drag[data-wails-drag]')).not.toBeNull();
+    expect(within(titlebar).queryByTestId('titlebar-flow-dir-pill')).not.toBeInTheDocument();
+    expect(titlebar.textContent).not.toMatch(/flows[/\\]/i);
+  });
+
   it('places Option B icon-only Agent button with BotIcon after proxy chip and before locale trigger and covers all states', async () => {
     await ensureLocaleLoaded('en-US');
 

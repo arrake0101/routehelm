@@ -34,6 +34,8 @@ import {
   cn,
 } from '@/components/ui';
 import {
+  CFSM_BUILTIN_THEME_CATALOG,
+  LogsApi,
   ProbeApi,
   resolveCanonicalCFSMThemeId,
   type ApplyCFSMThemeResult,
@@ -54,6 +56,7 @@ export interface CloudThemeStoreDialogProps {
   activeLocalTheme?: MonitorCFSMThemeId;
   activeLocalThemeId?: string;
   activeLocalThemeUrl?: string;
+  cachedThemeIds?: string[];
   resolvedLocalSkin?: ResolvedMonitorSkin;
   onOpenChange: (open: boolean) => void;
   onLocalThemeApplied?: (result: SetLocalCFSMThemeResult) => void;
@@ -63,6 +66,26 @@ export interface CloudThemeStoreDialogProps {
     skin: MonitorDashboardTheme,
     recommendedLayout?: MonitorDashboardLayout,
   ) => void;
+}
+
+function buildBuiltinFallbackThemeState(cachedThemeIds?: string[]): CFSMThemeState {
+  const cachedSet = new Set((cachedThemeIds ?? []).map((id) => id.trim().toLowerCase()));
+  return {
+    panelUrl: '',
+    activeThemeUrl: '',
+    activeThemeName: 'Official Default',
+    defaultThemeUrl: '',
+    siteTitle: '',
+    catalogSource: 'builtin',
+    canManage: false,
+    themes: CFSM_BUILTIN_THEME_CATALOG.map((entry) => ({
+      ...entry,
+      cached:
+        Boolean(entry.cached) ||
+        cachedSet.has(entry.id.toLowerCase()) ||
+        (Boolean(entry.themeUrl) && cachedSet.has(entry.themeUrl.toLowerCase())),
+    })),
+  };
 }
 
 type ThemeTagFilter = 'all' | 'bundled' | 'official' | 'cards' | 'minimal' | 'retro' | 'terminal';
@@ -290,6 +313,7 @@ export function CloudThemeStoreDialog({
   activeLocalTheme = 'sync',
   activeLocalThemeId = 'official-default',
   activeLocalThemeUrl = '',
+  cachedThemeIds,
   onOpenChange,
   onLocalThemeApplied,
   onThemeApplied,
@@ -303,9 +327,14 @@ export function CloudThemeStoreDialog({
   activeLocalThemeIdRef.current = activeLocalThemeId;
   const activeLocalThemeUrlRef = useRef(activeLocalThemeUrl);
   activeLocalThemeUrlRef.current = activeLocalThemeUrl;
+  const cachedThemeIdsRef = useRef(cachedThemeIds);
+  cachedThemeIdsRef.current = cachedThemeIds;
   const wasOpenRef = useRef(false);
+  const userPickedSelectionRef = useRef(false);
 
-  const [themeState, setThemeState] = useState<CFSMThemeState | null>(null);
+  const [themeState, setThemeState] = useState<CFSMThemeState | null>(() =>
+    buildBuiltinFallbackThemeState(cachedThemeIds),
+  );
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<'local' | 'apply' | 'preview' | 'reset' | null>(
     null,
@@ -319,7 +348,13 @@ export function CloudThemeStoreDialog({
   const [selectedThemeId, setSelectedThemeId] = useState<string>(
     resolveCanonicalCFSMThemeId(activeLocalThemeId),
   );
-  const [selectedUrl, setSelectedUrl] = useState(activeLocalThemeUrl || '');
+  const [selectedUrl, setSelectedUrl] = useState(() => {
+    const trimmed = (activeLocalThemeUrl || '').trim();
+    if (trimmed) return trimmed;
+    const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeId);
+    const match = CFSM_BUILTIN_THEME_CATALOG.find((item) => item.id === preferredId);
+    return match?.themeUrl || '';
+  });
   const [siteTitle, setSiteTitle] = useState('');
   const [showOptions, setShowOptions] = useState(false);
   const [optionsJson, setOptionsJson] = useState('');
@@ -333,18 +368,20 @@ export function CloudThemeStoreDialog({
       const st = await ProbeApi.listCFSMThemes();
       setThemeState(st);
       onThemeLoadedRef.current?.(st);
-      const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeIdRef.current);
-      const preferredUrl = (activeLocalThemeUrlRef.current || '').trim();
-      const localMatch =
-        st.themes.find((item) => item.id === preferredId) ??
-        st.themes.find((item) => (item.themeUrl || '').trim() === preferredUrl) ??
-        st.themes.find((item) => (item.themeUrl || '').trim() === (st.activeThemeUrl || '').trim());
-      if (localMatch) {
-        setSelectedThemeId(localMatch.id);
-        setSelectedUrl(localMatch.themeUrl || '');
-      } else {
-        setSelectedThemeId('custom');
-        setSelectedUrl(preferredUrl || st.activeThemeUrl || '');
+      if (!userPickedSelectionRef.current) {
+        const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeIdRef.current);
+        const preferredUrl = (activeLocalThemeUrlRef.current || '').trim();
+        const localMatch =
+          st.themes.find((item) => item.id === preferredId) ??
+          st.themes.find((item) => (item.themeUrl || '').trim() === preferredUrl) ??
+          st.themes.find((item) => (item.themeUrl || '').trim() === (st.activeThemeUrl || '').trim());
+        if (localMatch) {
+          setSelectedThemeId(localMatch.id);
+          setSelectedUrl(localMatch.themeUrl || '');
+        } else {
+          setSelectedThemeId('custom');
+          setSelectedUrl(preferredUrl || st.activeThemeUrl || '');
+        }
       }
       setSiteTitle(st.siteTitle || '');
       if (st.themeOptions && Object.keys(st.themeOptions).length > 0) {
@@ -362,11 +399,70 @@ export function CloudThemeStoreDialog({
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      userPickedSelectionRef.current = false;
       setNoticeMsg('');
+      setThemeState((prev) => prev ?? buildBuiltinFallbackThemeState(cachedThemeIdsRef.current));
+      const preferredId = resolveCanonicalCFSMThemeId(activeLocalThemeIdRef.current);
+      const preferredUrl = (activeLocalThemeUrlRef.current || '').trim();
+      const builtinMatch =
+        CFSM_BUILTIN_THEME_CATALOG.find((item) => item.id === preferredId) ??
+        (preferredUrl
+          ? CFSM_BUILTIN_THEME_CATALOG.find((item) => (item.themeUrl || '').trim() === preferredUrl)
+          : undefined);
+      if (builtinMatch) {
+        setSelectedThemeId(builtinMatch.id);
+        setSelectedUrl(builtinMatch.themeUrl || '');
+      } else if (preferredUrl) {
+        setSelectedThemeId('custom');
+        setSelectedUrl(preferredUrl);
+      }
       void loadThemes();
     }
     wasOpenRef.current = open;
   }, [open, loadThemes]);
+
+  // Keep the cloud active badge live while the dialog is open when background cloud <-> local sync completes.
+  useEffect(() => {
+    if (!open || typeof LogsApi?.subscribe !== 'function') return;
+    let active = true;
+    const unsub = LogsApi.subscribe(
+      (ev, data) => {
+        if (!active || ev !== 'probe:telemetry' || !data || typeof data !== 'object') return;
+        if ((data as { eventType?: string }).eventType !== 'theme_synced') return;
+        void ProbeApi.getMonitorSnapshot()
+          .then((snap) => {
+            if (!active || !snap) return;
+            setThemeState((prev) => {
+              if (!prev) return prev;
+              const nextUrl = snap.activeThemeUrl ?? prev.activeThemeUrl;
+              const nextName =
+                snap.activeThemeName ||
+                (nextUrl ? prev.activeThemeName : 'Official Default');
+              const nextTitle = snap.siteTitle !== undefined ? snap.siteTitle : prev.siteTitle;
+              if (
+                nextUrl === prev.activeThemeUrl &&
+                nextName === prev.activeThemeName &&
+                nextTitle === prev.siteTitle
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                activeThemeUrl: nextUrl,
+                activeThemeName: nextName,
+                siteTitle: nextTitle,
+              };
+            });
+          })
+          .catch(() => null);
+      },
+      { events: ['probe:telemetry'] },
+    );
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [open]);
 
   const parsedOptions = useMemo<{
     valid: boolean;
@@ -442,6 +538,7 @@ export function CloudThemeStoreDialog({
   const canManage = themeState?.canManage ?? false;
 
   const handleSelectCard = (entry: CFSMThemeEntry) => {
+    userPickedSelectionRef.current = true;
     setSelectedThemeId(entry.id);
     setSelectedUrl(entry.themeUrl || '');
   };
@@ -539,14 +636,35 @@ export function CloudThemeStoreDialog({
         const matched = themeState?.themes.find(
           (item) => (item.themeUrl || '').trim() === (res.activeThemeUrl || '').trim(),
         );
-        const localRes = await ProbeApi.setLocalCFSMTheme({
-          themeId: isReset ? 'official-default' : matched?.id || (targetUrl ? 'custom' : 'official-default'),
-          themeUrl: res.activeThemeUrl || '',
-          ...(siteTitle.trim() ? { siteTitle: siteTitle.trim() } : {}),
-          ...(parsedOptions.value ? { themeOptions: parsedOptions.value } : {}),
-          persist: true,
-        });
-        onLocalThemeApplied?.(localRes);
+        const expectedLocalId = isReset
+          ? 'official-default'
+          : matched?.id || (targetUrl ? 'custom' : 'official-default');
+        const expectedUrl = (res.activeThemeUrl || '').trim();
+        const freshInfo = await ProbeApi.getLocalPanelInfo().catch(() => null);
+        const alreadySyncedLocally = Boolean(
+          freshInfo &&
+            (expectedLocalId === 'official-default'
+              ? freshInfo.activeThemeId === 'official-default'
+              : expectedLocalId === 'custom'
+                ? (freshInfo.activeThemeUrl || '').trim() === expectedUrl
+                : freshInfo.activeThemeId === resolveCanonicalCFSMThemeId(expectedLocalId)),
+        );
+        if (alreadySyncedLocally && freshInfo) {
+          onLocalThemeApplied?.({
+            applied: true,
+            info: freshInfo,
+            message: res.message,
+          });
+        } else {
+          const localRes = await ProbeApi.setLocalCFSMTheme({
+            themeId: expectedLocalId,
+            themeUrl: expectedUrl,
+            ...(siteTitle.trim() ? { siteTitle: siteTitle.trim() } : {}),
+            ...(parsedOptions.value ? { themeOptions: parsedOptions.value } : {}),
+            persist: true,
+          });
+          onLocalThemeApplied?.(localRes);
+        }
         if (onApplyLocalSkin) {
           onApplyLocalSkin('sync');
         }
@@ -574,9 +692,6 @@ export function CloudThemeStoreDialog({
               <PaletteIcon className="h-4 w-4 text-[var(--rh-brand-text)]" />
               <span>{t('core.monitor.themeStore.title')}</span>
             </DialogTitle>
-            <Badge variant="primary" className="mono text-[10px]">
-              CFSM-Theme-Store
-            </Badge>
             {themeState && (
               <Badge variant="neutral" className="text-[10px]" data-testid="theme-store-count-badge">
                 {t('core.monitor.themeStore.countSummary', {
@@ -887,6 +1002,7 @@ export function CloudThemeStoreDialog({
                 <Input
                   value={selectedUrl}
                   onChange={(e) => {
+                    userPickedSelectionRef.current = true;
                     setSelectedUrl(e.target.value);
                     const matched = themeState?.themes.find(
                       (item) => (item.themeUrl || '').trim() === e.target.value.trim(),

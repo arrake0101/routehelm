@@ -89,8 +89,6 @@ type HubManager struct {
 	syncedProbeOnline  map[string]syncedProbeEntry
 	syncedSubHealth    map[string]syncedSubEntry
 	cachedHostBw       map[string]cachedHostBwEntry
-	cachedHostCount    int
-	cachedHostCountAt  time.Time
 	connectionState    string
 	connectedEndpoint  string
 	lastPushAt         string
@@ -122,8 +120,20 @@ type HubManager struct {
 	rawPanelSysConfig  map[string]any
 	rawPanelEP         string
 	historyCache       map[string]cachedCFSMHistoryEntry
-	telemetrySubs      map[uint64]func(ProbeTelemetryEvent)
-	nextTelemetrySub   uint64
+	telemetrySubs        map[uint64]func(ProbeTelemetryEvent)
+	nextTelemetrySub     uint64
+	themeSyncGen         atomic.Uint64
+	cloudThemeSubs       map[uint64]func(CloudThemeSnapshot)
+	nextCloudThemeSub    uint64
+	cloudThemePollFlight bool
+	lastCloudThemePollAt time.Time
+	lastCloudThemePollEP string
+	localPushActiveCount int
+	activeLocalPushGen   uint64
+	lastLocalPushAt      time.Time
+	lastLocalPushEP      string
+	lastLocalPushURL     string
+	closed               bool
 
 	loopCtx    context.Context
 	loopCancel context.CancelFunc
@@ -156,6 +166,7 @@ func NewHubManager(
 		rawPanelServers:   make(map[string]map[string]any),
 		historyCache:      make(map[string]cachedCFSMHistoryEntry),
 		telemetrySubs:     make(map[uint64]func(ProbeTelemetryEvent)),
+		cloudThemeSubs:    make(map[uint64]func(CloudThemeSnapshot)),
 		connectionState:   "disabled",
 		reconnect:         make(chan struct{}, 1),
 	}
@@ -680,6 +691,7 @@ func (m *HubManager) Close() {
 		m.mu.Lock()
 		cancel := m.loopCancel
 		m.running = false
+		m.closed = true
 		m.mu.Unlock()
 		if cancel != nil {
 			cancel()
@@ -955,7 +967,11 @@ func (m *HubManager) RefreshMonitor(ctx context.Context) MonitorSnapshotDTO {
 	}
 	cfg, backend, rawEndpoint, _ := m.activePanelCacheEndpoint()
 	if backend != "none" && rawEndpoint != "" {
-		m.triggerPanelServersRefreshAsync(IsNativeCFSMHub(cfg))
+		native := IsNativeCFSMHub(cfg)
+		m.triggerPanelServersRefreshAsync(native)
+		if native {
+			m.triggerCloudThemeSyncAsync(true)
+		}
 		m.mu.RLock()
 		connState := m.connectionState
 		running := m.running
@@ -1038,15 +1054,20 @@ func (m *HubManager) triggerPanelServersRefreshAsync(nativeCFSM bool) {
 
 // Reconnect wakes the passive WS receiver to immediately connect/reconnect using current Settings.ProbeHub.
 func (m *HubManager) Reconnect() ProbeHubStatus {
+	m.themeSyncGen.Add(1)
 	m.mu.Lock()
 	m.cachedHealthAt = time.Time{}
 	m.cachedHealthEP = ""
 	m.connectedEndpoint = ""
-	m.cachedHostCountAt = time.Time{}
 	m.rawPanelServers = make(map[string]map[string]any)
 	m.rawPanelSysConfig = nil
 	m.rawPanelEP = ""
 	m.historyCache = make(map[string]cachedCFSMHistoryEntry)
+	m.lastCloudThemePollAt = time.Time{}
+	m.lastCloudThemePollEP = ""
+	m.lastLocalPushAt = time.Time{}
+	m.lastLocalPushEP = ""
+	m.lastLocalPushURL = ""
 	m.clearCFSMAuthStateLocked()
 	m.invalidateThemeCacheLocked()
 	m.mu.Unlock()
@@ -1062,7 +1083,7 @@ func (m *HubManager) GetHubStatus() ProbeHubStatus {
 	return m.getHubStatus(false)
 }
 
-func (m *HubManager) getHubStatus(allowCachedHostCount bool) ProbeHubStatus {
+func (m *HubManager) getHubStatus(_ bool) ProbeHubStatus {
 	cfg := config.DefaultProbeHubSettings()
 	if m.cfgMgr != nil {
 		cfg = m.cfgMgr.Get().ProbeHub
@@ -1085,28 +1106,11 @@ func (m *HubManager) getHubStatus(allowCachedHostCount bool) ProbeHubStatus {
 		}
 	}
 	frameCount := len(m.frames)
-	cachedCount := m.cachedHostCount
-	cachedAt := m.cachedHostCountAt
 	m.mu.RUnlock()
 
 	isNativeCFSM := IsNativeCFSMHub(cfg)
+	// TotalHosts tracks monitored hosts with probe telemetry (never inflated by unprobed SSH hosts).
 	totalHosts := frameCount
-	if !isNativeCFSM && m.store != nil {
-		hostCount := cachedCount
-		needQuery := !allowCachedHostCount || cachedAt.IsZero() || time.Since(cachedAt) >= 10*time.Second
-		if needQuery {
-			if n, err := m.store.CountHosts(context.Background()); err == nil {
-				hostCount = n
-				m.mu.Lock()
-				m.cachedHostCount = n
-				m.cachedHostCountAt = time.Now()
-				m.mu.Unlock()
-			}
-		}
-		if hostCount > totalHosts {
-			totalHosts = hostCount
-		}
-	}
 	if backend == "none" || endpoint == "" {
 		connState = "disabled"
 	}
@@ -1807,6 +1811,9 @@ func (m *HubManager) runLoop(ctx context.Context) {
 			}
 			if herr == nil {
 				m.setConnState("fallback_http", cleanErr)
+				if nativeCFSM {
+					m.triggerCloudThemeSyncAsync(true)
+				}
 				if !reusedInitialREST {
 					var pruned []string
 					if nativeCFSM {
@@ -1846,6 +1853,7 @@ func (m *HubManager) runLoop(ctx context.Context) {
 							var nextPruned []string
 							if nativeCFSM {
 								nextPruned = m.pruneStaleFrames(ctx, nextFrames)
+								m.triggerCloudThemeSyncAsync(false)
 							}
 							m.applySnapshotFramesWithPrune(ctx, nextFrames, "telemetry_delta", nextPruned)
 						} else {
