@@ -138,6 +138,7 @@ func (r *CapabilityRegistry) execSSHOrWorkflowRun(ctx context.Context, sessionID
 		"failPolicy":          failPolicy,
 		"matrix":              matrix,
 		"riskTier":            sshDecision.Tier,
+		"riskReason":          sshDecision.Reason,
 		"canGrantSessionHost": sshDecision.CanGrantSessionHost,
 	}
 	if rawInputs, ok := args["inputs"].(map[string]any); ok && len(rawInputs) > 0 {
@@ -171,6 +172,7 @@ func (r *CapabilityRegistry) execSSHOrWorkflowRun(ctx context.Context, sessionID
 		Status:              "pending",
 		Summary:             summary,
 		RiskTier:            sshDecision.Tier,
+		RiskReason:          sshDecision.Reason,
 		CanGrantSessionHost: sshDecision.CanGrantSessionHost,
 		Command:             command,
 		HostIDs:             hostIDs,
@@ -185,6 +187,7 @@ func (r *CapabilityRegistry) execSSHOrWorkflowRun(ctx context.Context, sessionID
 		Summary:             summary,
 		Risk:                "high",
 		RiskTier:            sshDecision.Tier,
+		RiskReason:          sshDecision.Reason,
 		CanGrantSessionHost: sshDecision.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		Command:             command,
@@ -282,6 +285,7 @@ func (r *CapabilityRegistry) execSFTPWrite(ctx context.Context, sessionID, runID
 		"remotePath":          remotePath,
 		"content":             content,
 		"riskTier":            sftpDecision.Tier,
+		"riskReason":          sftpDecision.Reason,
 		"canGrantSessionHost": sftpDecision.CanGrantSessionHost,
 	})
 	if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
@@ -304,6 +308,7 @@ func (r *CapabilityRegistry) execSFTPWrite(ctx context.Context, sessionID, runID
 		Status:              "pending",
 		Summary:             summary,
 		RiskTier:            sftpDecision.Tier,
+		RiskReason:          sftpDecision.Reason,
 		CanGrantSessionHost: sftpDecision.CanGrantSessionHost,
 		RemotePath:          remotePath,
 		HostIDs:             []string{hostID},
@@ -315,6 +320,7 @@ func (r *CapabilityRegistry) execSFTPWrite(ctx context.Context, sessionID, runID
 		Summary:             summary,
 		Risk:                "high",
 		RiskTier:            sftpDecision.Tier,
+		RiskReason:          sftpDecision.Reason,
 		CanGrantSessionHost: sftpDecision.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		RemotePath:          remotePath,

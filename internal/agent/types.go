@@ -53,6 +53,7 @@ type UIMessagePart struct {
 	Summary             string                   `json:"summary,omitempty"`
 	Risk                string                   `json:"risk,omitempty"`                // "high"
 	RiskTier            string                   `json:"riskTier,omitempty"`            // "L0" | "L1" | "L2"
+	RiskReason          string                   `json:"riskReason,omitempty"`
 	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true ONLY for single-host L1 in smart mode
 	ApprovalStatus      string                   `json:"approvalStatus,omitempty"`      // "pending" | "approved" | "rejected" | "completed"
 	Command          string                   `json:"command,omitempty"`
@@ -295,6 +296,7 @@ type HITLState struct {
 	Status         string                   `json:"status"` // "pending" | "approved" | "rejected" | "completed"
 	Summary             string                   `json:"summary"`
 	RiskTier            string                   `json:"riskTier,omitempty"`            // "L0" | "L1" | "L2"
+	RiskReason          string                   `json:"riskReason,omitempty"`
 	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true ONLY for single-host L1 in smart mode
 	Command             string                   `json:"command,omitempty"`
 	EditedCommand  string                   `json:"editedCommand,omitempty"`

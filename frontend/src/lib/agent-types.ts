@@ -191,6 +191,7 @@ export interface UIMessagePart {
   summary?: string;
   risk?: 'high';
   riskTier?: AgentRiskTier;
+  riskReason?: string;
   canGrantSessionHost?: boolean;
   approvalStatus?: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed' | 'expired';
   command?: string;
@@ -397,6 +398,7 @@ export interface AgentHITLState {
   status: 'pending' | 'approved' | 'rejected' | 'completed' | 'failed' | 'expired';
   summary: string;
   riskTier?: AgentRiskTier;
+  riskReason?: string;
   canGrantSessionHost?: boolean;
   command?: string;
   editedCommand?: string;

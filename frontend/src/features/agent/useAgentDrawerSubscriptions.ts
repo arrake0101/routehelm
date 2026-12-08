@@ -411,6 +411,7 @@ export function useAgentDrawerSubscriptions({
           flushPendingStreamDeltas();
           const hs = data as AgentHITLState & {
             riskTier?: HitlRiskTier;
+            riskReason?: string;
             canGrantSessionHost?: boolean;
           };
           setMessages((prev) =>
@@ -430,6 +431,7 @@ export function useAgentDrawerSubscriptions({
                             connectorPreview: hs.connectorPreview ?? p.connectorPreview,
                             subscriptionPreview: hs.subscriptionPreview ?? p.subscriptionPreview,
                             ...(hs.riskTier !== undefined ? { riskTier: hs.riskTier } : {}),
+                            ...(hs.riskReason !== undefined ? { riskReason: hs.riskReason } : {}),
                             ...(hs.canGrantSessionHost !== undefined
                               ? { canGrantSessionHost: hs.canGrantSessionHost }
                               : {}),

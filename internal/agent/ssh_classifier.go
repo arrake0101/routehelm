@@ -17,9 +17,10 @@ var (
 	reL2DiskDestroy   = regexp.MustCompile(`(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-exec(?:dir)?\b[^\n;|&]*\brm\b)`)
 	reL2RmRecursive   = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`)
 	reProcSensitive   = regexp.MustCompile(`(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`)
-	reEnvAssignPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reSafeServiceName = regexp.MustCompile(`^[a-zA-Z0-9._@-]{1,64}$`)
-	reShellInlineCmd  = regexp.MustCompile(`(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reEnvAssignPrefix       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reSafeServiceName       = regexp.MustCompile(`^[a-zA-Z0-9._@-]{1,64}$`)
+	reShellInlineCmd        = regexp.MustCompile(`(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
+	reL2DmesgMutateFallback = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?dmesg\b[^\n;|&]*(?:--(?:clear|read-clear|console-off|console-on|console-level)\b|\s-[^-\s]*[cCDEn])`)
 )
 
 // IsSafeReadOnlySSHCommand performs strict lexical & syntactic validation to
@@ -127,13 +128,21 @@ func IsHighRiskL2SSHCommand(raw string) (bool, string) {
 			return true, "destructive_rm"
 		}
 	}
+	if hasHighRiskDmesgInCommand(cmd, 0) {
+		return true, "kernel_log_tamper"
+	}
 	if hasSensitivePathInCommand(cmd, 0) {
 		return true, "sensitive_credential_path"
 	}
 	for _, m := range reShellInlineCmd.FindAllStringSubmatch(cmd, 8) {
 		for _, sub := range m[1:] {
-			if strings.TrimSpace(sub) != "" && hasSensitivePathInCommand(sub, 1) {
-				return true, "sensitive_credential_path"
+			if strings.TrimSpace(sub) != "" {
+				if hasHighRiskDmesgInCommand(sub, 1) {
+					return true, "kernel_log_tamper"
+				}
+				if hasSensitivePathInCommand(sub, 1) {
+					return true, "sensitive_credential_path"
+				}
 			}
 		}
 	}
@@ -600,11 +609,15 @@ func isReadOnlySegment(argv []string) bool {
 			}
 		}
 	}
+	isMetadataListingBin := bin == "ls" || bin == "stat" || bin == "readlink"
 	for i, a := range args {
 		if pat, ok := grepPatArgs[i]; ok {
 			if isSensitivePathTokenWithGlob(pat, false) {
 				return false
 			}
+			continue
+		}
+		if isMetadataListingBin && isSafeMetadataPrefixedGlob(a) {
 			continue
 		}
 		if hasSensitiveTokenOrSubtokens(a) {
@@ -617,9 +630,12 @@ func isReadOnlySegment(argv []string) bool {
 		return len(args) == 0
 
 	case "uname", "df", "free", "uptime", "ps", "ss", "netstat",
-		"ls", "stat", "head", "whoami", "id", "nproc",
+		"ls", "stat", "readlink", "head", "whoami", "id", "nproc",
 		"lscpu", "lsblk", "nslookup", "cut", "tr", "column", "echo":
 		return true
+
+	case "dmesg":
+		return isSafeReadOnlyDmesg(args)
 
 	case "jq":
 		return isSafeReadOnlyJQ(args)
@@ -1232,6 +1248,370 @@ func hasSensitiveTokenOrSubtokens(a string) bool {
 	return false
 }
 
+var (
+	metadataGlobBlockedKeywords = []string{
+		"shadow", "passwd", "gshadow", "sudoers", "ssh", "key", "env", "cred",
+		"vault", "secret", "token", "cron", "pam", "id_rsa", "id_ed2551",
+		"id_ecdsa", "id_dsa", "pem", "p12", "pfx", "jks", "kdbx", "sqlite",
+		"routehelm", "authorized", "known_hosts", "kubeconfig", "netrc",
+		"pgpass", "history",
+	}
+	metadataGlobSensitiveNames = []string{
+		"shadow", "shadow-", "gshadow", "gshadow-", "passwd", "passwd-",
+		"sudoers", "sudoers.d", "pam.d", "cron", "crontab", "cron.d",
+		"cron.daily", "cron.hourly", "cron.weekly", "cron.monthly",
+		"ssh", "sshd_config", "ssh_config", "authorized_keys", "authorized_keys2",
+		"known_hosts", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+		"vault.key", "master.key", "secret.key", "private.key", "kubeconfig",
+		"credentials", "credentials.json", "routehelm.db", "routehelm",
+		"secret", "secrets", "token", "tokens", "vault", "key", "keys",
+		"env", "ssl", "pki",
+	}
+)
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// isSafeMetadataPrefixedGlob permits tightly-scoped prefixed globs under /root/, /etc/, /home/, or ~/
+// strictly for metadata-only listing commands (ls, stat, readlink).
+func isSafeMetadataPrefixedGlob(raw string) bool {
+	tok := strings.TrimSpace(raw)
+	if tok == "" || strings.ContainsAny(tok, " \t\r\n;|&()<>`$\\'\"={}") {
+		return false
+	}
+	if strings.Contains(tok, "..") {
+		return false
+	}
+	low := strings.ToLower(tok)
+	if !hasShellGlobWildcard(low) {
+		return false
+	}
+	if isSensitivePathTokenWithGlob(tok, false) {
+		return false
+	}
+	clean := path.Clean(low)
+	inAllowedRoot := strings.HasPrefix(clean, "/root/") ||
+		strings.HasPrefix(clean, "/etc/") ||
+		strings.HasPrefix(clean, "/home/") ||
+		strings.HasPrefix(low, "~/")
+	if !inAllowedRoot {
+		return false
+	}
+	if strings.HasPrefix(clean, "/proc/") || strings.HasPrefix(clean, "/sys/") ||
+		strings.HasPrefix(clean, "/etc/pam.d") || strings.HasPrefix(clean, "/etc/cron") ||
+		strings.HasPrefix(clean, "/etc/sudoers") || strings.HasPrefix(clean, "/etc/ssh") ||
+		strings.HasPrefix(clean, "/etc/ssl") || strings.HasPrefix(clean, "/etc/pki") ||
+		strings.HasPrefix(clean, "/var/spool/cron") {
+		return false
+	}
+	dir := path.Dir(clean)
+	if dir == "" || hasShellGlobWildcard(dir) || strings.HasPrefix(dir, ".") || strings.Contains(dir, "/.") {
+		return false
+	}
+	base := path.Base(clean)
+	if base == "" || base == "." || base == ".." || base == "/" || strings.HasPrefix(base, ".") {
+		return false
+	}
+	firstGlob := strings.IndexAny(base, "*?[")
+	if firstGlob < 2 {
+		return false
+	}
+	prefix := base[:firstGlob]
+	if !isASCIIAlnum(prefix[0]) {
+		return false
+	}
+	alnumCount := 0
+	for i := 0; i < len(prefix); i++ {
+		c := prefix[i]
+		if isASCIIAlnum(c) {
+			alnumCount++
+		} else if c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	if alnumCount < 2 {
+		return false
+	}
+	for _, kw := range metadataGlobBlockedKeywords {
+		if strings.Contains(low, kw) {
+			return false
+		}
+	}
+	for _, sens := range metadataGlobSensitiveNames {
+		if matched, err := path.Match(base, sens); err != nil || matched {
+			return false
+		}
+		if strings.HasPrefix(sens, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeReadOnlyDmesg(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			return i+1 == len(args)
+		}
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			return false
+		}
+		if strings.HasPrefix(a, "--") {
+			flagName := a
+			hasEq := false
+			flagVal := ""
+			if eq := strings.IndexByte(a, '='); eq > 0 {
+				flagName = a[:eq]
+				flagVal = a[eq+1:]
+				hasEq = true
+			}
+			switch flagName {
+			case "--human", "--ctime", "--notime", "--show-delta", "--reltime",
+				"--kernel", "--userspace", "--decode", "--raw", "--nopager", "--no-pager",
+				"--syslog", "--force-prefix", "--json", "--help", "--version":
+				if hasEq {
+					return false
+				}
+			case "--color":
+				if hasEq {
+					switch flagVal {
+					case "auto", "never", "always":
+					default:
+						return false
+					}
+				}
+			case "--facility", "--level", "--buffer-size", "--since", "--until", "--time-format":
+				if !hasEq {
+					if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+						return false
+					}
+					i++
+				}
+			default:
+				return false
+			}
+			continue
+		}
+		for k := 1; k < len(a); k++ {
+			switch a[k] {
+			case 'H', 'T', 't', 'd', 'e', 'k', 'u', 'x', 'r', 'P', 'S', 'L', 'h', 'V':
+			case 'f', 'l', 's':
+				if k+1 == len(a) {
+					if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+						return false
+					}
+					i++
+				}
+				k = len(a)
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isMutatingDmesgArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "--") {
+			low := strings.ToLower(a)
+			if low == "--clear" || low == "--read-clear" ||
+				low == "--console-off" || low == "--console-on" ||
+				low == "--console-level" || strings.HasPrefix(low, "--console-level=") {
+				return true
+			}
+			if low == "--facility" || low == "--level" || low == "--buffer-size" ||
+				low == "--since" || low == "--until" || low == "--time-format" ||
+				low == "--file" || low == "--kmsg-file" {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			for k := 1; k < len(a); k++ {
+				switch a[k] {
+				case 'c', 'C', 'D', 'E', 'n':
+					return true
+				case 'f', 'l', 's', 'F', 'K':
+					if k+1 == len(a) {
+						i++
+					}
+					k = len(a)
+				}
+			}
+		}
+	}
+	return false
+}
+
+func extractDmesgAttachedFiles(args []string) []string {
+	var files []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if strings.HasPrefix(a, "--file=") {
+			files = append(files, a[len("--file="):])
+			continue
+		}
+		if strings.HasPrefix(a, "--kmsg-file=") {
+			files = append(files, a[len("--kmsg-file="):])
+			continue
+		}
+		if a == "--file" || a == "--kmsg-file" {
+			if i+1 < len(args) {
+				files = append(files, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1 {
+			for k := 1; k < len(a); k++ {
+				switch a[k] {
+				case 'F', 'K':
+					if k+1 < len(a) {
+						files = append(files, a[k+1:])
+					} else if i+1 < len(args) {
+						files = append(files, args[i+1])
+						i++
+					}
+					k = len(a)
+				case 'f', 'l', 's', 'n':
+					if k+1 == len(a) {
+						i++
+					}
+					k = len(a)
+				}
+			}
+		}
+	}
+	return files
+}
+
+func hasHighRiskDmesgInCommand(cmd string, depth int) bool {
+	if depth > 4 {
+		return true
+	}
+	if strings.TrimSpace(cmd) == "" {
+		return false
+	}
+	segs, ok := tokenizeShellSegmentsForL2(cmd)
+	if !ok {
+		for _, cand := range deobfuscateShellCommand(cmd) {
+			if reL2DmesgMutateFallback.MatchString(cand) {
+				return true
+			}
+		}
+		return false
+	}
+	hasShellSink := false
+	for _, seg := range segs {
+		vals := extractNonRedirectSegmentVals(seg)
+		if idx := skipWrapperTokens(vals); idx < len(vals) {
+			switch path.Base(vals[idx]) {
+			case "sh", "bash", "dash", "zsh", "ash", "ksh", "su", "eval":
+				hasShellSink = true
+			}
+		}
+	}
+	for _, seg := range segs {
+		for _, tok := range seg {
+			for _, frag := range tok.cmdSubstFragments {
+				if hasHighRiskDmesgInCommand(frag, depth+1) {
+					return true
+				}
+			}
+			if hasShellSink && strings.Contains(strings.ToLower(tok.val), "dmesg") && tok.val != cmd {
+				if hasHighRiskDmesgInCommand(tok.val, depth+1) {
+					return true
+				}
+			}
+		}
+		vals := extractNonRedirectSegmentVals(seg)
+		idx := skipWrapperTokens(vals)
+		if idx >= len(vals) {
+			continue
+		}
+		bin := path.Base(vals[idx])
+		args := vals[idx+1:]
+		switch bin {
+		case "dmesg":
+			if isMutatingDmesgArgs(args) {
+				return true
+			}
+		case "sh", "bash", "dash", "zsh", "ash", "ksh", "su":
+			hasInlineFlag := false
+			afterDashDash := false
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				if !afterDashDash {
+					if a == "--" {
+						afterDashDash = true
+						continue
+					}
+					if hasBundledShortFlag(a, 'c') || (bin == "su" && a == "--command") {
+						hasInlineFlag = true
+						continue
+					}
+					if bin == "su" && strings.HasPrefix(a, "--command=") {
+						if hasHighRiskDmesgInCommand(a[len("--command="):], depth+1) {
+							return true
+						}
+						continue
+					}
+					if hasInlineFlag && strings.HasPrefix(a, "-") && a != "-" {
+						if a == "-o" && i+1 < len(args) {
+							i++
+						}
+						continue
+					}
+				}
+				if hasInlineFlag && hasHighRiskDmesgInCommand(a, depth+1) {
+					return true
+				}
+			}
+		case "eval":
+			if len(args) > 0 && hasHighRiskDmesgInCommand(strings.Join(args, " "), depth+1) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractNonRedirectSegmentVals(seg []shellL2Token) []string {
+	vals := make([]string, 0, len(seg))
+	for _, tok := range seg {
+		if !tok.isRedirectTarget {
+			vals = append(vals, tok.val)
+		}
+	}
+	return vals
+}
+
+func hasDangerousMetadataPipeSink(segs [][]shellL2Token) bool {
+	for _, seg := range segs {
+		vals := extractNonRedirectSegmentVals(seg)
+		idx := skipWrapperTokens(vals)
+		if idx >= len(vals) {
+			continue
+		}
+		switch path.Base(vals[idx]) {
+		case "xargs", "sh", "bash", "dash", "zsh", "ash", "ksh", "su", "eval",
+			"python", "python3", "perl", "ruby", "node":
+			return true
+		}
+	}
+	return false
+}
+
 func hasSensitivePathInCommand(cmd string, depth int) bool {
 	if depth > 4 {
 		return true
@@ -1250,15 +1630,16 @@ func hasSensitivePathInCommand(cmd string, depth int) bool {
 		}
 		return false
 	}
+	allowMetadataGlob := !hasDangerousMetadataPipeSink(segs)
 	for _, seg := range segs {
-		if hasSensitivePathInSegment(seg, depth) {
+		if hasSensitivePathInSegment(seg, depth, allowMetadataGlob) {
 			return true
 		}
 	}
 	return false
 }
 
-func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
+func hasSensitivePathInSegment(seg []shellL2Token, depth int, allowMetadataGlob bool) bool {
 	if len(seg) == 0 {
 		return false
 	}
@@ -1333,6 +1714,22 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 	case "eval":
 		if len(args) > 0 && hasSensitivePathInCommand(strings.Join(args, " "), depth+1) {
 			return true
+		}
+	case "ls", "stat", "readlink":
+		for _, a := range args {
+			if allowMetadataGlob && isSafeMetadataPrefixedGlob(a) {
+				continue
+			}
+			if hasSensitiveTokenOrSubtokens(a) {
+				return true
+			}
+		}
+		return false
+	case "dmesg":
+		for _, fp := range extractDmesgAttachedFiles(args) {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return true
+			}
 		}
 	case "sed":
 		scriptArgs, attachedFiles := extractSedScriptArgs(args)

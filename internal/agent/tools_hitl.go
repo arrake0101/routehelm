@@ -86,6 +86,9 @@ func (r *CapabilityRegistry) createManagedHITLProposal(
 	scrubbedCmd := r.scrubText(commandPreview)
 	if payload != nil {
 		payload["riskTier"] = policyDec.Tier
+		if policyDec.Reason != "" {
+			payload["riskReason"] = policyDec.Reason
+		}
 		payload["canGrantSessionHost"] = policyDec.CanGrantSessionHost
 		if policyDec.GrantHostID != "" {
 			payload["grantScope"] = policyDec.GrantHostID
@@ -129,6 +132,7 @@ func (r *CapabilityRegistry) createManagedHITLProposal(
 		Status:              "pending",
 		Summary:             scrubbedSummary,
 		RiskTier:            policyDec.Tier,
+		RiskReason:          policyDec.Reason,
 		CanGrantSessionHost: policyDec.CanGrantSessionHost,
 		Command:             scrubbedCmd,
 		SubscriptionPreview: subPreview,
@@ -141,6 +145,7 @@ func (r *CapabilityRegistry) createManagedHITLProposal(
 		Command:             scrubbedCmd,
 		Risk:                "high",
 		RiskTier:            policyDec.Tier,
+		RiskReason:          policyDec.Reason,
 		CanGrantSessionHost: policyDec.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		SubscriptionPreview: subPreview,

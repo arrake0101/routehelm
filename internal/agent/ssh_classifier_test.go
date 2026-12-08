@@ -803,3 +803,242 @@ func TestConciseSSHandSFTPHITLSummaries(t *testing.T) {
 		t.Fatalf("expected pure echo + systemctl cat diagnostic to auto-execute as L0, got err=%v readOnly=%v hitl=%+v", err, autoOut.ReadOnly, autoOut.PendingHITL)
 	}
 }
+
+func TestSSHClassifierMetadataPrefixedGlobsAndDmesg(t *testing.T) {
+	secondScreenshotCmd := `echo '--- mem ---'; free -m; echo '--- oom ---'; dmesg 2>/dev/null | tail -5 | grep -i -E 'oom|killed' || echo 'no dmesg access'; echo '--- svc ---'; systemctl status cfsm-agent --no-pager 2>&1 | head -12; echo '--- files ---'; ls -la /opt/cfsm* /root/cfsm* /etc/systemd/system/cfsm* 2>/dev/null; echo '--- ps ---'; ps aux --sort=-%mem | head -8`
+
+	if isL2, reason := IsHighRiskL2SSHCommand(secondScreenshotCmd); isL2 {
+		t.Fatalf("false positive L2 on diagnostic with prefixed ls globs and read-only dmesg: reason=%q", reason)
+	}
+	if !IsSafeReadOnlySSHCommand(secondScreenshotCmd) {
+		t.Fatalf("expected pure read-only diagnostic command to classify as L0")
+	}
+
+	mgr, st, _, cfg, _, _, _, _, _, _ := newWave21TestHarness(t)
+	seedWave24TestHosts(t, st)
+	sshMock := &mockD8SSHPort{}
+	mgr.sshPort = sshMock
+	mgr.caps.sshPort = sshMock
+	setCapTest(t, cfg,
+		config.PatchOp{Path: "agent.capabilities.sshExec", Value: true},
+		config.PatchOp{Path: "agent.autonomy", Value: "smart"},
+	)
+
+	ctx := context.Background()
+	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Metadata Glob + Dmesg"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	for _, mode := range []string{"strict", "smart"} {
+		noGrantDec := EvaluateSSHRisk(mode, sess.ID, []string{"sg-02"}, secondScreenshotCmd, nil)
+		if noGrantDec.Tier != RiskTierL0 || !noGrantDec.AutoExecute {
+			t.Fatalf("mode=%s (no grant): expected RiskTierL0 + AutoExecute=true on turn 1, got %+v", mode, noGrantDec)
+		}
+	}
+	noGrantOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "sg-02",
+		"command": secondScreenshotCmd,
+	})
+	if err != nil || noGrantOut.PendingHITL != nil || !noGrantOut.ReadOnly {
+		t.Fatalf("expected zero HITL popup on ungranted host turn 1 (L0), got err=%v readOnly=%v hitl=%+v", err, noGrantOut.ReadOnly, noGrantOut.PendingHITL)
+	}
+
+	mgr.GrantSessionHostL1(sess.ID, "jp-01")
+
+	dec := EvaluateSSHRisk("smart", sess.ID, []string{"jp-01"}, secondScreenshotCmd, mgr.HasSessionHostL1Grant)
+	if !dec.AutoExecute || dec.Tier != RiskTierL0 {
+		t.Fatalf("expected AutoExecute=true and RiskTierL0 under smart + session host grant, got %+v", dec)
+	}
+	execOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "jp-01",
+		"command": secondScreenshotCmd,
+	})
+	if err != nil || execOut.PendingHITL != nil {
+		t.Fatalf("expected zero HITL popup for diagnostic command under smart + grant, got err=%v hitl=%+v", err, execOut.PendingHITL)
+	}
+
+	// Non-L0 L1 command combining prefixed ls glob + benign sed must NOT be L2 and must auto-run under session grant.
+	l1Mixed := `ls -la /root/cfsm* /etc/systemd/system/cfsm* 2>/dev/null | sed -e 's/root/user/g'`
+	if isL2, reason := IsHighRiskL2SSHCommand(l1Mixed); isL2 {
+		t.Fatalf("false positive L2 on ls prefixed glob + benign sed: reason=%q", reason)
+	}
+	if IsSafeReadOnlySSHCommand(l1Mixed) {
+		t.Fatalf("command with sed must remain outside L0")
+	}
+	decNoGrant := EvaluateSSHRisk("smart", sess.ID, []string{"sg-02"}, l1Mixed, mgr.HasSessionHostL1Grant)
+	if decNoGrant.Tier != RiskTierL1 || decNoGrant.AutoExecute || !decNoGrant.CanGrantSessionHost {
+		t.Fatalf("expected L1 + canGrantSessionHost=true without grant, got %+v", decNoGrant)
+	}
+	decWithGrant := EvaluateSSHRisk("smart", sess.ID, []string{"jp-01"}, l1Mixed, mgr.HasSessionHostL1Grant)
+	if decWithGrant.Tier != RiskTierL1 || !decWithGrant.AutoExecute {
+		t.Fatalf("expected L1 AutoExecute=true with session host grant, got %+v", decWithGrant)
+	}
+
+	safeL0Cases := []string{
+		"dmesg",
+		"dmesg -T",
+		"dmesg -HT --nopager",
+		"dmesg -l err,crit -T",
+		"dmesg -lcrit",
+		"dmesg --level=err,warn --time-format=iso",
+		"dmesg 2>/dev/null | tail -20 | grep -iE 'oom|killed' || echo 'no dmesg'",
+		"ls -la /root/cfsm*",
+		"ls -la /etc/systemd/system/cfsm*",
+		"ls -la /etc/sing-box*",
+		"ls -la /etc/nginx*",
+		"ls -la ~/cfsm*",
+		"ls -la /home/ubuntu/cfsm*",
+		"stat /root/cfsm* /etc/systemd/system/cfsm*",
+		"readlink -f /root/cfsm* /etc/systemd/system/cfsm*",
+	}
+	for _, cmd := range safeL0Cases {
+		if isL2, reason := IsHighRiskL2SSHCommand(cmd); isL2 {
+			t.Errorf("false positive L2 for safe command %q: reason=%q", cmd, reason)
+		}
+		if !IsSafeReadOnlySSHCommand(cmd) {
+			t.Errorf("expected L0 pass for safe command %q", cmd)
+		}
+	}
+
+	mustRejectL0Only := []string{
+		"dmesg -F /var/log/kern.log",
+		"dmesg --file=/var/log/kern.log",
+		"dmesg -K /var/log/kmsg",
+		"dmesg -w",
+		"dmesg -W",
+		"dmesg --follow",
+		"dmesg --follow-new",
+		"dmesg unexpected-arg",
+	}
+	for _, cmd := range mustRejectL0Only {
+		if IsSafeReadOnlySSHCommand(cmd) {
+			t.Errorf("SECURITY VIOLATION: %q must not be classified as L0", cmd)
+		}
+	}
+
+	mustStayL2 := []string{
+		// Blanket, short-prefix, dotfile, or sensitive-dir globs under ls/stat/readlink
+		"ls -la /root/*",
+		"ls /root/*",
+		"ls /root/?*",
+		"ls /root/a*",
+		"ls -la /etc/*",
+		"ls /etc/*",
+		"ls -la /root/.*",
+		"ls -la /root/.s*",
+		"ls /root/.env*",
+		"ls -la ~/.ssh/*",
+		"ls ~/.ssh/*",
+		"ls ~/*",
+		"ls -la /etc/shad*",
+		"ls /etc/shad*",
+		"ls /etc/sh?dow",
+		"ls /etc/pass*",
+		"ls /etc/sudo*",
+		"ls -la /etc/cron.d/*",
+		"ls /etc/cron.d/*",
+		"ls /etc/sudoers.d/*",
+		"ls /etc/pam.d/*",
+		"ls -la /e?c/cfsm*",
+		"ls /e?c/cfsm*",
+		"ls /r??t/cfsm*",
+		"ls /home/*/cfsm*",
+		"ls /root/cfsm*/*",
+		"ls /root/cfsm*/../.ssh/*",
+		"ls /root/{cfsm,.ssh}*",
+		"ls -la /root/id_rsa*",
+		"ls -la /root/id_*",
+		"ls -la /root/secret*",
+		"ls -la /root/sec*",
+		"ls -la /root/cfsm*.key",
+		"ls -la /root/cfsm*.env",
+		"ls -la /root/cfsm*.pem",
+		"ls -la /root/cfsm*.sqlite",
+		"ls -la /root/routehelm*",
+		"ls -la /proc/1/cfsm*",
+		"ls -la /sys/class/cfsm*",
+		"stat /root/*",
+		"readlink -f /etc/shad*",
+		// Mixing safe prefixed glob with sensitive paths, chains, redirects, or xargs/shell sinks
+		"ls /root/cfsm* /etc/shadow",
+		"ls /root/cfsm*; cat /etc/shadow",
+		"ls -la /root/cfsm* /root/.ssh/id_rsa",
+		"ls -la /root/cfsm* > /etc/shadow",
+		"ls /root/cfsm* | xargs cat",
+		"ls /root/cfsm* | sh",
+		// Non-metadata commands MUST remain L2 on /root/...* and /etc/...*
+		"cat /root/cfsm*",
+		"cat /etc/cfsm*",
+		"head -n 5 /root/cfsm*",
+		"tail -n 5 /etc/cfsm*",
+		"grep foo /root/cfsm*",
+		"cp /root/cfsm* /tmp/",
+		"tar czf /tmp/out.tgz /etc/cfsm*",
+		"rm /root/cfsm*",
+		// Mutating or sensitive-file dmesg MUST remain L2
+		"dmesg -C",
+		"dmesg -c",
+		"dmesg -qC",
+		"dmesg -Tc",
+		"dmesg --clear",
+		"dmesg --read-clear",
+		"dmesg -D",
+		"dmesg -E",
+		"dmesg --console-off",
+		"dmesg --console-on",
+		"dmesg -n 1",
+		"dmesg -n1",
+		"dmesg --console-level=1",
+		"dmesg --console-level 1",
+		"dmesg -F /etc/shadow",
+		"dmesg --file=/etc/shadow",
+		"dmesg -F/etc/shad*",
+		"dmesg -qF/etc/shad*",
+		"dmesg -K /etc/shadow",
+		"sudo dmesg -C",
+		`bash -c "dmesg -C"`,
+		`echo 'dmesg -C' | sh`,
+		`echo "$(dmesg -C)"`,
+		`d\mesg -C`,
+	}
+	for _, cmd := range mustStayL2 {
+		if isL2, _ := IsHighRiskL2SSHCommand(cmd); !isL2 {
+			t.Errorf("SECURITY VIOLATION: %q MUST remain L2", cmd)
+		}
+		if IsSafeReadOnlySSHCommand(cmd) {
+			t.Errorf("SECURITY VIOLATION: %q MUST NOT be L0", cmd)
+		}
+	}
+
+	// Verify riskReason is propagated on L2 HITL cards.
+	l2Out, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "jp-01",
+		"command": "cat /etc/shadow",
+	})
+	if err != nil || l2Out.PendingHITL == nil {
+		t.Fatalf("expected pending L2 HITL, got err=%v hitl=%+v", err, l2Out.PendingHITL)
+	}
+	if l2Out.PendingHITL.RiskTier != RiskTierL2 || l2Out.PendingHITL.RiskReason != "auth_or_privilege_config" {
+		t.Fatalf("expected L2 with auth_or_privilege_config reason, got tier=%q reason=%q", l2Out.PendingHITL.RiskTier, l2Out.PendingHITL.RiskReason)
+	}
+	l2GlobOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "jp-01",
+		"command": "ls -la /root/*",
+	})
+	if err != nil || l2GlobOut.PendingHITL == nil {
+		t.Fatalf("expected pending L2 HITL for /root/*, got err=%v hitl=%+v", err, l2GlobOut.PendingHITL)
+	}
+	if l2GlobOut.PendingHITL.RiskTier != RiskTierL2 || l2GlobOut.PendingHITL.RiskReason != "sensitive_credential_path" {
+		t.Fatalf("expected L2 with sensitive_credential_path reason, got tier=%q reason=%q", l2GlobOut.PendingHITL.RiskTier, l2GlobOut.PendingHITL.RiskReason)
+	}
+	l2DmesgOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "jp-01",
+		"command": "dmesg -C",
+	})
+	if err != nil || l2DmesgOut.PendingHITL == nil {
+		t.Fatalf("expected pending L2 HITL for dmesg -C, got err=%v hitl=%+v", err, l2DmesgOut.PendingHITL)
+	}
+	if l2DmesgOut.PendingHITL.RiskTier != RiskTierL2 || l2DmesgOut.PendingHITL.RiskReason != "kernel_log_tamper" {
+		t.Fatalf("expected L2 with kernel_log_tamper reason, got tier=%q reason=%q", l2DmesgOut.PendingHITL.RiskTier, l2DmesgOut.PendingHITL.RiskReason)
+	}
+}

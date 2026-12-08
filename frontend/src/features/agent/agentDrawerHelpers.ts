@@ -96,6 +96,7 @@ export interface ForkConfirmTarget {
 
 export type ExtendedHitlPart = UIMessagePart & {
   riskTier?: HitlRiskTier;
+  riskReason?: string;
   canGrantSessionHost?: boolean;
 };
 

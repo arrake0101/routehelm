@@ -342,6 +342,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		"connectorPreview":    &previewCopy,
 		"action":              prep.Method,
 		"riskTier":            httpDecision.Tier,
+		"riskReason":          httpDecision.Reason,
 		"canGrantSessionHost": httpDecision.CanGrantSessionHost,
 		"grantScope":          httpDecision.GrantHostID,
 	}
@@ -367,6 +368,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		Status:              "pending",
 		Summary:             summary,
 		RiskTier:            httpDecision.Tier,
+		RiskReason:          httpDecision.Reason,
 		CanGrantSessionHost: httpDecision.CanGrantSessionHost,
 		ConnectorPreview:    &previewCopy,
 	}
@@ -377,6 +379,7 @@ func (r *CapabilityRegistry) execConnectorHTTPCall(ctx context.Context, sessionI
 		Summary:             summary,
 		Risk:                "high",
 		RiskTier:            httpDecision.Tier,
+		RiskReason:          httpDecision.Reason,
 		CanGrantSessionHost: httpDecision.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		ConnectorPreview:    &previewCopy,

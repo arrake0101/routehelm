@@ -515,6 +515,7 @@ func (r *CapabilityRegistry) execSFTPChmod(
 		"modeOctal":           normMode,
 		"command":             scrubbedCmd,
 		"riskTier":            chmodDecision.Tier,
+		"riskReason":          chmodDecision.Reason,
 		"canGrantSessionHost": chmodDecision.CanGrantSessionHost,
 	}))
 	if _, herr := r.store.UpsertHITLRequest(ctx, r.vault, store.AgentHITLRecord{
@@ -537,6 +538,7 @@ func (r *CapabilityRegistry) execSFTPChmod(
 		Status:              "pending",
 		Summary:             scrubbedSummary,
 		RiskTier:            chmodDecision.Tier,
+		RiskReason:          chmodDecision.Reason,
 		CanGrantSessionHost: chmodDecision.CanGrantSessionHost,
 		Command:             scrubbedCmd,
 		RemotePath:          cleanPath,
@@ -550,6 +552,7 @@ func (r *CapabilityRegistry) execSFTPChmod(
 		Command:             scrubbedCmd,
 		Risk:                "high",
 		RiskTier:            chmodDecision.Tier,
+		RiskReason:          chmodDecision.Reason,
 		CanGrantSessionHost: chmodDecision.CanGrantSessionHost,
 		ApprovalStatus:      "pending",
 		RemotePath:          cleanPath,

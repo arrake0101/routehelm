@@ -2620,4 +2620,109 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     assertStrictAsciiMono(container);
     unmount();
   });
+
+  it('shows localized L2 riskReason hint only on pending L2 cards without leaking raw codes', () => {
+    const noop = vi.fn(async () => undefined);
+    const { container, rerender } = render(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-l2-reason-zh',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: 'Run SSH command on HKT商宽',
+            command: 'ls -la /root/*',
+            riskTier: 'L2',
+            riskReason: 'sensitive_credential_path',
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-l2-resolved',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'completed',
+            summary: 'Run SSH command on HKT商宽',
+            command: 'dmesg -C',
+            riskTier: 'L2',
+            riskReason: 'kernel_log_tamper',
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-l1-no-reason',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: 'Run SSH command on HKT商宽',
+            command: 'systemctl reload sing-box',
+            riskTier: 'L1',
+            riskReason: 'reversible_single_host_ssh',
+            canGrantSessionHost: true,
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-l2-unknown',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: 'Run SSH command on HKT商宽',
+            command: 'custom-danger',
+            riskTier: 'L2',
+            riskReason: 'unmapped_internal_code',
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+      </>,
+    );
+
+    const zhHint = screen.getByTestId('agent-hitl-l2-reason-hitl-l2-reason-zh');
+    expect(zhHint.textContent).toContain('涉及敏感凭据、密钥或系统认证路径');
+    expect(zhHint.textContent).not.toContain('sensitive_credential_path');
+    expect(screen.queryByTestId('agent-hitl-l2-reason-hitl-l2-resolved')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-hitl-l2-reason-hitl-l1-no-reason')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('agent-hitl-l2-reason-hitl-l2-unknown')).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-hitl-card-hitl-l2-unknown').textContent).not.toContain('unmapped_internal_code');
+    assertStrictAsciiMono(container);
+
+    rerender(
+      <HitlApprovalCard
+        locale="en-US"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-l2-reason-en',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'pending',
+          summary: 'Run SSH command on JP-01',
+          command: 'dmesg -C',
+          riskTier: 'L2',
+          riskReason: 'kernel_log_tamper',
+        }}
+        onApprove={noop}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+    const enHint = screen.getByTestId('agent-hitl-l2-reason-hitl-l2-reason-en');
+    expect(enHint.textContent).toContain('Clears kernel ring buffer or alters console log level');
+    expect(hasCjk(enHint.textContent || '')).toBe(false);
+    assertStrictAsciiMono(container);
+  });
 });

@@ -765,6 +765,9 @@ func hitlRecordToState(r store.AgentHITLRecord) HITLState {
 		if rt, ok := raw["riskTier"].(string); ok && strings.TrimSpace(rt) != "" {
 			st.RiskTier = strings.TrimSpace(rt)
 		}
+		if rr, ok := raw["riskReason"].(string); ok && strings.TrimSpace(rr) != "" {
+			st.RiskReason = strings.TrimSpace(rr)
+		}
 		if cg, ok := raw["canGrantSessionHost"].(bool); ok {
 			st.CanGrantSessionHost = cg
 		}

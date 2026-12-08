@@ -68,6 +68,29 @@ const SFTP_WRITE_ON_LABEL_RE = /^Write remote file on\s+([^(\n]+?)(?:\s*\(|$)/i;
 const SFTP_WRITE_COLON_HOST_RE = /^Write remote file\s+(?!on\s+)([^:\n]+?):(?=\s*\/|\S)/i;
 const SFTP_WRITE_ON_HOST_RE = /^SFTP write\s+\S+\s+on\s+([^\s(]+)/i;
 
+const L2_RISK_REASON_KEYS: Record<string, string> = {
+  sensitive_credential_path: 'core.agent.hitl.l2Reason.sensitiveCredentialPath',
+  sensitive_remote_path: 'core.agent.hitl.l2Reason.sensitiveCredentialPath',
+  remote_pipe_to_shell: 'core.agent.hitl.l2Reason.remotePipeToShell',
+  destructive_rm: 'core.agent.hitl.l2Reason.destructiveRm',
+  destructive_disk_op: 'core.agent.hitl.l2Reason.destructiveDiskOp',
+  system_power_control: 'core.agent.hitl.l2Reason.systemPowerControl',
+  firewall_lockout_or_flush: 'core.agent.hitl.l2Reason.firewallTamper',
+  firewall_tamper: 'core.agent.hitl.l2Reason.firewallTamper',
+  auth_or_privilege_config: 'core.agent.hitl.l2Reason.authTamper',
+  auth_tamper: 'core.agent.hitl.l2Reason.authTamper',
+  kernel_log_tamper: 'core.agent.hitl.l2Reason.kernelLogTamper',
+  multihost_batch_exec: 'core.agent.hitl.l2Reason.multihostBatchExec',
+  high_risk_chmod: 'core.agent.hitl.l2Reason.highRiskChmod',
+};
+
+function resolveL2RiskReasonLabel(riskReason: string | undefined, locale: string): string {
+  const key = riskReason ? L2_RISK_REASON_KEYS[riskReason.trim()] : undefined;
+  if (!key) return '';
+  const resolved = translate(locale, key);
+  return resolved !== key ? resolved : '';
+}
+
 function tFallback(locale: string, key: string, zhFallback: string, enFallback: string): string {
   const resolved = translate(locale, key);
   if (resolved !== key) return resolved;
@@ -608,6 +631,10 @@ export function HitlApprovalCard({
         : 'warning';
 
   const headerTitle = normalizeHitlTitle(part, locale);
+  const l2ReasonLabel =
+    riskTier === 'L2' && status === 'pending'
+      ? resolveL2RiskReasonLabel(part.riskReason, locale)
+      : '';
 
   const matrix = part.matrix ?? [];
   const hostLabels = resolveHitlHostLabels(part);
@@ -880,6 +907,16 @@ export function HitlApprovalCard({
           )}
         </div>
       </div>
+
+      {l2ReasonLabel && (
+        <div
+          data-testid={`agent-hitl-l2-reason-${approvalId}`}
+          className="flex min-w-0 items-center gap-1.5 text-[11px] leading-snug text-[var(--rh-text-muted)]"
+        >
+          <ShieldAlertIcon className="h-3 w-3 shrink-0 text-[var(--rh-danger)]/80" aria-hidden="true" />
+          <span className="min-w-0 break-words">{l2ReasonLabel}</span>
+        </div>
+      )}
 
       {isMultihost && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--rh-text-secondary)]">

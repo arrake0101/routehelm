@@ -16,6 +16,7 @@ function syncStandaloneApprovalPart(sessionId: string, state: AgentHITLState) {
       if (p.type === 'approval-request' && p.approvalId === state.approvalId) {
         p.approvalStatus = state.status;
         if (state.riskTier) p.riskTier = state.riskTier;
+        if (state.riskReason) p.riskReason = state.riskReason;
         if (typeof state.canGrantSessionHost === 'boolean') {
           p.canGrantSessionHost = state.canGrantSessionHost;
         }
