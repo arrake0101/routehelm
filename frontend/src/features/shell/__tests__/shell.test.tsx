@@ -1,7 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
+import {
+  AgentSessionStoreProvider,
+  createAgentSessionStore,
+} from '@/features/agent/agentSessionStore';
+import { Titlebar } from '@/features/shell/Titlebar';
 import { I18nApi, SettingsApi, ShellApi, UpdaterApi } from '@/lib/bridge';
+import { ensureLocaleLoaded } from '@/lib/i18n';
+import type { ProxyRuntimeStatus } from '@/lib/proxy-types';
 import { defaultSettings, type Settings } from '@/lib/settings-schema';
 
 describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
@@ -373,5 +380,190 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
       expect(screen.getByTestId('nav-rail').className).toContain('is-expanded');
       expect(screen.getByTestId('live-log-bar').className).toContain('is-expanded');
     });
+  });
+
+  it('places Option B icon-only Agent button with BotIcon after proxy chip and before locale trigger and covers all states', async () => {
+    await ensureLocaleLoaded('en-US');
+
+    const proxyStatus: ProxyRuntimeStatus = {
+      running: false,
+      state: 'stopped',
+      pid: 0,
+      uptimeSec: 0,
+      kernelVersion: '',
+      kernelSource: 'missing',
+      kernelPath: '',
+      kernelInstalled: false,
+      mode: 'rule',
+      mixedListen: '127.0.0.1:7897',
+      mixedPort: 7897,
+      allowLan: false,
+      systemProxyEnabled: false,
+      sysProxyGuardActive: false,
+      tunMode: 'disabled',
+      activeSourceKind: 'subscription_profile',
+      activeProfileId: '',
+      activeProfileName: '',
+      upRateBps: 0,
+      downRateBps: 0,
+      upTotalBytes: 0,
+      downTotalBytes: 0,
+      memoryBytes: 0,
+      activeConnections: 0,
+      antiLoopHostCount: 0,
+      lastError: '',
+      startedAt: '',
+    };
+
+    const onToggleAgentDrawer = vi.fn();
+    const baseProps = {
+      breadcrumb: 'RouteHelm / 主机',
+      proxyStatus,
+      setupInboxSlot: <span data-testid="mock-setup-slot">ok</span>,
+      effectiveMode: 'light' as const,
+      locale: 'zh-CN',
+      railExpanded: false,
+      onToggleRail: vi.fn(),
+      onToggleTheme: vi.fn(),
+      onSelectLocale: vi.fn(),
+      onOpenProxy: vi.fn(),
+      onToggleAgentDrawer,
+    };
+
+    const { rerender } = render(<Titlebar {...baseProps} />);
+
+    const titlebar = screen.getByTestId('titlebar');
+    const proxyChip = within(titlebar).getByTestId('titlebar-proxy-chip');
+    const agentBtn = within(titlebar).getByTestId('titlebar-agent-toggle');
+    const localeBtn = within(titlebar).getByTestId('titlebar-locale-trigger');
+
+    expect(proxyChip.compareDocumentPosition(agentBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(agentBtn.compareDocumentPosition(localeBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+    expect(agentBtn.querySelector('svg.lucide-bot')).not.toBeNull();
+    expect(agentBtn.textContent?.trim() ?? '').toBe('');
+    expect(agentBtn.textContent).not.toMatch(/agent/i);
+    expect(agentBtn.className).toContain('h-[22px]');
+    expect(agentBtn.className).toContain('w-[22px]');
+    expect(agentBtn.className).toContain('rounded-full');
+    expect(agentBtn.className).toContain('bg-[var(--rh-bg-surface)]');
+    expect(agentBtn.className).toContain('text-[var(--rh-text-primary)]');
+    expect(agentBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(agentBtn).toHaveAttribute('data-agent-state', 'closed');
+    expect(agentBtn.getAttribute('title')).toContain('Ctrl+J');
+    expect(agentBtn.getAttribute('aria-label')).toContain('Ctrl+J');
+    expect(agentBtn).not.toBeDisabled();
+    expect(screen.queryByTestId('titlebar-agent-running-dot')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('titlebar-agent-unread-dot')).not.toBeInTheDocument();
+
+    fireEvent.click(agentBtn);
+    expect(onToggleAgentDrawer).toHaveBeenCalledTimes(1);
+
+    rerender(<Titlebar {...baseProps} proxyStatus={null} />);
+    const setupSlot = within(titlebar).getByTestId('mock-setup-slot');
+    const agentAfterSetup = within(titlebar).getByTestId('titlebar-agent-toggle');
+    const localeAfterSetup = within(titlebar).getByTestId('titlebar-locale-trigger');
+    expect(
+      setupSlot.compareDocumentPosition(agentAfterSetup) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      agentAfterSetup.compareDocumentPosition(localeAfterSetup) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    rerender(<Titlebar {...baseProps} agentOpen={true} agentUnreadCount={2} />);
+    const openBtn = screen.getByTestId('titlebar-agent-toggle');
+    expect(openBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(openBtn).toHaveAttribute('data-agent-state', 'open');
+    expect(openBtn.className).toContain('border-[var(--rh-primary-border)]');
+    expect(openBtn.className).toContain('bg-[var(--rh-primary-soft)]');
+    expect(openBtn.className).toContain('text-[var(--rh-brand-text)]');
+    expect(openBtn.className).not.toMatch(/\btext-primary\b/);
+    expect(screen.queryByTestId('titlebar-agent-unread-dot')).not.toBeInTheDocument();
+
+    rerender(<Titlebar {...baseProps} agentOpen={false} agentUnreadCount={3} />);
+    const unreadDot = screen.getByTestId('titlebar-agent-unread-dot');
+    expect(unreadDot.className).toContain('bg-[var(--rh-warning)]');
+    expect(screen.queryByTestId('titlebar-agent-running-dot')).not.toBeInTheDocument();
+
+    rerender(<Titlebar {...baseProps} agentOpen={false} agentRunning={true} agentUnreadCount={3} />);
+    const runningDot = screen.getByTestId('titlebar-agent-running-dot');
+    expect(runningDot.className).toContain('bg-[var(--rh-brand-text)]');
+    expect(screen.queryByTestId('titlebar-agent-unread-dot')).not.toBeInTheDocument();
+
+    rerender(
+      <Titlebar
+        {...baseProps}
+        locale="en-US"
+        agentOpen={true}
+        isAgentWorkspace={true}
+        agentRunning={true}
+        agentUnreadCount={2}
+      />,
+    );
+    const wsBtn = screen.getByTestId('titlebar-agent-toggle');
+    expect(wsBtn).toBeDisabled();
+    expect(wsBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(wsBtn).toHaveAttribute('data-agent-state', 'workspace');
+    expect(wsBtn.getAttribute('title')).toContain('Agent Ops workspace');
+    expect(wsBtn.getAttribute('aria-label')).toContain('Agent Ops workspace');
+    expect(screen.queryByTestId('titlebar-agent-running-dot')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('titlebar-agent-unread-dot')).not.toBeInTheDocument();
+    onToggleAgentDrawer.mockClear();
+    fireEvent.click(wsBtn);
+    expect(onToggleAgentDrawer).not.toHaveBeenCalled();
+  });
+
+  it('toggles lazy AgentDrawer from Titlebar pill, reflects live store running state, and disables on AI Workspace route', async () => {
+    const store = createAgentSessionStore();
+    render(
+      <AgentSessionStoreProvider store={store}>
+        <App />
+      </AgentSessionStoreProvider>,
+    );
+
+    const agentToggle = await screen.findByTestId('titlebar-agent-toggle');
+    expect(agentToggle).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('agent-drawer')).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      const proxyChip = screen.getByTestId('titlebar-proxy-chip');
+      const localeBtn = screen.getByTestId('titlebar-locale-trigger');
+      expect(
+        proxyChip.compareDocumentPosition(agentToggle) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+      expect(
+        agentToggle.compareDocumentPosition(localeBtn) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    });
+
+    act(() => {
+      store.setSessionRunningRun('sess-live', 'run-live');
+    });
+    expect(screen.getByTestId('titlebar-agent-running-dot')).toBeInTheDocument();
+
+    act(() => {
+      store.setSessionRunningRun('sess-live', '');
+    });
+    expect(screen.queryByTestId('titlebar-agent-running-dot')).not.toBeInTheDocument();
+
+    fireEvent.click(agentToggle);
+    const drawer = await screen.findByTestId('agent-drawer');
+    expect(drawer).toBeInTheDocument();
+    expect(agentToggle).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(agentToggle);
+    await waitFor(() => {
+      expect(agentToggle).toHaveAttribute('aria-pressed', 'false');
+    });
+
+    fireEvent.click(screen.getByTestId('rail-agent-workspace'));
+    await waitFor(() => {
+      expect(screen.getByTestId('titlebar-agent-toggle')).toBeDisabled();
+      expect(screen.getByTestId('titlebar-agent-toggle')).toHaveAttribute(
+        'data-agent-state',
+        'workspace',
+      );
+    });
+    expect(screen.getByTestId('rail-agent')).toBeInTheDocument();
   });
 });

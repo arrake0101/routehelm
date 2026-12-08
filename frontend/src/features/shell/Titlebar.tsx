@@ -1,4 +1,5 @@
 import {
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
   FolderOpenIcon,
@@ -50,6 +51,12 @@ export interface TitlebarProps {
   onSelectLocale: (code: string) => void;
   onOpenProxy?: () => void;
   onRequestClose?: () => void;
+  agentOpen?: boolean;
+  isAgentWorkspace?: boolean;
+  agentRunning?: boolean;
+  agentUnreadCount?: number;
+  onToggleAgentDrawer?: () => void;
+  onPrefetchAgent?: () => void;
 }
 
 function TitlebarImpl({
@@ -66,6 +73,12 @@ function TitlebarImpl({
   onSelectLocale,
   onOpenProxy,
   onRequestClose,
+  agentOpen = false,
+  isAgentWorkspace = false,
+  agentRunning = false,
+  agentUnreadCount = 0,
+  onToggleAgentDrawer,
+  onPrefetchAgent,
 }: TitlebarProps): React.ReactElement {
   const validLocales = locales.filter((item) => item.valid);
   const selectableLocales = validLocales.length > 0 ? validLocales : FALLBACK_LOCALES;
@@ -74,6 +87,20 @@ function TitlebarImpl({
   );
   const t = (k: string) => translate(locale, k);
   const soonLabel = t('core.i18n.soon');
+  const agentActive = Boolean(agentOpen && !isAgentWorkspace);
+  const showAgentRunningDot = !isAgentWorkspace && agentRunning;
+  const showAgentUnreadDot =
+    !isAgentWorkspace && !agentRunning && agentUnreadCount > 0 && !agentOpen;
+  const agentTooltip = isAgentWorkspace
+    ? t('core.shell.titlebar.agentWorkspaceActiveTooltip')
+    : agentActive
+      ? t('core.shell.titlebar.agentCloseAria')
+      : t('core.shell.titlebar.agentOpenAria');
+  const agentToneCls = isAgentWorkspace
+    ? 'cursor-default border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)] opacity-85'
+    : agentActive
+      ? 'cursor-pointer border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+      : 'cursor-pointer border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-muted)]';
 
   const handleWinAction = async (action: 'min' | 'max' | 'close') => {
     if (action === 'close' && onRequestClose) {
@@ -135,6 +162,36 @@ function TitlebarImpl({
         {proxyStatus && (
           <TitlebarProxyChip status={proxyStatus} locale={locale} onClick={onOpenProxy} />
         )}
+        <button
+          type="button"
+          disabled={isAgentWorkspace}
+          aria-pressed={agentActive}
+          aria-label={agentTooltip}
+          title={agentTooltip}
+          data-testid="titlebar-agent-toggle"
+          data-agent-state={isAgentWorkspace ? 'workspace' : agentActive ? 'open' : 'closed'}
+          onClick={isAgentWorkspace ? undefined : onToggleAgentDrawer}
+          onMouseEnter={isAgentWorkspace ? undefined : onPrefetchAgent}
+          onFocus={isAgentWorkspace ? undefined : onPrefetchAgent}
+          className={`relative inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--rh-primary)] ${agentToneCls}`}
+        >
+          <BotIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          {showAgentRunningDot ? (
+            <span
+              aria-hidden="true"
+              data-testid="titlebar-agent-running-dot"
+              className="pointer-events-none absolute -top-[1px] -right-[1px] inline-flex h-[6px] w-[6px] rounded-full bg-[var(--rh-brand-text)] ring-[1.5px] ring-[var(--rh-bg-subtle)]"
+            >
+              <span className="absolute -inset-[2px] animate-ping rounded-full bg-[var(--rh-brand-text)] opacity-45 motion-reduce:animate-none" />
+            </span>
+          ) : showAgentUnreadDot ? (
+            <span
+              aria-hidden="true"
+              data-testid="titlebar-agent-unread-dot"
+              className="pointer-events-none absolute -top-[1px] -right-[1px] inline-flex h-[6px] w-[6px] rounded-full bg-[var(--rh-warning)] ring-[1.5px] ring-[var(--rh-bg-subtle)]"
+            />
+          ) : null}
+        </button>
         <Menu>
           <MenuTrigger
             render={

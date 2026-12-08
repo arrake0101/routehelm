@@ -58,7 +58,11 @@ import {
   type TerminalSnippet,
 } from '@/lib/settings-schema';
 import { applyThemeState, resolveEffectiveMode } from '@/lib/theme';
-import { AgentSessionStoreProvider } from '@/features/agent/agentSessionStore';
+import {
+  AgentSessionStoreProvider,
+  useAgentSessionStore,
+  useAgentStoreSelector,
+} from '@/features/agent/agentSessionStore';
 import {
   applyMonitorSnapshot,
   applyTelemetryEventsBatch,
@@ -95,7 +99,7 @@ import {
   type ActiveSessionItem,
   type NavRailProps,
 } from '@/features/shell/NavRail';
-import { Titlebar, type TitlebarFlowDirBadge } from '@/features/shell/Titlebar';
+import { Titlebar, type TitlebarFlowDirBadge, type TitlebarProps } from '@/features/shell/Titlebar';
 import type { ProxySubViewId } from '@/features/proxy/ProxyWorkbench';
 import type { SubscriptionTabKey } from '@/features/subscription/SubscriptionWorkbench';
 import type { RouteTraceViewMode, SpeedtestSubTabId } from '@/lib/speedtest-types';
@@ -200,6 +204,17 @@ export function prefetchLazyWorkspaces(): void {
   void loadSettingsWorkspace().catch(() => {});
   prefetchSshTerminalTab();
   void preloadTerminalEngine().catch(() => {});
+}
+
+function TitlebarWithAgentStatus(
+  props: Omit<TitlebarProps, 'agentRunning'>,
+): React.ReactElement {
+  const store = useAgentSessionStore();
+  const agentRunning = useAgentStoreSelector(
+    store,
+    (s) => Object.values(s.runningRunsBySession).some(Boolean),
+  );
+  return <Titlebar {...props} agentRunning={agentRunning} />;
 }
 
 function NavRailWithMonitorAlert(
@@ -2187,8 +2202,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   return (
     <TooltipProvider>
       <SetupConfigActionsContext.Provider value={setupConfigActions}>
+      <AgentSessionStoreProvider>
       <div className="rh-app" data-testid="rh-app">
-        <Titlebar
+        <TitlebarWithAgentStatus
           breadcrumb={breadcrumb}
           flowDirBadge={titlebarFlowDirBadge}
           proxyStatus={proxyStatus}
@@ -2207,10 +2223,15 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           locale={effectiveLocale}
           locales={locales}
           railExpanded={railExpanded}
+          agentOpen={activeRoute !== 'agent' && agentOpen}
+          isAgentWorkspace={activeRoute === 'agent'}
+          agentUnreadCount={unreadCronCount}
           onToggleRail={handleToggleRailSync}
           onToggleTheme={handleToggleThemeSync}
           onSelectLocale={handleSelectLocaleSync}
           onOpenProxy={handleOpenProxy}
+          onToggleAgentDrawer={handleToggleAgentDrawer}
+          onPrefetchAgent={prefetchAgentDrawer}
           onRequestClose={handleRequestCloseSync}
         />
 
@@ -2281,7 +2302,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Alert>
               </div>
             )}
-            <AgentSessionStoreProvider>
             <div className="rh-workspace">
               {activeRoute === 'hosts' && (
                 <HostWorkbench
@@ -2603,7 +2623,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                 </Suspense>
               )}
             </div>
-            </AgentSessionStoreProvider>
 
             <LiveLogBar
               expanded={logExpanded}
@@ -2774,6 +2793,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           </DialogPopup>
         </Dialog>
       </div>
+      </AgentSessionStoreProvider>
       </SetupConfigActionsContext.Provider>
     </TooltipProvider>
   );
