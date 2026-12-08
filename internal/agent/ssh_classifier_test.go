@@ -606,7 +606,9 @@ func TestSSHClassifierSedRedactionAndReadOnlyEchoSystemctlCat(t *testing.T) {
 	safeGrepPatterns := []string{
 		`journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | grep -E 'https?://[a-z0-9.-]+/api'`,
 		`journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | grep -iE 'secret=|token=.*'`,
+		`journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | grep --color=auto -E 'https?://[a-z0-9.-]+/api'`,
 		`systemctl --no-pager cat cf-probe.service | rg 'ExecStart=[/a-z0-9._-]+'`,
+		`systemctl --no-pager cat cf-probe.service | rg --color never 'ExecStart=[/a-z0-9._-]+'`,
 	}
 	for _, cmd := range safeGrepPatterns {
 		if isL2, reason := IsHighRiskL2SSHCommand(cmd); isL2 {
@@ -615,6 +617,10 @@ func TestSSHClassifierSedRedactionAndReadOnlyEchoSystemctlCat(t *testing.T) {
 		if !IsSafeReadOnlySSHCommand(cmd) {
 			t.Fatalf("expected L0 pass for safe grep/rg regex pattern: %q", cmd)
 		}
+	}
+
+	if isL2, reason := IsHighRiskL2SSHCommand(`journalctl -u cf-probe -n 15 | sed -e 's/[[:alnum:]_-]\{32,\}/[REDACTED]/g'`); isL2 {
+		t.Fatalf("false positive L2 on valid POSIX bracket class in sed: %q", reason)
 	}
 
 	mustRejectFromL0 := []string{
@@ -629,7 +635,18 @@ func TestSSHClassifierSedRedactionAndReadOnlyEchoSystemctlCat(t *testing.T) {
 		`systemctl --root=/mnt cat foo`,
 		`systemctl cat --root=/mnt foo`,
 		`systemctl cat -H user@other foo`,
+		`systemctl cat -qH user@other foo`,
+		`systemctl cat -qM container foo`,
 		`systemctl cat /etc/shadow`,
+		`grep --color root /e?c/sh?dow`,
+		`grep --colour a .e[n]v`,
+		`rg --color root /e?c/sh?dow`,
+		`grep /e?c/sh?dow -e root`,
+		`grep .e[n]v -e .`,
+		`rg /e?c/sh?dow -e root`,
+		`grep /e?c/sh?dow --regexp=root`,
+		`grep /e?c/sh?dow -eroot`,
+		`grep /e?c/sh?dow -f /dev/null`,
 	}
 	for _, cmd := range mustRejectFromL0 {
 		if IsSafeReadOnlySSHCommand(cmd) {
@@ -656,6 +673,45 @@ func TestSSHClassifierSedRedactionAndReadOnlyEchoSystemctlCat(t *testing.T) {
 		`'sh' -c "cat /e?c/sh?dow"`,
 		`systemctl cat /etc/shadow`,
 		`systemctl cat /root/.ssh/id_rsa`,
+		`grep --color root /e?c/sh?dow`,
+		`grep --colour a .e[n]v`,
+		`rg --color root /e?c/sh?dow`,
+		`grep /e?c/sh?dow -e root`,
+		`grep .e[n]v -e .`,
+		`rg /e?c/sh?dow -e root`,
+		`grep /e?c/sh?dow --regexp=root`,
+		`grep /e?c/sh?dow -eroot`,
+		`grep /e?c/sh?dow -f /dev/null`,
+		`sed 's/*/*/' -e 's/a/b/'`,
+		`sed 's/[[:a]/x/g; e cat /e?c/sh?dow # :]y]/z/g'`,
+		"sed 's/[[:a]/x/g;\ne cat /e?c/sh?dow # :]y]/z/g'",
+		`sed 's[a[b[g' /e?c/sh?dow`,
+		`echo 'cat .e[n]v' | sh`,
+		`echo 'cat /etc/shad*' | sh`,
+		`echo 'cat /etc/cron.d/pwn' | sh`,
+		`su -c 'cat /root/*'`,
+		`sh -c -- 'cat .e[n]v'`,
+		`sh -c -e 'cat .e[n]v'`,
+		`grep -f.e[n]v /var/log/syslog`,
+		`grep -f/etc/shad* /var/log/syslog`,
+		`rg -g.e[n]v foo /tmp`,
+		`sed -f.e[n]v /etc/hosts`,
+		`sed -f/etc/shad* /etc/hosts`,
+		`sed -f/etc/cron.d/pwn /etc/hosts`,
+		`sed -e 's/a/b/g; /e?c/sh?dow'`,
+		`sed -e 's/a/b/g;r/etc/shad*'`,
+		`sed -e 's/a/b/w/etc/cron.d/pwn'`,
+		`sed -e '/foo/r/etc/shad*'`,
+		`sed -e '/foo/w/etc/cron.d/pwn'`,
+		`sed -e 's/[^/]/b/w/etc/cron.d/pwn'`,
+		`cat $'id_rsa'`,
+		`cat $'.ssh/config'`,
+		`cat $'/etc/cron.d/pwn'`,
+		`cat $'/etc/'shad*`,
+		`cat $'\x2fetc\x2fshadow'`,
+		`cat $'\057etc\057shadow'`,
+		`cat $"id_rsa"`,
+		`sh -c 'sh -c "sh -c '\''sh -c \"sh -c hi\"'\''"'`,
 	}
 	for _, cmd := range mustStayL2 {
 		if isL2, _ := IsHighRiskL2SSHCommand(cmd); !isL2 {

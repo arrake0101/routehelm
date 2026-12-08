@@ -592,7 +592,13 @@ func isReadOnlySegment(argv []string) bool {
 
 	var grepPatArgs map[int]string
 	if bin == "grep" || bin == "rg" {
-		grepPatArgs = extractGrepPatternArgs(bin, args)
+		var attachedFiles []string
+		grepPatArgs, attachedFiles = extractGrepPatternArgs(bin, args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return false
+			}
+		}
 	}
 	for i, a := range args {
 		if pat, ok := grepPatArgs[i]; ok {
@@ -601,7 +607,7 @@ func isReadOnlySegment(argv []string) bool {
 			}
 			continue
 		}
-		if isSensitivePathToken(a) {
+		if hasSensitiveTokenOrSubtokens(a) {
 			return false
 		}
 	}
@@ -800,8 +806,10 @@ func isReadOnlySegment(argv []string) bool {
 			return false
 		}
 		for _, a := range args[subIdx+1:] {
-			if a == "--root" || strings.HasPrefix(a, "--root=") || a == "-H" || strings.HasPrefix(a, "-H") ||
-				a == "--host" || strings.HasPrefix(a, "--host=") || a == "-M" || strings.HasPrefix(a, "-M") ||
+			if a == "--root" || strings.HasPrefix(a, "--root=") ||
+				a == "-H" || strings.HasPrefix(a, "-H") || hasBundledShortFlag(a, 'H') ||
+				a == "--host" || strings.HasPrefix(a, "--host=") ||
+				a == "-M" || strings.HasPrefix(a, "-M") || hasBundledShortFlag(a, 'M') ||
 				a == "--machine" || strings.HasPrefix(a, "--machine=") {
 				return false
 			}
@@ -1212,8 +1220,23 @@ type shellL2Token struct {
 	cmdSubstFragments []string
 }
 
+func hasSensitiveTokenOrSubtokens(a string) bool {
+	if isSensitivePathToken(a) {
+		return true
+	}
+	for _, sub := range looseShellTokens(a) {
+		if sub != a && isSensitivePathToken(sub) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasSensitivePathInCommand(cmd string, depth int) bool {
-	if depth > 4 || strings.TrimSpace(cmd) == "" {
+	if depth > 4 {
+		return true
+	}
+	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
 	segs, ok := tokenizeShellSegmentsForL2(cmd)
@@ -1247,7 +1270,7 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 			}
 		}
 		if tok.isRedirectTarget {
-			if isSensitivePathToken(tok.val) {
+			if hasSensitiveTokenOrSubtokens(tok.val) {
 				return true
 			}
 			continue
@@ -1259,7 +1282,7 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 	}
 	idx := skipWrapperTokens(vals)
 	for i := 0; i < idx && i < len(vals); i++ {
-		if isSensitivePathToken(vals[i]) {
+		if hasSensitiveTokenOrSubtokens(vals[i]) {
 			return true
 		}
 	}
@@ -1267,24 +1290,44 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 		return false
 	}
 	binTok := vals[idx]
-	if isSensitivePathToken(binTok) {
+	if hasSensitiveTokenOrSubtokens(binTok) {
 		return true
 	}
 	bin := path.Base(binTok)
 	args := vals[idx+1:]
 
 	switch bin {
-	case "sh", "bash", "dash", "zsh", "ash", "ksh":
+	case "sh", "bash", "dash", "zsh", "ash", "ksh", "su":
+		hasInlineFlag := false
+		afterDashDash := false
 		for i := 0; i < len(args); i++ {
 			a := args[i]
-			if a == "--" {
-				break
+			if !afterDashDash {
+				if a == "--" {
+					afterDashDash = true
+					continue
+				}
+				if hasBundledShortFlag(a, 'c') || (bin == "su" && a == "--command") {
+					hasInlineFlag = true
+					continue
+				}
+				if bin == "su" && strings.HasPrefix(a, "--command=") {
+					if hasSensitivePathInCommand(a[len("--command="):], depth+1) {
+						return true
+					}
+					continue
+				}
+				if hasInlineFlag && strings.HasPrefix(a, "-") && a != "-" {
+					if a == "-o" && i+1 < len(args) {
+						i++
+					}
+					continue
+				}
 			}
-			if hasBundledShortFlag(a, 'c') && i+1 < len(args) {
-				if hasSensitivePathInCommand(args[i+1], depth+1) {
+			if hasInlineFlag {
+				if hasSensitivePathInCommand(a, depth+1) {
 					return true
 				}
-				break
 			}
 		}
 	case "eval":
@@ -1292,29 +1335,34 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 			return true
 		}
 	case "sed":
-		scriptArgs := extractSedScriptArgs(args)
+		scriptArgs, attachedFiles := extractSedScriptArgs(args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return true
+			}
+		}
 		for i, a := range args {
 			if expr, isScript := scriptArgs[i]; isScript {
 				if isBenignSedSubstitutionExpr(expr) {
 					continue
 				}
-				if isSensitivePathToken(a) {
+				if hasSensitivePathInNonBenignSedScript(expr) || hasSensitiveTokenOrSubtokens(a) {
 					return true
-				}
-				for _, subTok := range looseShellTokens(a) {
-					if isSensitivePathToken(subTok) {
-						return true
-					}
 				}
 				continue
 			}
-			if isSensitivePathToken(a) {
+			if hasSensitiveTokenOrSubtokens(a) {
 				return true
 			}
 		}
 		return false
 	case "grep", "egrep", "fgrep", "rg":
-		patArgs := extractGrepPatternArgs(bin, args)
+		patArgs, attachedFiles := extractGrepPatternArgs(bin, args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return true
+			}
+		}
 		for i, a := range args {
 			if pat, isPat := patArgs[i]; isPat {
 				if isSensitivePathTokenWithGlob(pat, false) {
@@ -1322,7 +1370,7 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 				}
 				continue
 			}
-			if isSensitivePathToken(a) {
+			if hasSensitiveTokenOrSubtokens(a) {
 				return true
 			}
 		}
@@ -1330,7 +1378,7 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
 	}
 
 	for _, a := range args {
-		if isSensitivePathToken(a) {
+		if hasSensitiveTokenOrSubtokens(a) {
 			return true
 		}
 	}
@@ -1402,6 +1450,41 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 			flushSeg()
 			i += 2
 			continue
+		}
+		if ch == '$' && i+1 < n && raw[i+1] == '\'' {
+			inTok = true
+			i += 2
+			closed := false
+			for i < n {
+				c := raw[i]
+				if c == '\'' {
+					closed = true
+					i++
+					break
+				}
+				if c == '\\' {
+					if i+1 >= n {
+						return nil, false
+					}
+					decoded, nextIdx, ok := decodeANSICEscape(raw, i)
+					if !ok {
+						return nil, false
+					}
+					curTok.WriteString(decoded)
+					i = nextIdx
+					continue
+				}
+				curTok.WriteByte(c)
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			continue
+		}
+		if ch == '$' && i+1 < n && raw[i+1] == '"' {
+			i++
+			ch = '"'
 		}
 		if !inTok && ch >= '0' && ch <= '9' && i+1 < n && (raw[i+1] == '<' || raw[i+1] == '>') {
 			i++
@@ -1567,9 +1650,87 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 	return segments, true
 }
 
-func extractSedScriptArgs(args []string) map[int]string {
+func decodeANSICEscape(raw string, i int) (string, int, bool) {
+	n := len(raw)
+	if i+1 >= n {
+		return "", 0, false
+	}
+	esc := raw[i+1]
+	switch esc {
+	case '\'', '"', '\\', '?':
+		return string(esc), i + 2, true
+	case 'a':
+		return "\a", i + 2, true
+	case 'b':
+		return "\b", i + 2, true
+	case 'f':
+		return "\f", i + 2, true
+	case 'n':
+		return "\n", i + 2, true
+	case 'r':
+		return "\r", i + 2, true
+	case 't':
+		return "\t", i + 2, true
+	case 'v':
+		return "\v", i + 2, true
+	case 'e', 'E':
+		return "\x1b", i + 2, true
+	case 'x':
+		j := i + 2
+		for j < n && j < i+4 && isHexDigit(raw[j]) {
+			j++
+		}
+		if j == i+2 {
+			return "", 0, false
+		}
+		val, err := strconv.ParseUint(raw[i+2:j], 16, 8)
+		if err != nil {
+			return "", 0, false
+		}
+		return string(byte(val)), j, true
+	case 'u', 'U':
+		maxHex := 4
+		if esc == 'U' {
+			maxHex = 8
+		}
+		j := i + 2
+		for j < n && j < i+2+maxHex && isHexDigit(raw[j]) {
+			j++
+		}
+		if j == i+2 {
+			return "", 0, false
+		}
+		val, err := strconv.ParseUint(raw[i+2:j], 16, 32)
+		if err != nil {
+			return "", 0, false
+		}
+		return string(rune(val)), j, true
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		j := i + 1
+		for j < n && j < i+4 && raw[j] >= '0' && raw[j] <= '7' {
+			j++
+		}
+		val, err := strconv.ParseUint(raw[i+1:j], 8, 8)
+		if err != nil {
+			return "", 0, false
+		}
+		return string(byte(val)), j, true
+	case 'c':
+		return "", 0, false
+	default:
+		return "\\" + string(esc), i + 2, true
+	}
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func extractSedScriptArgs(args []string) (map[int]string, []string) {
 	out := make(map[int]string)
+	var attachedFiles []string
 	hasExplicit := false
+	firstPosIdx := -1
 	afterDashDash := false
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -1600,6 +1761,7 @@ func extractSedScriptArgs(args []string) map[int]string {
 			}
 			if strings.HasPrefix(a, "--file=") {
 				hasExplicit = true
+				attachedFiles = append(attachedFiles, a[len("--file="):])
 				continue
 			}
 			if a == "-l" || a == "--line-length" {
@@ -1625,7 +1787,9 @@ func extractSedScriptArgs(args []string) map[int]string {
 						k = len(a)
 					case 'f':
 						hasExplicit = true
-						if k+1 == len(a) && i+1 < len(args) {
+						if k+1 < len(a) {
+							attachedFiles = append(attachedFiles, a[k+1:])
+						} else if i+1 < len(args) {
 							i++
 						}
 						k = len(a)
@@ -1641,26 +1805,61 @@ func extractSedScriptArgs(args []string) map[int]string {
 				continue
 			}
 		}
-		if !hasExplicit {
-			hasExplicit = true
-			out[i] = a
+		if firstPosIdx < 0 {
+			firstPosIdx = i
 		}
 	}
-	return out
+	if !hasExplicit && firstPosIdx >= 0 {
+		out[firstPosIdx] = args[firstPosIdx]
+	}
+	return out, attachedFiles
 }
 
-func extractGrepPatternArgs(bin string, args []string) map[int]string {
+func extractGrepPatternArgs(bin string, args []string) (map[int]string, []string) {
 	out := make(map[int]string)
+	var attachedFiles []string
 	hasExplicit := false
+	firstPosIdx := -1
 	afterDashDash := false
+	isRG := bin == "rg"
 	isValShort := func(ch byte) bool {
 		switch ch {
 		case 'm', 'A', 'B', 'C':
 			return true
 		case 'd', 'D':
-			return bin != "rg"
+			return !isRG
 		case 'g', 't', 'T', 'j', 'M':
-			return bin == "rg"
+			return isRG
+		default:
+			return false
+		}
+	}
+	isLongValFlag := func(a string) bool {
+		switch a {
+		case "--max-count", "--after-context", "--before-context", "--context":
+			return true
+		}
+		if isRG {
+			switch a {
+			case "--ignore-file", "--glob", "--iglob", "--type", "--type-not",
+				"--threads", "--max-columns", "--max-depth", "--max-filesize",
+				"--pre", "--pre-glob", "--encoding", "--replace", "--path-separator",
+				"--sort", "--sortr", "--engine":
+				return true
+			}
+			return false
+		}
+		switch a {
+		case "--exclude-from", "--directories", "--devices", "--binary-files",
+			"--label", "--include", "--exclude", "--exclude-dir":
+			return true
+		}
+		return false
+	}
+	isRGColorMode := func(v string) bool {
+		switch strings.ToLower(v) {
+		case "never", "auto", "always", "ansi":
+			return true
 		default:
 			return false
 		}
@@ -1694,16 +1893,14 @@ func extractGrepPatternArgs(bin string, args []string) map[int]string {
 			}
 			if strings.HasPrefix(a, "--file=") {
 				hasExplicit = true
+				attachedFiles = append(attachedFiles, a[len("--file="):])
 				continue
 			}
-			if a == "--exclude-from" || a == "--ignore-file" || a == "--max-count" ||
-				a == "--after-context" || a == "--before-context" || a == "--context" ||
-				a == "--directories" || a == "--devices" || a == "--binary-files" ||
-				a == "--color" || a == "--colour" || a == "--label" ||
-				a == "--include" || a == "--exclude" || a == "--exclude-dir" ||
-				a == "--glob" || a == "--type" || a == "--type-not" ||
-				a == "--threads" || a == "--max-columns" || a == "--max-depth" ||
-				a == "--max-filesize" || a == "--pre" || a == "--pre-glob" {
+			if isRG && a == "--color" && i+1 < len(args) && isRGColorMode(args[i+1]) {
+				i++
+				continue
+			}
+			if isLongValFlag(a) {
 				if i+1 < len(args) {
 					i++
 				}
@@ -1726,13 +1923,17 @@ func extractGrepPatternArgs(bin string, args []string) map[int]string {
 					}
 					if a[k] == 'f' {
 						hasExplicit = true
-						if k+1 == len(a) && i+1 < len(args) {
+						if k+1 < len(a) {
+							attachedFiles = append(attachedFiles, a[k+1:])
+						} else if i+1 < len(args) {
 							i++
 						}
 						break
 					}
 					if isValShort(a[k]) {
-						if k+1 == len(a) && i+1 < len(args) {
+						if isRG && a[k] == 'g' && k+1 < len(a) {
+							attachedFiles = append(attachedFiles, a[k+1:])
+						} else if k+1 == len(a) && i+1 < len(args) {
 							i++
 						}
 						break
@@ -1741,12 +1942,144 @@ func extractGrepPatternArgs(bin string, args []string) map[int]string {
 				continue
 			}
 		}
-		if !hasExplicit {
-			hasExplicit = true
-			out[i] = a
+		if firstPosIdx < 0 {
+			firstPosIdx = i
 		}
 	}
-	return out
+	if !hasExplicit && firstPosIdx >= 0 {
+		out[firstPosIdx] = args[firstPosIdx]
+	}
+	return out, attachedFiles
+}
+
+func stripSedLeadingAddress(cl string) string {
+	s := strings.TrimSpace(cl)
+	for pass := 0; pass < 2; pass++ {
+		s = strings.TrimLeft(s, "0123456789$ \t")
+		if len(s) > 1 && s[0] == '/' {
+			j := 1
+			for j < len(s) {
+				if s[j] == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				if s[j] == '/' {
+					s = s[j+1:]
+					break
+				}
+				j++
+			}
+		} else if len(s) > 2 && s[0] == '\\' && s[1] > ' ' {
+			delim := s[1]
+			j := 2
+			for j < len(s) {
+				if s[j] == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				if s[j] == delim {
+					s = s[j+1:]
+					break
+				}
+				j++
+			}
+		}
+		s = strings.TrimLeft(s, " \t")
+		if len(s) > 0 && s[0] == ',' {
+			s = s[1:]
+			continue
+		}
+		break
+	}
+	return strings.TrimLeft(s, "! \t")
+}
+
+func hasSensitivePathInNonBenignSedScript(script string) bool {
+	if hasSensitiveTokenOrSubtokens(script) {
+		return true
+	}
+	clauses := strings.FieldsFunc(script, func(r rune) bool {
+		return r == ';' || r == '\n'
+	})
+	for _, rawClause := range clauses {
+		cl := strings.TrimSpace(strings.Trim(rawClause, "{}"))
+		if cl == "" {
+			continue
+		}
+		if hasSensitiveTokenOrSubtokens(cl) {
+			return true
+		}
+		trimmed := stripSedLeadingAddress(cl)
+		if len(trimmed) > 1 {
+			switch trimmed[0] {
+			case 'r', 'R', 'w', 'W':
+				target := strings.TrimSpace(trimmed[1:])
+				if target != "" && hasSensitiveTokenOrSubtokens(target) {
+					return true
+				}
+			case 's':
+				if target := extractSedSubstWriteTarget(trimmed); target != "" && hasSensitiveTokenOrSubtokens(target) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func extractSedSubstWriteTarget(s string) string {
+	if len(s) < 4 || s[0] != 's' {
+		return ""
+	}
+	delim := s[1]
+	if delim <= ' ' || delim == '\\' {
+		return ""
+	}
+	i := 2
+	n := len(s)
+	inBracket := false
+	delims := 0
+	for i < n && delims < 2 {
+		c := s[i]
+		if c == '\\' && !inBracket && i+1 < n {
+			i += 2
+			continue
+		}
+		if delims == 0 {
+			if inBracket {
+				if c == ']' {
+					inBracket = false
+				}
+				i++
+				continue
+			}
+			if c == '[' {
+				inBracket = true
+				i++
+				if i < n && s[i] == '^' {
+					i++
+				}
+				if i < n && s[i] == ']' {
+					i++
+				}
+				continue
+			}
+		}
+		if c == delim {
+			delims++
+		}
+		i++
+	}
+	if delims < 2 || i >= n {
+		return ""
+	}
+	flags := s[i:]
+	for j := 0; j < len(flags); j++ {
+		if flags[j] == 'w' || flags[j] == 'W' {
+			return strings.TrimSpace(flags[j+1:])
+		}
+	}
+	return ""
 }
 
 func isBenignSedSubstitutionExpr(expr string) bool {
@@ -1796,7 +2129,7 @@ func parseSingleSedSubst(s string) (int, bool) {
 		return 0, false
 	}
 	delim := s[1]
-	if delim <= ' ' || delim == '\\' || delim == '\n' || delim == '\r' || delim == '\'' || delim == '"' || delim == ';' {
+	if delim <= ' ' || delim == '\\' || delim == '\n' || delim == '\r' || delim == '\'' || delim == '"' || delim == ';' || delim == '[' || delim == ']' {
 		return 0, false
 	}
 	i := 2
@@ -1818,15 +2151,29 @@ func parseSingleSedSubst(s string) (int, bool) {
 		if inBracket {
 			if c == '[' && i+1 < n && (s[i+1] == ':' || s[i+1] == '.' || s[i+1] == '=') {
 				closeTag := s[i+1]
-				i += 2
-				for i+1 < n && !(s[i] == closeTag && s[i+1] == ']') {
-					i++
-				}
-				if i+1 < n {
-					i += 2
+				j := i + 2
+				if closeTag == ':' {
+					for j < n && j < i+2+16 && s[j] >= 'a' && s[j] <= 'z' {
+						j++
+					}
+					if j == i+2 || j+1 >= n || s[j] != ':' || s[j+1] != ']' {
+						return 0, false
+					}
+					i = j + 2
 					continue
 				}
-				return 0, false
+				for j < n && j < i+2+2 {
+					ch := s[j]
+					if ch <= ' ' || ch == '\n' || ch == '\r' || ch == ';' || ch == ']' || ch == '[' || ch == '\\' || ch == delim || ch == closeTag {
+						break
+					}
+					j++
+				}
+				if j == i+2 || j+1 >= n || s[j] != closeTag || s[j+1] != ']' {
+					return 0, false
+				}
+				i = j + 2
+				continue
 			}
 			if c == ']' {
 				inBracket = false
