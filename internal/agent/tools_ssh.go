@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"time"
 
 	"github.com/google/uuid"
@@ -114,11 +115,19 @@ func (r *CapabilityRegistry) execSSHOrWorkflowRun(ctx context.Context, sessionID
 	}
 
 	approvalID := "hitl_" + uuid.NewString()[:12]
-	summary := fmt.Sprintf("Run SSH command on %d host(s): %s", len(hostIDs), command)
+	var summary string
 	if workflowID != "" {
-		summary = fmt.Sprintf("Run workflow %s (%s / %s) on %d host(s)", workflowID, mode, failPolicy, len(hostIDs))
+		if len(matrix) == 1 {
+			summary = fmt.Sprintf("Run workflow %s on %s", workflowID, matrix[0].HostName)
+		} else {
+			summary = fmt.Sprintf("Run workflow %s (%s / %s) on %d hosts", workflowID, mode, failPolicy, len(hostIDs))
+		}
+	} else if len(matrix) == 1 {
+		summary = fmt.Sprintf("Run SSH command on %s", matrix[0].HostName)
 	} else if kind == "workflow_multihost" {
-		summary = fmt.Sprintf("Multi-host command (%s / %s) on %d host(s): %s", mode, failPolicy, len(hostIDs), command)
+		summary = fmt.Sprintf("Run SSH command on %d hosts (%s / %s)", len(hostIDs), mode, failPolicy)
+	} else {
+		summary = fmt.Sprintf("Run SSH command on %d hosts", len(hostIDs))
 	}
 	payloadObj := map[string]any{
 		"command":             command,
@@ -256,8 +265,18 @@ func (r *CapabilityRegistry) execSFTPWrite(ctx context.Context, sessionID, runID
 		}, nil
 	}
 
+	hostName := hostID
+	if r.store != nil {
+		if h, err := r.store.GetHost(ctx, hostID); err == nil && h.Name != "" {
+			hostName = h.Name
+		}
+	}
+	baseName := path.Base(remotePath)
+	if baseName == "" || baseName == "." || baseName == "/" {
+		baseName = remotePath
+	}
 	approvalID := "hitl_" + uuid.NewString()[:12]
-	summary := fmt.Sprintf("Write remote file %s:%s (.bak backup enabled)", hostID, remotePath)
+	summary := fmt.Sprintf("Write remote file on %s (%s)", hostName, baseName)
 	payloadJSON, _ := json.Marshal(map[string]any{
 		"hostIds":             []string{hostID},
 		"remotePath":          remotePath,

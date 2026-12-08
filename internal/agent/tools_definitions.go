@@ -243,7 +243,7 @@ func initStaticToolDefs() {
 			},
 			sshExec: LLMToolDef{
 				Name:        "ssh_exec",
-				Description: "Run SSH command on managed host(s) (read-only L0 auto-runs; writes HITL-gated).",
+				Description: "Run SSH command on managed host(s) (read-only L0 auto-runs; writes HITL-gated). Vault Airlock scrubs secrets from stdout automatically, so for read-only diagnostics prefer pure L0 commands (systemctl status/cat/is-active/is-enabled, journalctl, grep, head, tail, jq, cut, tr, echo) without sed/awk to avoid unnecessary approvals.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
