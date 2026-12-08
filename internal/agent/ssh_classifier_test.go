@@ -576,3 +576,174 @@ func TestWave25ReviewAdversarialBypassesAndStrictGrantGuard(t *testing.T) {
 		}
 	}
 }
+
+func TestSSHClassifierSedRedactionAndReadOnlyEchoSystemctlCat(t *testing.T) {
+	screenshotCmd := `echo "== unit =="; systemctl cat cf-probe.service 2>/dev/null | sed -e 's/\(secret=\|SECRET=\|token=\|TOKEN=\)[^ "]\+/\1[REDACTED]/gI'; echo "== status =="; systemctl is-active cf-probe; systemctl is-enabled cf-probe; echo "== recent log =="; journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | sed -e 's/[A-Za-z0-9_-]\{32,\}/[REDACTED]/g'; echo "== bin =="; ls -l /usr/local/bin 2>/dev/null | head -20; ls -l /opt 2>/dev/null | head`
+
+	if isL2, reason := IsHighRiskL2SSHCommand(screenshotCmd); isL2 {
+		t.Fatalf("false positive L2 on benign sed redaction diagnostic: reason=%q", reason)
+	}
+	if IsSafeReadOnlySSHCommand(screenshotCmd) {
+		t.Fatalf("command containing sed must remain out of L0")
+	}
+	dec := EvaluateSSHRisk("smart", "sess-1", []string{"jp-01"}, screenshotCmd, nil)
+	if dec.Tier != RiskTierL1 || dec.AutoExecute || !dec.CanGrantSessionHost {
+		t.Fatalf("expected smart L1 (canGrantSessionHost=true) for screenshot command, got %+v", dec)
+	}
+
+	pureReadOnlyDiag := `echo "== unit =="; systemctl cat cf-probe.service 2>/dev/null; echo "== status =="; systemctl is-active cf-probe; systemctl is-enabled cf-probe; echo "== recent log =="; journalctl -u cf-probe -n 15 --no-pager 2>/dev/null; echo "== bin =="; ls -l /usr/local/bin 2>/dev/null | head -20; ls -l /opt 2>/dev/null | head`
+	if isL2, reason := IsHighRiskL2SSHCommand(pureReadOnlyDiag); isL2 {
+		t.Fatalf("pure read-only echo + systemctl cat diagnostic should not be L2, got %q", reason)
+	}
+	if !IsSafeReadOnlySSHCommand(pureReadOnlyDiag) {
+		t.Fatalf("expected pure read-only echo + systemctl cat diagnostic to classify as L0")
+	}
+	roDec := EvaluateSSHRisk("strict", "sess-1", []string{"jp-01"}, pureReadOnlyDiag, nil)
+	if roDec.Tier != RiskTierL0 || !roDec.AutoExecute {
+		t.Fatalf("expected L0 auto-execute for pure read-only diagnostic, got %+v", roDec)
+	}
+
+	safeGrepPatterns := []string{
+		`journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | grep -E 'https?://[a-z0-9.-]+/api'`,
+		`journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | grep -iE 'secret=|token=.*'`,
+		`systemctl --no-pager cat cf-probe.service | rg 'ExecStart=[/a-z0-9._-]+'`,
+	}
+	for _, cmd := range safeGrepPatterns {
+		if isL2, reason := IsHighRiskL2SSHCommand(cmd); isL2 {
+			t.Fatalf("false positive L2 on grep/rg regex pattern %q: %q", cmd, reason)
+		}
+		if !IsSafeReadOnlySSHCommand(cmd) {
+			t.Fatalf("expected L0 pass for safe grep/rg regex pattern: %q", cmd)
+		}
+	}
+
+	mustRejectFromL0 := []string{
+		`sed 's/a/b/e'`,
+		`sed 's/a/b/w /tmp/pwn'`,
+		`sed -i 's/a/b/' /etc/hosts`,
+		`sed 's/x/y/' /etc/shadow`,
+		`sed 's/x/y/' /e?c/sh?dow`,
+		`echo hi > /tmp/x`,
+		`echo $SECRET`,
+		`echo "$SECRET"`,
+		`systemctl --root=/mnt cat foo`,
+		`systemctl cat --root=/mnt foo`,
+		`systemctl cat -H user@other foo`,
+		`systemctl cat /etc/shadow`,
+	}
+	for _, cmd := range mustRejectFromL0 {
+		if IsSafeReadOnlySSHCommand(cmd) {
+			t.Errorf("SECURITY VIOLATION: %q must not be classified as L0", cmd)
+		}
+	}
+
+	mustStayL2 := []string{
+		`sed 's/x/y/' /etc/shadow`,
+		`sed 's/x/y/' /e?c/sh?dow`,
+		`sed -e 's/[a-z]/b/e'`,
+		`sed -e 's/[a-z]/b/w /tmp/pwn'`,
+		`sed -e 's/a/b/g; r /etc/shadow'`,
+		`sed -e 's/a/b/g; r /e?c/sh?dow'`,
+		`sed -f /e?c/sh?dow /etc/hosts`,
+		`sed < /e?c/sh?dow 's/a/b/g'`,
+		`grep < /e?c/sh?dow 'foo'`,
+		`grep -f /e?c/sh?dow /var/log/syslog`,
+		`grep root /e?c/sh?dow`,
+		`cat /et'c'/sha'd'ow`,
+		`cat /e\tc/sh\adow`,
+		`echo "$(cat /e?c/sh?dow)"`,
+		`echo "$(cat .e[n]v)"`,
+		`'sh' -c "cat /e?c/sh?dow"`,
+		`systemctl cat /etc/shadow`,
+		`systemctl cat /root/.ssh/id_rsa`,
+	}
+	for _, cmd := range mustStayL2 {
+		if isL2, _ := IsHighRiskL2SSHCommand(cmd); !isL2 {
+			t.Errorf("SECURITY VIOLATION: %q must remain L2", cmd)
+		}
+	}
+}
+
+func TestConciseSSHandSFTPHITLSummaries(t *testing.T) {
+	mgr, st, _, cfg, _, _, _, _, _, _ := newWave21TestHarness(t)
+	seedWave24TestHosts(t, st)
+	sshMock := &mockD8SSHPort{}
+	mgr.sshPort = sshMock
+	mgr.caps.sshPort = sshMock
+
+	setCapTest(t, cfg,
+		config.PatchOp{Path: "agent.capabilities.sshExec", Value: true},
+		config.PatchOp{Path: "agent.capabilities.sftpTransfer", Value: true},
+		config.PatchOp{Path: "agent.autonomy", Value: "smart"},
+	)
+
+	ctx := context.Background()
+	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Concise HITL Summary"})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+
+	hostRec, err := st.GetHost(ctx, "jp-01")
+	if err != nil {
+		t.Fatalf("GetHost jp-01: %v", err)
+	}
+
+	longSedCmd := `echo "== unit =="; systemctl cat cf-probe.service 2>/dev/null | sed -e 's/\(secret=\|SECRET=\|token=\|TOKEN=\)[^ "]\+/\1[REDACTED]/gI'; systemctl is-active cf-probe`
+	singleOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "jp-01",
+		"command": longSedCmd,
+	})
+	if err != nil || singleOut.PendingHITL == nil {
+		t.Fatalf("expected pending L1 HITL, got err=%v hitl=%+v", err, singleOut.PendingHITL)
+	}
+	if singleOut.PendingHITL.RiskTier != RiskTierL1 || !singleOut.PendingHITL.CanGrantSessionHost {
+		t.Fatalf("expected L1 + canGrantSessionHost=true, got %+v", singleOut.PendingHITL)
+	}
+	if singleOut.PendingHITL.Command != longSedCmd {
+		t.Fatalf("expected full raw command preserved in Command field, got %q", singleOut.PendingHITL.Command)
+	}
+	if !strings.Contains(singleOut.PendingHITL.Summary, hostRec.Name) {
+		t.Fatalf("expected single-host summary to include friendly host name %q, got %q", hostRec.Name, singleOut.PendingHITL.Summary)
+	}
+	if strings.Contains(singleOut.PendingHITL.Summary, "systemctl cat") {
+		t.Fatalf("expected summary not to duplicate raw shell command, got %q", singleOut.PendingHITL.Summary)
+	}
+
+	multiOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostIds": []string{"jp-01", "sg-02"},
+		"command": "systemctl restart sing-box && systemctl is-active sing-box",
+	})
+	if err != nil || multiOut.PendingHITL == nil {
+		t.Fatalf("expected pending multi-host HITL, got err=%v hitl=%+v", err, multiOut.PendingHITL)
+	}
+	if strings.Contains(multiOut.PendingHITL.Summary, "systemctl restart") {
+		t.Fatalf("expected multi-host summary not to duplicate raw command, got %q", multiOut.PendingHITL.Summary)
+	}
+
+	sftpOut, err := mustExecTool(t, mgr, sess.ID, "sftp_write", map[string]any{
+		"hostId":     "jp-01",
+		"remotePath": "/etc/sing-box/config.json",
+		"content":    `{"ok":true}`,
+	})
+	if err != nil || sftpOut.PendingHITL == nil {
+		t.Fatalf("expected pending sftp_write HITL, got err=%v hitl=%+v", err, sftpOut.PendingHITL)
+	}
+	if !strings.Contains(sftpOut.PendingHITL.Summary, hostRec.Name) || !strings.Contains(sftpOut.PendingHITL.Summary, "config.json") {
+		t.Fatalf("expected concise sftp summary with host name and file name, got %q", sftpOut.PendingHITL.Summary)
+	}
+	if strings.Contains(sftpOut.PendingHITL.Summary, "jp-01:/etc") {
+		t.Fatalf("expected sftp summary without raw hostId:path clutter, got %q", sftpOut.PendingHITL.Summary)
+	}
+	if sftpOut.PendingHITL.RemotePath != "/etc/sing-box/config.json" {
+		t.Fatalf("expected full remotePath preserved, got %q", sftpOut.PendingHITL.RemotePath)
+	}
+
+	autoDiag := `echo "== unit =="; systemctl cat cf-probe.service 2>/dev/null; systemctl is-active cf-probe`
+	autoOut, err := mustExecTool(t, mgr, sess.ID, "ssh_exec", map[string]any{
+		"hostId":  "jp-01",
+		"command": autoDiag,
+	})
+	if err != nil || autoOut.PendingHITL != nil || !autoOut.ReadOnly {
+		t.Fatalf("expected pure echo + systemctl cat diagnostic to auto-execute as L0, got err=%v readOnly=%v hitl=%+v", err, autoOut.ReadOnly, autoOut.PendingHITL)
+	}
+}
