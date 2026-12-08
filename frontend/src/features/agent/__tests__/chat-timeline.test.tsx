@@ -11,7 +11,7 @@ import { AgentCapabilitiesModal } from '@/features/agent/AgentCapabilitiesModal'
 import { AgentComposer } from '@/features/agent/AgentComposer';
 import { AgentDrawer, type AgentUiNavDirective } from '@/features/agent/AgentDrawer';
 import { AgentMessageList } from '@/features/agent/AgentMessageList';
-import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
+import { formatCommandPreview, HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { ThinkingBar } from '@/features/agent/ThinkingBar';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
 import { AgentSettingsTab } from '@/features/settings/AgentSettingsTab';
@@ -2322,5 +2322,286 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     fireEvent.click(screen.getByTestId('agent-sub-delivery-open-proxy-btn'));
     expect(onOpenProxy).toHaveBeenCalledTimes(1);
     assertStrictAsciiMono(listContainer);
+  });
+
+  it('normalizes legacy SSH/SFTP titles, renders a single risk badge on pending L1/L2, and shows inline single-host pill without nested pending matrix noise', () => {
+    const noop = vi.fn().mockResolvedValue(undefined);
+    const screenshotCmd =
+      'echo "== unit =="; systemctl cat cf-probe.service 2>/dev/null | sed -e \'s/\\(secret=\\|SECRET=\\|token=\\|TOKEN=\\)[^ "]\\+/\\1[REDACTED]/gI\'; echo "== status =="; systemctl is-active cf-probe; systemctl is-enabled cf-probe; echo "== recent log =="; journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | sed -e \'s/[A-Za-z0-9_-]\\{32,\\}/[REDACTED]/g\'; echo "== bin =="; ls -l /usr/local/bin 2>/dev/null | head -20; ls -l /opt 2>/dev/null | head';
+
+    const { container, rerender } = render(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-legacy-l2',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: `Run SSH command on 1 host(s): ${screenshotCmd}`,
+            command: screenshotCmd,
+            riskTier: 'L2',
+            matrix: [
+              { hostId: 'hkt-01', hostName: 'HKT商宽', status: 'pending', exitCode: 0, durationMs: 0 },
+            ],
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-concise-l1',
+            approvalKind: 'ssh_exec',
+            approvalStatus: 'pending',
+            summary: 'Run SSH command on HKT商宽',
+            command: 'systemctl reload sing-box',
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+            matrix: [
+              { hostId: 'hkt-01', hostName: 'HKT商宽', status: 'pending', exitCode: 0, durationMs: 0 },
+            ],
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-sftp-clean',
+            approvalKind: 'sftp_transfer',
+            approvalStatus: 'pending',
+            summary: 'Write remote file jp-tokyo-01:/etc/sing-box/config.json (.bak backup enabled)',
+            remotePath: '/etc/sing-box/config.json',
+            hostIds: ['jp-tokyo-01'],
+            riskTier: 'L1',
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+      </>,
+    );
+
+    const l2Card = screen.getByTestId('agent-hitl-card-hitl-legacy-l2');
+    expect(l2Card.textContent).toContain('SSH 命令执行');
+    expect(l2Card.textContent).not.toContain('Run SSH command on 1 host(s)');
+    expect(l2Card.textContent).not.toContain('高风险写入');
+    expect(l2Card.textContent).not.toContain('PENDING');
+    expect(screen.getByTestId('agent-hitl-risk-tier-hitl-legacy-l2').textContent).toContain('L2');
+    expect(screen.getByTestId('agent-hitl-host-pill-hitl-legacy-l2').textContent).toContain('HKT商宽');
+    expect(screen.queryByTestId('agent-hitl-matrix-hitl-legacy-l2')).not.toBeInTheDocument();
+
+    const l1Card = screen.getByTestId('agent-hitl-card-hitl-concise-l1');
+    expect(l1Card.textContent).toContain('SSH 命令执行');
+    expect(l1Card.textContent).not.toContain('高风险写入');
+    expect(screen.getByTestId('agent-hitl-risk-tier-hitl-concise-l1').textContent).toContain('L1');
+    expect(screen.getByTestId('agent-hitl-host-pill-hitl-concise-l1').textContent).toContain('HKT商宽');
+    expect(screen.queryByTestId('agent-hitl-matrix-hitl-concise-l1')).not.toBeInTheDocument();
+
+    const sftpCard = screen.getByTestId('agent-hitl-card-hitl-sftp-clean');
+    expect(sftpCard.textContent).toContain('SFTP 文件写入');
+    expect(sftpCard.textContent).not.toContain('高风险写入');
+    expect(screen.getByTestId('agent-hitl-host-pill-hitl-sftp-clean').textContent).toContain('jp-tokyo-01');
+    expect(sftpCard.textContent?.match(/\/etc\/sing-box\/config\.json/g)?.length).toBe(1);
+    assertStrictAsciiMono(container);
+
+    rerender(
+      <HitlApprovalCard
+        locale="en-US"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-mh-en',
+          approvalKind: 'workflow_multihost',
+          approvalStatus: 'pending',
+          summary: 'Multi-host command (canary / stop_on_error) on 2 host(s): systemctl restart sing-box',
+          command: 'systemctl restart sing-box',
+          riskTier: 'L2',
+          matrix: [
+            { hostId: 'jp-01', hostName: 'JP-01', status: 'pending', exitCode: 0, durationMs: 0 },
+            { hostId: 'sg-02', hostName: 'SG-02', status: 'pending', exitCode: 0, durationMs: 0 },
+          ],
+        }}
+        onApprove={noop}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+    const mhCard = screen.getByTestId('agent-hitl-card-hitl-mh-en');
+    expect(mhCard.textContent).toContain('Multi-host SSH Command (2 hosts)');
+    expect(mhCard.textContent).not.toContain('HIGH-RISK WRITE');
+    expect(hasCjk(mhCard.textContent || '')).toBe(false);
+    assertStrictAsciiMono(container);
+
+    rerender(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-mh-concise',
+            approvalKind: 'workflow_multihost',
+            approvalStatus: 'pending',
+            summary: 'Run SSH command on 2 hosts (canary / stop_on_error)',
+            command: 'systemctl reload sing-box',
+            riskTier: 'L2',
+            matrix: [
+              { hostId: 'jp-01', hostName: 'JP-01', status: 'pending', exitCode: 0, durationMs: 0 },
+              { hostId: 'sg-02', hostName: 'SG-02', status: 'pending', exitCode: 0, durationMs: 0 },
+            ],
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-sftp-concise',
+            approvalKind: 'sftp_transfer',
+            approvalStatus: 'pending',
+            summary: 'Write remote file on HKT商宽 (config.json)',
+            remotePath: '/etc/sing-box/config.json',
+            riskTier: 'L1',
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+      </>,
+    );
+    expect(screen.getByTestId('agent-hitl-card-hitl-mh-concise').textContent).toContain('多机 SSH 命令（2 台）');
+    expect(screen.getByTestId('agent-hitl-card-hitl-sftp-concise').textContent).toContain('SFTP 文件写入');
+    expect(screen.getByTestId('agent-hitl-host-pill-hitl-sftp-concise').textContent).toContain('HKT商宽');
+    assertStrictAsciiMono(container);
+  });
+
+  it('formats long chained commands quote-safely, collapses to 4 lines on pending / 1 line on resolved, copies raw command, preserves raw command on edit/approve, and renders CJK commands safely', async () => {
+    const rawLongCmd =
+      'echo "== unit =="; systemctl cat cf-probe.service 2>/dev/null | sed -e \'s/\\(secret=\\|SECRET=\\|token=\\|TOKEN=\\)[^ "]\\+/\\1[REDACTED]/gI\'; echo "== status =="; systemctl is-active cf-probe; systemctl is-enabled cf-probe; echo "== recent log =="; journalctl -u cf-probe -n 15 --no-pager 2>/dev/null | sed -e \'s/[A-Za-z0-9_-]\\{32,\\}/[REDACTED]/g\'; echo "== bin =="; ls -l /usr/local/bin 2>/dev/null | head -20; ls -l /opt 2>/dev/null | head';
+
+    const formatted = formatCommandPreview(rawLongCmd);
+    const formattedLines = formatted.split('\n');
+    expect(formattedLines.length).toBe(10);
+    expect(formattedLines[1]).toContain("'s/\\(secret=\\|SECRET=\\|token=\\|TOKEN=\\)[^ \"]\\+/\\1[REDACTED]/gI'");
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const onApprove = vi.fn().mockResolvedValue(undefined);
+    const noop = vi.fn().mockResolvedValue(undefined);
+
+    const { container, rerender, unmount } = render(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-long-pending',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'pending',
+          summary: `Run SSH command on 1 host(s): ${rawLongCmd}`,
+          command: rawLongCmd,
+          riskTier: 'L1',
+          matrix: [
+            { hostId: 'hkt-01', hostName: 'HKT商宽', status: 'pending', exitCode: 0, durationMs: 0 },
+          ],
+        }}
+        onApprove={onApprove}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+
+    const previewEl = screen.getByTestId('agent-hitl-cmd-preview-hitl-long-pending');
+    expect((previewEl.textContent || '').split('\n').length).toBe(4);
+    expect(previewEl.textContent).not.toContain('ls -l /opt');
+
+    const toggleBtn = screen.getByTestId('agent-hitl-cmd-toggle-hitl-long-pending');
+    expect(toggleBtn.textContent).toContain('展开全部（10 行）');
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(toggleBtn.textContent).toContain('收起');
+    expect(screen.getByTestId('agent-hitl-cmd-preview-hitl-long-pending').textContent).toContain('ls -l /opt');
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('agent-hitl-copy-cmd-hitl-long-pending'));
+    });
+    expect(writeText).toHaveBeenCalledWith(rawLongCmd);
+
+    fireEvent.click(screen.getByTestId('agent-hitl-edit-btn-hitl-long-pending'));
+    expect((screen.getByTestId('agent-hitl-edit-input-hitl-long-pending') as HTMLTextAreaElement).value).toBe(
+      rawLongCmd,
+    );
+    fireEvent.click(screen.getByTestId('agent-hitl-edit-btn-hitl-long-pending'));
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('agent-hitl-approve-btn-hitl-long-pending'));
+    });
+    expect(onApprove).toHaveBeenCalledWith('hitl-long-pending', rawLongCmd, undefined, undefined);
+    assertStrictAsciiMono(container);
+
+    rerender(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-long-resolved',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'completed',
+          summary: `Run SSH command on 1 host(s): ${rawLongCmd}`,
+          command: rawLongCmd,
+          riskTier: 'L1',
+          matrix: [
+            { hostId: 'hkt-01', hostName: 'HKT商宽', status: 'pass', exitCode: 0, durationMs: 420 },
+          ],
+        }}
+        onApprove={onApprove}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+
+    const resolvedPreview = screen.getByTestId('agent-hitl-cmd-preview-hitl-long-resolved');
+    expect((resolvedPreview.textContent || '').split('\n').length).toBe(1);
+    const resolvedToggle = screen.getByTestId('agent-hitl-cmd-toggle-hitl-long-resolved');
+    expect(resolvedToggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(resolvedToggle);
+    expect(screen.getByTestId('agent-hitl-cmd-preview-hitl-long-resolved').textContent).toContain('ls -l /opt');
+    expect(screen.getByTestId('agent-hitl-matrix-status-hitl-long-resolved-hkt-01').textContent).toContain('PASS');
+    assertStrictAsciiMono(container);
+
+    const cjkCmd = 'echo "检查节点状态"; systemctl status sing-box';
+    rerender(
+      <HitlApprovalCard
+        locale="zh-CN"
+        part={{
+          type: 'approval-request',
+          approvalId: 'hitl-cjk-cmd',
+          approvalKind: 'ssh_exec',
+          approvalStatus: 'pending',
+          summary: '检查服务状态',
+          command: cjkCmd,
+          riskTier: 'L1',
+        }}
+        onApprove={onApprove}
+        onReject={noop}
+        onRetryHost={noop}
+      />,
+    );
+    const cjkPreview = screen.getByTestId('agent-hitl-cmd-preview-hitl-cjk-cmd');
+    expect(cjkPreview.textContent).toContain('检查节点状态');
+    expect(cjkPreview.textContent).not.toContain('[non-ascii-redacted]');
+    assertStrictAsciiMono(container);
+    unmount();
   });
 });

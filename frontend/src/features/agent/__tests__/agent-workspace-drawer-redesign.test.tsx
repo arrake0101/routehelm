@@ -1336,4 +1336,74 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     }
     drawer.unmount();
   });
+
+  it('deduplicates legacy SSH/SFTP summaries and displays human host names from matrix in AgentBatchHitlCard', () => {
+    const rawCmd = 'echo "== check =="; systemctl restart sing-box';
+    const view = render(
+      <AgentBatchHitlCard
+        isWorkspace={false}
+        locale="zh-CN"
+        isZhLocaleFlag={true}
+        pendingBatchApprovals={[
+          {
+            type: 'approval-request',
+            approvalId: 'batch-ssh-1',
+            approvalKind: 'ssh_exec',
+            summary: `Run SSH command on 1 host(s): ${rawCmd}`,
+            command: rawCmd,
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+            approvalStatus: 'pending',
+            hostIds: ['host-raw-1'],
+            matrix: [
+              { hostId: 'host-raw-1', hostName: 'HKT商宽', status: 'pending', exitCode: 0, durationMs: 0 },
+            ],
+          },
+          {
+            type: 'approval-request',
+            approvalId: 'batch-sftp-2',
+            approvalKind: 'sftp_transfer',
+            summary: 'Write remote file host-raw-2:/etc/sing-box/config.json (.bak backup enabled)',
+            remotePath: '/etc/sing-box/config.json',
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+            approvalStatus: 'pending',
+            hostIds: ['host-raw-2'],
+          },
+        ]}
+        batchExcludedIds={new Set()}
+        batchBusy={false}
+        showTruncatedBanner={false}
+        truncatedNotice={null}
+        onToggleBatchItem={vi.fn()}
+        onBatchReject={vi.fn()}
+        onBatchApprove={vi.fn()}
+        onContinueTruncated={vi.fn()}
+        onDismissTruncated={vi.fn()}
+      />,
+    );
+
+    const row1 = screen.getByTestId('agent-batch-hitl-item-batch-ssh-1');
+    expect(row1.textContent).toContain('SSH 命令执行');
+    expect(row1.textContent).not.toContain('Run SSH command on 1 host(s)');
+    expect(row1.textContent?.match(/systemctl restart sing-box/g)?.length).toBe(1);
+    expect(screen.getByTestId('agent-batch-hitl-host-batch-ssh-1').textContent).toContain('HKT商宽');
+    expect(row1.textContent).not.toContain('host-raw-1');
+
+    const row2 = screen.getByTestId('agent-batch-hitl-item-batch-sftp-2');
+    expect(row2.textContent).toContain('SFTP 文件写入');
+    expect(screen.getByTestId('agent-batch-hitl-host-batch-sftp-2').textContent).toContain('host-raw-2');
+    expect(row2.textContent?.match(/\/etc\/sing-box\/config\.json/g)?.length).toBe(1);
+
+    fireEvent.click(screen.getByTestId('agent-batch-hitl-expand-batch-ssh-1'));
+    const detail1 = screen.getByTestId('agent-batch-hitl-detail-batch-ssh-1');
+    expect(detail1.textContent).toContain('hosts: HKT商宽');
+    expect(detail1.textContent).not.toContain('host-raw-1');
+
+    for (const el of view.container.querySelectorAll('.mono, code, pre, kbd')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
+    }
+    view.unmount();
+  });
 });
