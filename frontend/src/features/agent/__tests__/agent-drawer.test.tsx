@@ -1612,4 +1612,70 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
       expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
     }
   });
+
+  it('positions Edit Command on left of HITL footer, omits dead chevrons on pending multi-host rows without logs, and drops duplicate second risk badges on non-SSH cards', () => {
+    const noop = vi.fn().mockResolvedValue(undefined);
+    const { container } = render(
+      <>
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-mh-flat',
+            approvalKind: 'workflow_multihost',
+            approvalStatus: 'pending',
+            summary: 'Multi-host command (canary / stop_on_error) on 2 host(s): systemctl restart sing-box',
+            command: 'systemctl restart sing-box',
+            riskTier: 'L1',
+            canGrantSessionHost: true,
+            matrix: [
+              { hostId: 'jp-01', hostName: '东京节点', status: 'pending', exitCode: 0, durationMs: 0 },
+              { hostId: 'sg-02', hostName: '新加坡节点', status: 'pending', exitCode: 0, durationMs: 0 },
+            ],
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+        <HitlApprovalCard
+          locale="zh-CN"
+          part={{
+            type: 'approval-request',
+            approvalId: 'hitl-conn-single-badge',
+            approvalKind: 'connector_register',
+            approvalStatus: 'pending',
+            summary: '注册连接器：独角鲸云',
+            riskTier: 'L2',
+            connectorPreview: {
+              connectorId: 'narwhal',
+              name: '独角鲸云',
+              baseUrl: 'https://api.narwhal.test/v2',
+              allowedHosts: ['api.narwhal.test'],
+              authType: 'bearer',
+            },
+          }}
+          onApprove={noop}
+          onReject={noop}
+          onRetryHost={noop}
+        />
+      </>,
+    );
+
+    const mhCard = screen.getByTestId('agent-hitl-card-hitl-mh-flat');
+    expect(screen.getByTestId('agent-hitl-edit-btn-hitl-mh-flat').className).toContain('mr-auto');
+    expect(within(mhCard).queryByRole('button', { name: /展开\/收起节点日志/i })).not.toBeInTheDocument();
+    expect(screen.getByTestId('agent-hitl-matrix-status-hitl-mh-flat-jp-01').textContent).toBe('PENDING');
+    expect(screen.getByTestId('agent-hitl-matrix-status-hitl-mh-flat-sg-02').textContent).toBe('PENDING');
+
+    const connCard = screen.getByTestId('agent-hitl-card-hitl-conn-single-badge');
+    expect(screen.getByTestId('agent-hitl-risk-tier-hitl-conn-single-badge').textContent).toContain('L2');
+    expect(connCard.textContent).not.toContain('外部 API');
+    expect(connCard.textContent).not.toContain('高风险写入');
+    expect(connCard.textContent?.match(/独角鲸云/g)?.length).toBe(1);
+
+    for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
+    }
+  });
 });

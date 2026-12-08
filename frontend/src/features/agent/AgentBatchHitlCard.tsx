@@ -4,6 +4,7 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   PlayIcon,
+  ServerIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   XIcon,
@@ -11,9 +12,14 @@ import {
 import type * as React from 'react';
 import { useState } from 'react';
 import { Badge, Button, Checkbox } from '@/components/ui';
-import { hasCjk, translate, translateWithFallback } from '@/lib/i18n';
+import { isAsciiOnly, translate, translateWithFallback } from '@/lib/i18n';
 import { toStrictAsciiMono } from '@/lib/runbook-utils';
 import type { ExtendedHitlPart } from './agentDrawerHelpers';
+import {
+  formatCommandPreview,
+  normalizeHitlTitle,
+  resolveHitlHostLabels,
+} from './HitlApprovalCard';
 
 export interface AgentBatchHitlCardProps {
   isWorkspace: boolean;
@@ -72,36 +78,69 @@ export function AgentBatchHitlCard({
   };
 
   const renderDetailBlock = (item: ExtendedHitlPart) => {
-    const lines: string[] = [];
+    const codeLines: string[] = [];
     const cmd = (item.editedCommand || item.command || '').trim();
-    if (cmd) lines.push(cmd);
-    if (item.remotePath) lines.push(`path: ${item.remotePath}`);
-    if (item.hostIds && item.hostIds.length > 0) lines.push(`hosts: ${item.hostIds.join(', ')}`);
+    if (cmd) codeLines.push(formatCommandPreview(cmd));
+    if (item.remotePath) codeLines.push(`path: ${item.remotePath}`);
     if (item.connectorPreview?.url) {
       const method = (item.connectorPreview.method || 'GET').toUpperCase();
-      lines.push(`${method} ${item.connectorPreview.url}`);
+      codeLines.push(`${method} ${item.connectorPreview.url}`);
     }
     if (item.connectorPreview?.bodyPreview) {
-      lines.push(item.connectorPreview.bodyPreview);
+      codeLines.push(item.connectorPreview.bodyPreview);
     }
     if (item.diffCard?.diffs && item.diffCard.diffs.length > 0) {
       for (const ch of item.diffCard.diffs.slice(0, 6)) {
-        lines.push(`${ch.path}: ${String(ch.oldValue ?? '')} -> ${String(ch.newValue ?? '')}`);
+        codeLines.push(`${ch.path}: ${String(ch.oldValue ?? '')} -> ${String(ch.newValue ?? '')}`);
       }
     } else if (item.diffCard?.unifiedDiff) {
-      lines.push(item.diffCard.unifiedDiff);
+      codeLines.push(item.diffCard.unifiedDiff);
     }
-    if (lines.length === 0) return null;
-    const text = lines.join('\n');
-    const cjk = hasCjk(text);
+    const hostLabels = resolveHitlHostLabels(item);
+    if (codeLines.length === 0 && hostLabels.length === 0) return null;
+    const codeText = codeLines.join('\n');
+    const codeAscii = codeText ? isAsciiOnly(codeText) : true;
     return (
       <div
         data-testid={`agent-batch-hitl-detail-${item.approvalId}`}
-        className={`mt-1.5 max-h-[120px] overflow-auto rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2 py-1.5 text-[10.5px] whitespace-pre-wrap break-all text-[var(--rh-text-secondary)] ${
-          cjk ? '' : 'mono'
-        }`}
+        className="mt-1.5 flex max-h-[160px] flex-col gap-1.5 overflow-auto rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2.5 py-2 text-[10.5px] leading-[1.5] text-[var(--rh-text-secondary)] [scrollbar-width:thin]"
       >
-        {cjk ? text : toStrictAsciiMono(text)}
+        {codeText &&
+          (codeAscii ? (
+            <pre
+              className="mono m-0 p-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-inherit"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                fontFamily: 'var(--rh-font-mono)',
+              }}
+            >
+              <code
+                className="mono block bg-transparent p-0 text-inherit"
+                style={{ fontFamily: 'var(--rh-font-mono)' }}
+              >
+                {toStrictAsciiMono(codeText)}
+              </code>
+            </pre>
+          ) : (
+            <div
+              className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+              style={{ fontFamily: 'var(--rh-font-sans)' }}
+            >
+              {codeText}
+            </div>
+          ))}
+        {hostLabels.length > 0 && (
+          <div
+            className={`flex min-w-0 items-center gap-1 text-[10.5px] text-[var(--rh-text-muted)] ${
+              codeText ? 'border-t border-[var(--rh-border-subtle)]/70 pt-1' : ''
+            }`}
+            style={{ fontFamily: 'var(--rh-font-sans)' }}
+          >
+            <ServerIcon className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">hosts: {hostLabels.join(', ')}</span>
+          </div>
+        )}
       </div>
     );
   };
@@ -110,7 +149,7 @@ export function AgentBatchHitlCard({
     Boolean(
       (item.editedCommand || item.command || '').trim() ||
         item.remotePath ||
-        (item.hostIds && item.hostIds.length > 0) ||
+        resolveHitlHostLabels(item).length > 0 ||
         item.connectorPreview?.url ||
         item.connectorPreview?.bodyPreview ||
         (item.diffCard?.diffs && item.diffCard.diffs.length > 0) ||
@@ -123,11 +162,17 @@ export function AgentBatchHitlCard({
         <div className={isWorkspace ? 'mx-auto w-full max-w-[780px] shrink-0 px-5 pb-2' : 'shrink-0 px-2.5 pb-1.5'}>
           <div
             data-testid="agent-batch-hitl-card"
-            className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)]"
+            className={`flex flex-col gap-2 rounded-[var(--rh-radius-md)] border bg-[var(--rh-bg-surface)] p-2.5 text-[12px] shadow-[var(--rh-shadow-card)] ${
+              hasAnyL2 ? 'border-[var(--rh-danger-border)]' : 'border-[var(--rh-agent-border)]'
+            }`}
           >
             <div className="flex min-w-0 items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--rh-text-primary)]">
-                <ShieldAlertIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-agent)]" />
+                <ShieldAlertIcon
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    hasAnyL2 ? 'text-[var(--rh-danger)]' : 'text-[var(--rh-agent)]'
+                  }`}
+                />
                 <span className="truncate">
                   {translateWithFallback(
                     locale,
@@ -143,13 +188,16 @@ export function AgentBatchHitlCard({
               </Badge>
             </div>
 
-            <div className="flex max-h-[200px] flex-col gap-1 overflow-y-auto pr-0.5">
+            <div className="flex max-h-[220px] flex-col gap-1 overflow-y-auto pr-0.5">
               {pendingBatchApprovals.map((item) => {
                 const aid = item.approvalId ?? '';
                 const checked = !batchExcludedIds.has(aid);
                 const tier = item.riskTier;
+                const rowTitle = normalizeHitlTitle(item, locale) || String(item.approvalKind || aid);
+                const hostLabels = resolveHitlHostLabels(item);
                 const cmdPreview = (item.editedCommand || item.command || item.remotePath || '').trim();
-                const cmdHasCjk = hasCjk(cmdPreview);
+                const showPreviewLine = Boolean(cmdPreview) && cmdPreview !== rowTitle;
+                const cmdAscii = isAsciiOnly(cmdPreview);
                 const canExpand = hasDetailContent(item);
                 const isExpanded = expandedIds.has(aid);
                 return (
@@ -162,16 +210,32 @@ export function AgentBatchHitlCard({
                       <Checkbox
                         checked={checked}
                         disabled={batchBusy}
-                        aria-label={item.summary || aid}
+                        aria-label={rowTitle}
                         data-testid={`agent-batch-hitl-check-${aid}`}
                         onCheckedChange={(next) => onToggleBatchItem(aid, Boolean(next))}
                         className="mt-0.5 shrink-0"
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-center justify-between gap-1.5">
-                          <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-primary)]">
-                            {item.summary || String(item.approvalKind || aid)}
-                          </span>
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <span className="min-w-0 truncate font-medium text-[var(--rh-text-primary)]">
+                              {rowTitle}
+                            </span>
+                            {hostLabels.length > 0 && (
+                              <span
+                                data-testid={`agent-batch-hitl-host-${aid}`}
+                                className="inline-flex max-w-[140px] shrink-0 items-center gap-1 rounded-full border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-1.5 py-0 text-[10px] text-[var(--rh-text-secondary)]"
+                                title={hostLabels.join(', ')}
+                              >
+                                <ServerIcon className="h-2.5 w-2.5 shrink-0 text-[var(--rh-text-muted)]" aria-hidden="true" />
+                                <span className="truncate">
+                                  {hostLabels.length === 1
+                                    ? hostLabels[0]
+                                    : `${hostLabels[0]} +${hostLabels.length - 1}`}
+                                </span>
+                              </span>
+                            )}
+                          </div>
                           <div className="flex shrink-0 items-center gap-1">
                             {(tier === 'L1' || tier === 'L2') && (
                               <Badge
@@ -202,15 +266,16 @@ export function AgentBatchHitlCard({
                             )}
                           </div>
                         </div>
-                        {!isExpanded && cmdPreview && (
+                        {!isExpanded && showPreviewLine && (
                           <div
                             className={
-                              cmdHasCjk
-                                ? 'mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
-                                : 'mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
+                              cmdAscii
+                                ? 'mono mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
+                                : 'mt-0.5 truncate text-[11px] text-[var(--rh-text-muted)]'
                             }
+                            style={cmdAscii ? undefined : { fontFamily: 'var(--rh-font-sans)' }}
                           >
-                            {cmdHasCjk ? cmdPreview : toStrictAsciiMono(cmdPreview)}
+                            {cmdAscii ? toStrictAsciiMono(cmdPreview) : cmdPreview}
                           </div>
                         )}
                         {isExpanded && renderDetailBlock(item)}
