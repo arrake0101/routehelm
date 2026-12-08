@@ -20,7 +20,7 @@ var (
 	reEnvAssignPrefix       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	reSafeServiceName       = regexp.MustCompile(`^[a-zA-Z0-9._@-]{1,64}$`)
 	reShellInlineCmd        = regexp.MustCompile(`(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reL2DmesgMutateFallback = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?dmesg\b[^\n;|&]*(?:--(?:clear|read-clear|console-off|console-on|console-level)\b|\s-[^-\s]*[cCDEn])`)
+	reL2DmesgMutateFallback = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+|sudo(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*|doas(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|env(?:\s+(?:-[a-zA-Z-]+(?:\s+\S+)?|[A-Za-z_][A-Za-z0-9_]*=\S+))*|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*\s+\S+|exec(?:\s+-a\s+\S+)?|time(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*|busybox|setsid(?:\s+-[a-zA-Z-]+)*|stdbuf(?:\s+-[a-zA-Z-]+\S*(?:\s+\S+)?)*|ionice(?:\s+-[a-zA-Z-]+\S*(?:\s+\S+)?)*)\s+)*(?:/[a-z0-9/_.-]*/)?dmesg\b[^\n;|&]*(?:--(?:cl(?:e(?:a(?:r)?)?)?|rea(?:d(?:-c(?:l(?:e(?:a(?:r)?)?)?)?)?)?|console-of(?:f)?|console-on|console-l(?:e(?:v(?:e(?:l)?)?)?)?)(?:\b|=)|\s-[^-\s]*[cCDEn])`)
 )
 
 // IsSafeReadOnlySSHCommand performs strict lexical & syntactic validation to
@@ -165,22 +165,127 @@ func IsSensitiveRemotePath(remotePath string) bool {
 func skipWrapperTokens(toks []string) int {
 	idx := 0
 	for idx < len(toks) {
-		base := path.Base(strings.Trim(toks[idx], `"'`))
+		rawTok := strings.Trim(toks[idx], `"'`)
+		if reEnvAssignPrefix.MatchString(rawTok) {
+			idx++
+			continue
+		}
+		base := path.Base(rawTok)
 		switch base {
 		case "sudo":
 			idx++
 			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
 				fl := toks[idx]
 				idx++
-				if (fl == "-u" || fl == "-g" || fl == "-h" || fl == "-p" || fl == "-C" || fl == "-T") && idx < len(toks) {
+				if fl == "--" {
+					break
+				}
+				if (fl == "-u" || fl == "-g" || fl == "-h" || fl == "-p" || fl == "-C" || fl == "-T" ||
+					fl == "-D" || fl == "-R" || fl == "-r" || fl == "-t" ||
+					fl == "--user" || fl == "--group" || fl == "--host" || fl == "--prompt" ||
+					fl == "--close-from" || fl == "--chdir" || fl == "--chroot") && idx < len(toks) {
 					idx++
 				}
 			}
-		case "doas", "env", "command", "nohup":
+		case "doas":
 			idx++
-			for idx < len(toks) && (strings.HasPrefix(toks[idx], "-") || reEnvAssignPrefix.MatchString(toks[idx])) {
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
 				idx++
+				if fl == "--" {
+					break
+				}
+				if (fl == "-u" || fl == "-C") && idx < len(toks) {
+					idx++
+				}
 			}
+		case "env":
+			idx++
+			for idx < len(toks) {
+				fl := toks[idx]
+				if fl == "--" {
+					idx++
+					break
+				}
+				if reEnvAssignPrefix.MatchString(fl) {
+					idx++
+					continue
+				}
+				if !strings.HasPrefix(fl, "-") || fl == "-" {
+					break
+				}
+				idx++
+				if (fl == "-u" || fl == "--unset" || fl == "-C" || fl == "--chdir" || fl == "-P" ||
+					fl == "--block-signal" || fl == "--default-signal" || fl == "--ignore-signal" ||
+					fl == "-S" || fl == "--split-string") && idx < len(toks) {
+					idx++
+				}
+			}
+		case "command", "nohup", "builtin", "setsid":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if fl == "--" {
+					break
+				}
+			}
+		case "exec":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if fl == "--" {
+					break
+				}
+				if fl == "-a" && idx < len(toks) {
+					idx++
+				}
+			}
+		case "time":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if fl == "--" {
+					break
+				}
+				if (fl == "-f" || fl == "--format" || fl == "-o" || fl == "--output") && idx < len(toks) {
+					idx++
+				}
+			}
+		case "stdbuf":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if fl == "--" {
+					break
+				}
+				if (fl == "-i" || fl == "-o" || fl == "-e" ||
+					fl == "--input" || fl == "--output" || fl == "--error") && idx < len(toks) {
+					idx++
+				}
+			}
+		case "ionice":
+			idx++
+			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
+				fl := toks[idx]
+				idx++
+				if fl == "--" {
+					break
+				}
+				if (fl == "-c" || fl == "-n" || fl == "-p" || fl == "-P" || fl == "-u" ||
+					fl == "--class" || fl == "--classdata") && idx < len(toks) {
+					idx++
+				}
+			}
+		case "busybox":
+			if idx+1 < len(toks) {
+				idx++
+				continue
+			}
+			return idx
 		case "nice":
 			idx++
 			if idx < len(toks) && (toks[idx] == "-n" || toks[idx] == "--adjustment") {
@@ -193,18 +298,81 @@ func skipWrapperTokens(toks []string) int {
 			for idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
 				fl := toks[idx]
 				idx++
-				if (fl == "-s" || fl == "-k") && idx < len(toks) {
+				if fl == "--" {
+					break
+				}
+				if (fl == "-s" || fl == "-k" || fl == "--signal" || fl == "--kill-after") && idx < len(toks) {
 					idx++
 				}
 			}
 			if idx < len(toks) {
-				idx++ // duration token
+				idx++
 			}
 		default:
 			return idx
 		}
 	}
 	return idx
+}
+
+func extractEnvSplitStringPayloads(vals []string) []string {
+	var out []string
+	for i := 0; i < len(vals); i++ {
+		rawTok := strings.Trim(vals[i], `"'`)
+		if path.Base(rawTok) != "env" {
+			continue
+		}
+		for j := i + 1; j < len(vals); j++ {
+			fl := vals[j]
+			if fl == "--" {
+				break
+			}
+			if reEnvAssignPrefix.MatchString(fl) {
+				continue
+			}
+			if !strings.HasPrefix(fl, "-") || fl == "-" {
+				break
+			}
+			if strings.HasPrefix(fl, "--split-string=") {
+				out = append(out, fl[len("--split-string="):])
+				continue
+			}
+			if fl == "--split-string" {
+				if j+1 < len(vals) {
+					out = append(out, vals[j+1])
+					j++
+				}
+				continue
+			}
+			if fl == "-u" || fl == "--unset" || fl == "-C" || fl == "--chdir" || fl == "-P" ||
+				fl == "--block-signal" || fl == "--default-signal" || fl == "--ignore-signal" {
+				if j+1 < len(vals) {
+					j++
+				}
+				continue
+			}
+			if !strings.HasPrefix(fl, "--") {
+				for k := 1; k < len(fl); k++ {
+					switch fl[k] {
+					case 'S':
+						if k+1 < len(fl) {
+							out = append(out, fl[k+1:])
+						} else if j+1 < len(vals) {
+							out = append(out, vals[j+1])
+							j++
+						}
+						k = len(fl)
+					case 'u', 'C', 'P':
+						if k+1 == len(fl) && j+1 < len(vals) {
+							j++
+						}
+						k = len(fl)
+					}
+				}
+			}
+		}
+	}
+	return out
 }
 
 func hasDestructiveRm(cmd string) bool {
@@ -535,7 +703,7 @@ func isSensitivePathTokenWithGlob(raw string, checkGlob bool) bool {
 		}
 		if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/proc/") ||
 			strings.HasPrefix(clean, "/root/") || strings.HasPrefix(clean, "/home/") ||
-			strings.HasPrefix(clean, "/sys/") || strings.HasPrefix(low, "~/") ||
+			strings.HasPrefix(clean, "/sys/") || (strings.HasPrefix(low, "~") && strings.Contains(low, "/")) ||
 			strings.Contains(low, "shadow") || strings.Contains(low, "passwd") ||
 			strings.Contains(low, "ssh") || strings.Contains(low, "key") ||
 			strings.Contains(low, "env") || strings.Contains(low, "cred") ||
@@ -1302,7 +1470,7 @@ func isSafeMetadataPrefixedGlob(raw string) bool {
 		strings.HasPrefix(clean, "/etc/pam.d") || strings.HasPrefix(clean, "/etc/cron") ||
 		strings.HasPrefix(clean, "/etc/sudoers") || strings.HasPrefix(clean, "/etc/ssh") ||
 		strings.HasPrefix(clean, "/etc/ssl") || strings.HasPrefix(clean, "/etc/pki") ||
-		strings.HasPrefix(clean, "/var/spool/cron") {
+		strings.HasPrefix(clean, "/etc/security") || strings.HasPrefix(clean, "/var/spool/cron") {
 		return false
 	}
 	dir := path.Dir(clean)
@@ -1413,6 +1581,10 @@ func isSafeReadOnlyDmesg(args []string) bool {
 	return true
 }
 
+func isDmesgLongFlagPrefix(flagName, full string, minLen int) bool {
+	return len(flagName) >= minLen && strings.HasPrefix(full, flagName)
+}
+
 func isMutatingDmesgArgs(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -1421,15 +1593,26 @@ func isMutatingDmesgArgs(args []string) bool {
 		}
 		if strings.HasPrefix(a, "--") {
 			low := strings.ToLower(a)
-			if low == "--clear" || low == "--read-clear" ||
-				low == "--console-off" || low == "--console-on" ||
-				low == "--console-level" || strings.HasPrefix(low, "--console-level=") {
+			flagName := low
+			hasEq := false
+			if eq := strings.IndexByte(low, '='); eq > 0 {
+				flagName = low[:eq]
+				hasEq = true
+			}
+			if isDmesgLongFlagPrefix(flagName, "--clear", 4) ||
+				isDmesgLongFlagPrefix(flagName, "--read-clear", 5) ||
+				isDmesgLongFlagPrefix(flagName, "--console-off", 12) ||
+				flagName == "--console-on" ||
+				isDmesgLongFlagPrefix(flagName, "--console-level", 11) {
 				return true
 			}
-			if low == "--facility" || low == "--level" || low == "--buffer-size" ||
-				low == "--since" || low == "--until" || low == "--time-format" ||
-				low == "--file" || low == "--kmsg-file" {
-				i++
+			if !hasEq && (flagName == "--facility" || flagName == "--level" || flagName == "--buffer-size" ||
+				flagName == "--since" || flagName == "--until" || flagName == "--time-format" ||
+				isDmesgLongFlagPrefix(flagName, "--file", 4) ||
+				isDmesgLongFlagPrefix(flagName, "--kmsg-file", 4)) {
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+				}
 			}
 			continue
 		}
@@ -1439,7 +1622,7 @@ func isMutatingDmesgArgs(args []string) bool {
 				case 'c', 'C', 'D', 'E', 'n':
 					return true
 				case 'f', 'l', 's', 'F', 'K':
-					if k+1 == len(a) {
+					if k+1 == len(a) && i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
 						i++
 					}
 					k = len(a)
@@ -1457,22 +1640,28 @@ func extractDmesgAttachedFiles(args []string) []string {
 		if a == "--" {
 			break
 		}
-		if strings.HasPrefix(a, "--file=") {
-			files = append(files, a[len("--file="):])
-			continue
-		}
-		if strings.HasPrefix(a, "--kmsg-file=") {
-			files = append(files, a[len("--kmsg-file="):])
-			continue
-		}
-		if a == "--file" || a == "--kmsg-file" {
-			if i+1 < len(args) {
-				files = append(files, args[i+1])
-				i++
+		if strings.HasPrefix(a, "--") {
+			low := strings.ToLower(a)
+			flagName := low
+			flagVal := ""
+			hasEq := false
+			if eq := strings.IndexByte(a, '='); eq > 0 {
+				flagName = low[:eq]
+				flagVal = a[eq+1:]
+				hasEq = true
+			}
+			if isDmesgLongFlagPrefix(flagName, "--file", 4) || isDmesgLongFlagPrefix(flagName, "--kmsg-file", 4) {
+				if hasEq {
+					files = append(files, flagVal)
+				} else if i+1 < len(args) {
+					files = append(files, args[i+1])
+					i++
+				}
+				continue
 			}
 			continue
 		}
-		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1 {
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
 			for k := 1; k < len(a); k++ {
 				switch a[k] {
 				case 'F', 'K':
@@ -1502,7 +1691,7 @@ func hasHighRiskDmesgInCommand(cmd string, depth int) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
-	segs, ok := tokenizeShellSegmentsForL2(cmd)
+	segs, _, ok := tokenizeShellSegmentsForL2(cmd)
 	if !ok {
 		for _, cand := range deobfuscateShellCommand(cmd) {
 			if reL2DmesgMutateFallback.MatchString(cand) {
@@ -1514,7 +1703,11 @@ func hasHighRiskDmesgInCommand(cmd string, depth int) bool {
 	hasShellSink := false
 	for _, seg := range segs {
 		vals := extractNonRedirectSegmentVals(seg)
-		if idx := skipWrapperTokens(vals); idx < len(vals) {
+		idx := skipWrapperTokens(vals)
+		if len(extractEnvSplitStringPayloads(vals[:idx])) > 0 {
+			hasShellSink = true
+		}
+		if idx < len(vals) {
 			switch path.Base(vals[idx]) {
 			case "sh", "bash", "dash", "zsh", "ash", "ksh", "su", "eval":
 				hasShellSink = true
@@ -1536,6 +1729,11 @@ func hasHighRiskDmesgInCommand(cmd string, depth int) bool {
 		}
 		vals := extractNonRedirectSegmentVals(seg)
 		idx := skipWrapperTokens(vals)
+		for _, payload := range extractEnvSplitStringPayloads(vals[:idx]) {
+			if hasHighRiskDmesgInCommand(payload, depth+1) {
+				return true
+			}
+		}
 		if idx >= len(vals) {
 			continue
 		}
@@ -1545,6 +1743,26 @@ func hasHighRiskDmesgInCommand(cmd string, depth int) bool {
 		case "dmesg":
 			if isMutatingDmesgArgs(args) {
 				return true
+			}
+		case "echo", "printf":
+			if hasShellSink && len(args) > 0 {
+				joined := strings.Join(args, " ")
+				if strings.Contains(strings.ToLower(joined), "dmesg") {
+					if joined != cmd && hasHighRiskDmesgInCommand(joined, depth+1) {
+						return true
+					}
+					for j, a := range args {
+						if path.Base(a) == "dmesg" {
+							if isMutatingDmesgArgs(args[j+1:]) {
+								return true
+							}
+							sub := strings.Join(args[j:], " ")
+							if sub != cmd && hasHighRiskDmesgInCommand(sub, depth+1) {
+								return true
+							}
+						}
+					}
+				}
 			}
 		case "sh", "bash", "dash", "zsh", "ash", "ksh", "su":
 			hasInlineFlag := false
@@ -1600,13 +1818,42 @@ func hasDangerousMetadataPipeSink(segs [][]shellL2Token) bool {
 	for _, seg := range segs {
 		vals := extractNonRedirectSegmentVals(seg)
 		idx := skipWrapperTokens(vals)
+		if len(extractEnvSplitStringPayloads(vals[:idx])) > 0 {
+			return true
+		}
+		for i, v := range vals {
+			if v == "{" || v == "}" {
+				return true
+			}
+			if i <= idx && path.Base(strings.Trim(v, `"'`)) == "busybox" {
+				return true
+			}
+		}
 		if idx >= len(vals) {
 			continue
 		}
-		switch path.Base(vals[idx]) {
-		case "xargs", "sh", "bash", "dash", "zsh", "ash", "ksh", "su", "eval",
-			"python", "python3", "perl", "ruby", "node":
+		bin := path.Base(strings.TrimLeft(vals[idx], "{"))
+		args := vals[idx+1:]
+		switch bin {
+		case "xargs", "parallel", "sh", "bash", "dash", "zsh", "ash", "ksh", "su", "eval",
+			"exec", "source", ".", "python", "python3", "perl", "ruby", "node", "php", "lua",
+			"awk", "gawk", "mawk", "nawk", "while", "until", "for", "read", "coproc", "busybox":
 			return true
+		case "sed":
+			scriptArgs, attachedFiles := extractSedScriptArgs(args)
+			if len(attachedFiles) > 0 || len(scriptArgs) == 0 {
+				return true
+			}
+			for _, a := range args {
+				if a == "-f" || a == "--file" || strings.HasPrefix(a, "--file=") || hasBundledShortFlag(a, 'f') {
+					return true
+				}
+			}
+			for _, expr := range scriptArgs {
+				if !isBenignSedSubstitutionExpr(expr) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -1619,7 +1866,7 @@ func hasSensitivePathInCommand(cmd string, depth int) bool {
 	if strings.TrimSpace(cmd) == "" {
 		return false
 	}
-	segs, ok := tokenizeShellSegmentsForL2(cmd)
+	segs, hasSubst, ok := tokenizeShellSegmentsForL2(cmd)
 	if !ok {
 		for _, cand := range deobfuscateShellCommand(cmd) {
 			for _, tok := range looseShellTokens(cand) {
@@ -1630,7 +1877,7 @@ func hasSensitivePathInCommand(cmd string, depth int) bool {
 		}
 		return false
 	}
-	allowMetadataGlob := !hasDangerousMetadataPipeSink(segs)
+	allowMetadataGlob := depth == 0 && !hasSubst && !hasDangerousMetadataPipeSink(segs)
 	for _, seg := range segs {
 		if hasSensitivePathInSegment(seg, depth, allowMetadataGlob) {
 			return true
@@ -1662,6 +1909,11 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int, allowMetadataGlob 
 		return false
 	}
 	idx := skipWrapperTokens(vals)
+	for _, payload := range extractEnvSplitStringPayloads(vals[:idx]) {
+		if hasSensitivePathInCommand(payload, depth+1) {
+			return true
+		}
+	}
 	for i := 0; i < idx && i < len(vals); i++ {
 		if hasSensitiveTokenOrSubtokens(vals[i]) {
 			return true
@@ -1785,16 +2037,20 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int, allowMetadataGlob 
 // tokenizeShellSegmentsForL2 splits a shell command into quote-aware command segments
 // while unwrapping single/double quotes and unquoted backslash escapes (e.g. /et'c'/sha'd'ow
 // -> /etc/shadow). Returns (nil, false) on unbalanced quotes so callers fail closed.
-func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
+func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool, bool) {
 	var segments [][]shellL2Token
 	var curSeg []shellL2Token
 	var curTok strings.Builder
 	var curSubst []string
 	inTok := false
 	nextIsRedirect := false
+	hasSubst := false
 
 	flushTok := func() {
 		if inTok {
+			if len(curSubst) > 0 {
+				hasSubst = true
+			}
 			curSeg = append(curSeg, shellL2Token{
 				val:               curTok.String(),
 				isRedirectTarget:  nextIsRedirect,
@@ -1825,6 +2081,9 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 			continue
 		}
 		if ch == '\n' || ch == ';' || ch == '|' || ch == '(' || ch == ')' || ch == '`' {
+			if ch == '`' {
+				hasSubst = true
+			}
 			flushSeg()
 			i++
 			continue
@@ -1844,6 +2103,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 			continue
 		}
 		if ch == '$' && i+1 < n && raw[i+1] == '(' {
+			hasSubst = true
 			flushSeg()
 			i += 2
 			continue
@@ -1861,11 +2121,11 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 				}
 				if c == '\\' {
 					if i+1 >= n {
-						return nil, false
+						return nil, false, false
 					}
 					decoded, nextIdx, ok := decodeANSICEscape(raw, i)
 					if !ok {
-						return nil, false
+						return nil, false, false
 					}
 					curTok.WriteString(decoded)
 					i = nextIdx
@@ -1875,7 +2135,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 				i++
 			}
 			if !closed {
-				return nil, false
+				return nil, false, false
 			}
 			continue
 		}
@@ -1890,6 +2150,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 		if ch == '<' || ch == '>' {
 			flushTok()
 			if i+1 < n && (raw[i+1] == '(') {
+				hasSubst = true
 				i += 2
 				flushSeg()
 				continue
@@ -1917,7 +2178,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 				i++
 			}
 			if !closed {
-				return nil, false
+				return nil, false, false
 			}
 			continue
 		}
@@ -1929,7 +2190,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 				c := raw[i]
 				if c == '\\' {
 					if i+1 >= n {
-						return nil, false
+						return nil, false, false
 					}
 					nxt := raw[i+1]
 					if nxt == '\n' {
@@ -1962,7 +2223,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 						i++
 					}
 					if end < 0 {
-						return nil, false
+						return nil, false, false
 					}
 					frag := raw[start:end]
 					curSubst = append(curSubst, frag)
@@ -2004,7 +2265,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 						i++
 					}
 					if end < 0 {
-						return nil, false
+						return nil, false, false
 					}
 					frag := raw[start:end]
 					curSubst = append(curSubst, frag)
@@ -2022,13 +2283,13 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 				i++
 			}
 			if !closed {
-				return nil, false
+				return nil, false, false
 			}
 			continue
 		}
 		if ch == '\\' {
 			if i+1 >= n {
-				return nil, false
+				return nil, false, false
 			}
 			if raw[i+1] == '\n' {
 				i += 2
@@ -2044,7 +2305,7 @@ func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
 		i++
 	}
 	flushSeg()
-	return segments, true
+	return segments, hasSubst, true
 }
 
 func decodeANSICEscape(raw string, i int) (string, int, bool) {
