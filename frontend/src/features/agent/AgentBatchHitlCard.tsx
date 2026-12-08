@@ -78,38 +78,69 @@ export function AgentBatchHitlCard({
   };
 
   const renderDetailBlock = (item: ExtendedHitlPart) => {
-    const lines: string[] = [];
+    const codeLines: string[] = [];
     const cmd = (item.editedCommand || item.command || '').trim();
-    if (cmd) lines.push(formatCommandPreview(cmd));
-    if (item.remotePath) lines.push(`path: ${item.remotePath}`);
-    const hostLabels = resolveHitlHostLabels(item);
-    if (hostLabels.length > 0) lines.push(`hosts: ${hostLabels.join(', ')}`);
+    if (cmd) codeLines.push(formatCommandPreview(cmd));
+    if (item.remotePath) codeLines.push(`path: ${item.remotePath}`);
     if (item.connectorPreview?.url) {
       const method = (item.connectorPreview.method || 'GET').toUpperCase();
-      lines.push(`${method} ${item.connectorPreview.url}`);
+      codeLines.push(`${method} ${item.connectorPreview.url}`);
     }
     if (item.connectorPreview?.bodyPreview) {
-      lines.push(item.connectorPreview.bodyPreview);
+      codeLines.push(item.connectorPreview.bodyPreview);
     }
     if (item.diffCard?.diffs && item.diffCard.diffs.length > 0) {
       for (const ch of item.diffCard.diffs.slice(0, 6)) {
-        lines.push(`${ch.path}: ${String(ch.oldValue ?? '')} -> ${String(ch.newValue ?? '')}`);
+        codeLines.push(`${ch.path}: ${String(ch.oldValue ?? '')} -> ${String(ch.newValue ?? '')}`);
       }
     } else if (item.diffCard?.unifiedDiff) {
-      lines.push(item.diffCard.unifiedDiff);
+      codeLines.push(item.diffCard.unifiedDiff);
     }
-    if (lines.length === 0) return null;
-    const text = lines.join('\n');
-    const ascii = isAsciiOnly(text);
+    const hostLabels = resolveHitlHostLabels(item);
+    if (codeLines.length === 0 && hostLabels.length === 0) return null;
+    const codeText = codeLines.join('\n');
+    const codeAscii = codeText ? isAsciiOnly(codeText) : true;
     return (
       <div
         data-testid={`agent-batch-hitl-detail-${item.approvalId}`}
-        className={`mt-1.5 max-h-[140px] overflow-auto rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2 py-1.5 text-[10.5px] leading-[1.45] whitespace-pre-wrap break-all text-[var(--rh-text-secondary)] ${
-          ascii ? 'mono' : ''
-        }`}
-        style={ascii ? undefined : { fontFamily: 'var(--rh-font-sans)' }}
+        className="mt-1.5 flex max-h-[160px] flex-col gap-1.5 overflow-auto rounded border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-canvas)] px-2.5 py-2 text-[10.5px] leading-[1.5] text-[var(--rh-text-secondary)] [scrollbar-width:thin]"
       >
-        {ascii ? toStrictAsciiMono(text) : text}
+        {codeText &&
+          (codeAscii ? (
+            <pre
+              className="mono m-0 p-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-inherit"
+              style={{
+                background: 'transparent',
+                border: 'none',
+                fontFamily: 'var(--rh-font-mono)',
+              }}
+            >
+              <code
+                className="mono block bg-transparent p-0 text-inherit"
+                style={{ fontFamily: 'var(--rh-font-mono)' }}
+              >
+                {toStrictAsciiMono(codeText)}
+              </code>
+            </pre>
+          ) : (
+            <div
+              className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+              style={{ fontFamily: 'var(--rh-font-sans)' }}
+            >
+              {codeText}
+            </div>
+          ))}
+        {hostLabels.length > 0 && (
+          <div
+            className={`flex min-w-0 items-center gap-1 text-[10.5px] text-[var(--rh-text-muted)] ${
+              codeText ? 'border-t border-[var(--rh-border-subtle)]/70 pt-1' : ''
+            }`}
+            style={{ fontFamily: 'var(--rh-font-sans)' }}
+          >
+            <ServerIcon className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 break-words">hosts: {hostLabels.join(', ')}</span>
+          </div>
+        )}
       </div>
     );
   };

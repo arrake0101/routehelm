@@ -2476,6 +2476,17 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
       </>,
     );
     expect(screen.getByTestId('agent-hitl-card-hitl-mh-concise').textContent).toContain('多机 SSH 命令（2 台）');
+    const strategyLabel = within(screen.getByTestId('agent-hitl-card-hitl-mh-concise')).getByText('策略:');
+    const failPolicyLabel = within(screen.getByTestId('agent-hitl-card-hitl-mh-concise')).getByText('失败策略:');
+    expect(strategyLabel.className).toContain('whitespace-nowrap');
+    expect(strategyLabel.className).toContain('shrink-0');
+    expect(failPolicyLabel.className).toContain('whitespace-nowrap');
+    expect(failPolicyLabel.className).toContain('shrink-0');
+    const mhSelects = within(screen.getByTestId('agent-hitl-card-hitl-mh-concise')).getAllByRole('combobox');
+    for (const sel of mhSelects) {
+      expect(sel.className).toContain('w-auto');
+      expect(sel.className).toContain('shrink-0');
+    }
     expect(screen.getByTestId('agent-hitl-card-hitl-sftp-concise').textContent).toContain('SFTP 文件写入');
     expect(screen.getByTestId('agent-hitl-host-pill-hitl-sftp-concise').textContent).toContain('HKT商宽');
     assertStrictAsciiMono(container);
@@ -2523,6 +2534,11 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     const previewEl = screen.getByTestId('agent-hitl-cmd-preview-hitl-long-pending');
     expect((previewEl.textContent || '').split('\n').length).toBe(4);
     expect(previewEl.textContent).not.toContain('ls -l /opt');
+    expect(previewEl.className).toContain('p-0');
+    expect(previewEl.className).toContain('max-h-[64px]');
+    expect(previewEl.className).toContain('leading-[16px]');
+    expect(previewEl.querySelector('code')?.className).toContain('line-clamp-4');
+    expect(previewEl.parentElement?.className).toContain('py-2');
 
     const toggleBtn = screen.getByTestId('agent-hitl-cmd-toggle-hitl-long-pending');
     expect(toggleBtn.textContent).toContain('展开全部（10 行）');

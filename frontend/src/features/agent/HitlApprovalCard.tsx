@@ -883,11 +883,11 @@ export function HitlApprovalCard({
 
       {isMultihost && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--rh-text-secondary)]">
-          <div className="flex items-center gap-1">
-            <span>{t('core.agent.hitl.strategyLabel')}:</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="shrink-0 whitespace-nowrap">{t('core.agent.hitl.strategyLabel')}:</span>
             {isActionable && !hasWaitingCanary ? (
               <Select value={mode} disabled={busy} onValueChange={(v) => v && setMode(v as MultiHostExecMode)}>
-                <SelectTrigger disabled={busy} aria-label={t('core.agent.hitl.strategyLabel')} className="h-6 min-w-[96px] text-[11px]">
+                <SelectTrigger disabled={busy} aria-label={t('core.agent.hitl.strategyLabel')} className="h-6 w-auto min-w-[96px] shrink-0 whitespace-nowrap text-[11px]">
                   <SelectValue>{modeLabel(mode)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -897,14 +897,14 @@ export function HitlApprovalCard({
                 </SelectPopup>
               </Select>
             ) : (
-              <Badge variant="agent">{modeLabel(mode)}</Badge>
+              <Badge variant="agent" className="shrink-0">{modeLabel(mode)}</Badge>
             )}
           </div>
-          <div className="flex items-center gap-1">
-            <span>{t('core.agent.hitl.failPolicyLabel')}:</span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="shrink-0 whitespace-nowrap">{t('core.agent.hitl.failPolicyLabel')}:</span>
             {isActionable && !hasWaitingCanary ? (
               <Select value={failPolicy} disabled={busy} onValueChange={(v) => v && setFailPolicy(v as MultiHostFailPolicy)}>
-                <SelectTrigger disabled={busy} aria-label={t('core.agent.hitl.failPolicyLabel')} className="h-6 min-w-[120px] text-[11px]">
+                <SelectTrigger disabled={busy} aria-label={t('core.agent.hitl.failPolicyLabel')} className="h-6 w-auto min-w-[120px] shrink-0 whitespace-nowrap text-[11px]">
                   <SelectValue>{failPolicyLabel(failPolicy)}</SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -913,7 +913,7 @@ export function HitlApprovalCard({
                 </SelectPopup>
               </Select>
             ) : (
-              <Badge variant="neutral">{failPolicyLabel(failPolicy)}</Badge>
+              <Badge variant="neutral" className="shrink-0">{failPolicyLabel(failPolicy)}</Badge>
             )}
           </div>
           {matrix.length > 0 && (() => {
@@ -932,7 +932,7 @@ export function HitlApprovalCard({
             return (
               <Badge
                 variant={tone}
-                className="mono ml-auto"
+                className="mono ml-auto shrink-0"
                 data-testid={`agent-hitl-progress-${approvalId}`}
               >
                 {activeMode} ({passed}/{total})
@@ -1144,44 +1144,58 @@ export function HitlApprovalCard({
                     <CopyIcon className="h-3 w-3" aria-hidden="true" />
                   )}
                 </button>
-                {renderedCmdIsAscii ? (
-                  <pre
-                    data-testid={`agent-hitl-cmd-preview-${approvalId}`}
-                    className={`mono m-0 max-w-full py-2 pl-2.5 pr-9 text-[11px] leading-[1.5] text-[var(--rh-term-fg)] [scrollbar-width:thin] ${
-                      isCollapsedOneLine
-                        ? 'truncate overflow-hidden whitespace-nowrap'
-                        : isCollapsedFourLine
-                          ? 'max-h-[78px] overflow-hidden whitespace-pre-wrap break-words'
-                          : 'max-h-[260px] overflow-auto whitespace-pre-wrap break-words'
-                    }`}
-                    style={{
-                      background: 'transparent',
-                      border: 'none',
-                      fontFamily: 'var(--rh-font-mono)',
-                    }}
-                  >
-                    <code
-                      className="mono block bg-transparent p-0 text-inherit"
-                      style={{ fontFamily: 'var(--rh-font-mono)' }}
+                <div
+                  className={`min-w-0 py-2 pl-2.5 pr-9 [scrollbar-width:thin] ${
+                    isCollapsedOneLine || isCollapsedFourLine
+                      ? 'overflow-hidden'
+                      : 'max-h-[260px] overflow-auto'
+                  }`}
+                >
+                  {renderedCmdIsAscii ? (
+                    <pre
+                      data-testid={`agent-hitl-cmd-preview-${approvalId}`}
+                      className={`mono m-0 max-w-full p-0 text-[11px] leading-[16px] text-[var(--rh-term-fg)] ${
+                        isCollapsedOneLine
+                          ? 'truncate overflow-hidden whitespace-nowrap'
+                          : isCollapsedFourLine
+                            ? 'max-h-[64px] overflow-hidden whitespace-pre-wrap break-words'
+                            : 'whitespace-pre-wrap break-words'
+                      }`}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        fontFamily: 'var(--rh-font-mono)',
+                      }}
+                    >
+                      <code
+                        className={`mono bg-transparent p-0 text-inherit ${
+                          isCollapsedFourLine
+                            ? 'line-clamp-4'
+                            : isCollapsedOneLine
+                              ? 'block truncate'
+                              : 'block'
+                        }`}
+                        style={{ fontFamily: 'var(--rh-font-mono)' }}
+                      >
+                        {renderedCmdText}
+                      </code>
+                    </pre>
+                  ) : (
+                    <div
+                      data-testid={`agent-hitl-cmd-preview-${approvalId}`}
+                      className={`max-w-full p-0 text-[11px] leading-[16px] text-[var(--rh-term-fg)] ${
+                        isCollapsedOneLine
+                          ? 'truncate overflow-hidden whitespace-nowrap'
+                          : isCollapsedFourLine
+                            ? 'max-h-[64px] line-clamp-4 overflow-hidden whitespace-pre-wrap break-words'
+                            : 'whitespace-pre-wrap break-words'
+                      }`}
+                      style={{ fontFamily: 'var(--rh-font-sans)' }}
                     >
                       {renderedCmdText}
-                    </code>
-                  </pre>
-                ) : (
-                  <div
-                    data-testid={`agent-hitl-cmd-preview-${approvalId}`}
-                    className={`max-w-full py-2 pl-2.5 pr-9 text-[11px] leading-[1.5] text-[var(--rh-term-fg)] [scrollbar-width:thin] ${
-                      isCollapsedOneLine
-                        ? 'truncate overflow-hidden whitespace-nowrap'
-                        : isCollapsedFourLine
-                          ? 'max-h-[78px] overflow-hidden whitespace-pre-wrap break-words'
-                          : 'max-h-[260px] overflow-auto whitespace-pre-wrap break-words'
-                    }`}
-                    style={{ fontFamily: 'var(--rh-font-sans)' }}
-                  >
-                    {renderedCmdText}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
               </div>
               {canCollapseCmd && (
                 <div className="flex items-center justify-between border-t border-white/10 bg-white/[0.03] px-2.5 py-1">

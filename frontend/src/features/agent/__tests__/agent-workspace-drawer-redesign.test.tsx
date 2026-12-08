@@ -1399,6 +1399,12 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     const detail1 = screen.getByTestId('agent-batch-hitl-detail-batch-ssh-1');
     expect(detail1.textContent).toContain('hosts: HKT商宽');
     expect(detail1.textContent).not.toContain('host-raw-1');
+    const detailPre = detail1.querySelector('pre.mono');
+    expect(detailPre).toBeInTheDocument();
+    expect(detailPre?.textContent).toContain('systemctl restart sing-box');
+    expect(detailPre?.textContent).not.toContain('HKT商宽');
+    expect(detailPre?.className).toContain('break-words');
+    expect(detailPre?.className).not.toContain('break-all');
 
     for (const el of view.container.querySelectorAll('.mono, code, pre, kbd')) {
       expect(hasCjk(el.textContent || '')).toBe(false);
