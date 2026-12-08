@@ -307,6 +307,36 @@ export const defaultSftpFs = (): Map<string, { content: string; isDir: boolean; 
     ['/readonly/locked.conf', { content: '# readonly system config\nlock=true\n', isDir: false, mode: '0444', readonly: true }],
   ]);
 
+function seedDemoIsoToday(hourCap: number, minuteCap: number): string {
+  const now = new Date();
+  const h = Math.min(now.getHours(), hourCap);
+  const m = h === now.getHours() ? Math.min(now.getMinutes(), minuteCap) : minuteCap;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m, 0, 0).toISOString();
+}
+
+function seedDemoIsoDaysAgo(daysAgo: number, hour: number, minute: number): string {
+  const now = new Date();
+  return new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() - daysAgo,
+    hour,
+    minute,
+    0,
+    0,
+  ).toISOString();
+}
+
+function seedDemoIsoLocalDate(
+  year: number,
+  monthIndex: number,
+  day: number,
+  hour: number,
+  minute: number,
+): string {
+  return new Date(year, monthIndex, day, hour, minute, 0, 0).toISOString();
+}
+
 export const standalone: StandaloneState = {
   settings: defaultSettings(),
   undoStack: [],
@@ -628,8 +658,8 @@ export const standalone: StandaloneState = {
       providerId: 'magpie-local',
       modelId: 'magpie/qwen3-32b',
       messageCount: 2,
-      createdAt: '2026-11-27T20:40:00Z',
-      updatedAt: '2026-11-27T21:15:00Z',
+      createdAt: seedDemoIsoToday(9, 40),
+      updatedAt: seedDemoIsoToday(10, 15),
     },
     {
       id: 'sess-demo-cron',
@@ -644,8 +674,8 @@ export const standalone: StandaloneState = {
       providerId: 'magpie-local',
       modelId: 'magpie/llama3.3-8b',
       messageCount: 1,
-      createdAt: '2026-11-27T21:00:00Z',
-      updatedAt: '2026-11-27T21:05:00Z',
+      createdAt: seedDemoIsoToday(11, 0),
+      updatedAt: seedDemoIsoToday(11, 5),
     },
     {
       id: 'sess-demo-diag',
@@ -661,8 +691,8 @@ export const standalone: StandaloneState = {
       providerId: 'opencode-go',
       modelId: 'glm-5',
       messageCount: 1,
-      createdAt: '2026-11-27T19:30:00Z',
-      updatedAt: '2026-11-27T19:35:00Z',
+      createdAt: seedDemoIsoDaysAgo(1, 19, 30),
+      updatedAt: seedDemoIsoDaysAgo(1, 19, 35),
     },
     {
       id: 'sess-demo-multihost',
@@ -675,8 +705,8 @@ export const standalone: StandaloneState = {
       providerId: 'magpie-local',
       modelId: 'magpie/qwen3-32b',
       messageCount: 1,
-      createdAt: '2026-11-27T18:10:00Z',
-      updatedAt: '2026-11-27T18:15:00Z',
+      createdAt: seedDemoIsoLocalDate(2026, 10, 28, 18, 10),
+      updatedAt: seedDemoIsoLocalDate(2026, 10, 28, 18, 15),
     },
   ],
   agentMessages: new Map([
@@ -691,7 +721,7 @@ export const standalone: StandaloneState = {
           parts: [{ type: 'text', text: 'Check sing-box DoH timeout on JP-Tokyo-01' }],
           plainText: 'Check sing-box DoH timeout on JP-Tokyo-01',
           contextRefs: [{ type: 'host', id: 'jp-tokyo-01', label: 'JP-Tokyo-01', hostId: 'jp-tokyo-01' }],
-          createdAt: '2026-11-27T21:14:00Z',
+          createdAt: seedDemoIsoToday(10, 14),
         },
         {
           id: 'msg-demo-2',
@@ -725,7 +755,7 @@ export const standalone: StandaloneState = {
           providerId: 'magpie-local',
           modelId: 'magpie/qwen3-32b',
           latencyMs: 640,
-          createdAt: '2026-11-27T21:15:00Z',
+          createdAt: seedDemoIsoToday(10, 15),
         },
       ],
     ],
@@ -765,7 +795,7 @@ export const standalone: StandaloneState = {
           providerId: 'magpie-local',
           modelId: 'magpie/llama3.3-8b',
           latencyMs: 520,
-          createdAt: '2026-11-27T21:05:00Z',
+          createdAt: seedDemoIsoToday(11, 5),
         },
       ],
     ],
@@ -805,7 +835,7 @@ export const standalone: StandaloneState = {
           providerId: 'opencode-go',
           modelId: 'glm-5',
           latencyMs: 780,
-          createdAt: '2026-11-27T19:35:00Z',
+          createdAt: seedDemoIsoDaysAgo(1, 19, 35),
         },
       ],
     ],
@@ -828,7 +858,7 @@ export const standalone: StandaloneState = {
           providerId: 'magpie-local',
           modelId: 'magpie/qwen3-32b',
           latencyMs: 610,
-          createdAt: '2026-11-27T18:15:00Z',
+          createdAt: seedDemoIsoLocalDate(2026, 10, 28, 18, 15),
         },
       ],
     ],

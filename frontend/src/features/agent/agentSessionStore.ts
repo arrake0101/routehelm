@@ -9,10 +9,12 @@ import type { HostRecord } from '@/lib/bridge';
 import type { AgentQueuedPrompt } from './AgentComposer';
 import { NEW_CHAT_QUEUE_KEY } from './agentDrawerHelpers';
 
-export type SessionTimeGroupKey = 'pinned' | 'today' | 'yesterday' | 'last7d' | 'older';
+export type SessionDateGroupKind = 'pinned' | 'today' | 'yesterday' | 'date' | 'unknown';
 
-export interface SessionTimeGroup {
-  key: SessionTimeGroupKey;
+export interface SessionDateGroup {
+  id: string;
+  kind: SessionDateGroupKind;
+  dateKey?: string;
   items: AgentSession[];
 }
 
@@ -34,6 +36,7 @@ export interface SessionScrollSnapshot {
 
 export const DRAWER_WIDTH_STORAGE_KEY = 'routehelm.agent.drawerWidthPx';
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'routehelm.agent.workspaceSidebarCollapsed';
+export const COLLAPSED_DATE_GROUPS_STORAGE_KEY = 'routehelm.agent.collapsedDateGroups';
 export const DEFAULT_DRAWER_WIDTH_PX = 420;
 export const MIN_DRAWER_WIDTH_PX = 340;
 export const MAX_DRAWER_WIDTH_PX = 680;
@@ -83,6 +86,40 @@ export function writeStoredSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
+export function readStoredCollapsedDateGroups(): Record<string, boolean> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(COLLAPSED_DATE_GROUPS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const result: Record<string, boolean> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k && v === true) {
+        result[k] = true;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function writeStoredCollapsedDateGroups(map: Record<string, boolean>): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const compacted: Record<string, boolean> = {};
+      for (const [k, v] of Object.entries(map)) {
+        if (k && v) {
+          compacted[k] = true;
+        }
+      }
+      window.localStorage.setItem(COLLAPSED_DATE_GROUPS_STORAGE_KEY, JSON.stringify(compacted));
+    }
+  } catch {
+  }
+}
+
 export function isImeComposingKeyEvent(
   e: React.KeyboardEvent | KeyboardEvent,
 ): boolean {
@@ -99,58 +136,95 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function startOfLocalDay(d: Date): Date {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+export function formatLocalDateKey(d: Date): string {
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function parseSessionDate(s: AgentSession): Date | null {
+  const ts = s.updatedAt || s.createdAt;
+  if (!ts) return null;
+  const parsed = new Date(ts);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 export function groupAgentSessions(
   sessions: AgentSession[],
   now: Date = new Date(),
-): SessionTimeGroup[] {
+): SessionDateGroup[] {
   const pinned: AgentSession[] = [];
   const today: AgentSession[] = [];
   const yesterday: AgentSession[] = [];
-  const last7d: AgentSession[] = [];
-  const older: AgentSession[] = [];
+  const byDate = new Map<string, AgentSession[]>();
+  const unknown: AgentSession[] = [];
 
-  const todayStart = startOfLocalDay(now).getTime();
-  const dayMs = 86_400_000;
-  const yesterdayStart = todayStart - dayMs;
-  const sevenDaysStart = todayStart - 7 * dayMs;
-
-  const sorted = [...sessions].sort((a, b) =>
-    (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''),
+  const todayDateKey = formatLocalDateKey(now);
+  const yesterdayDateKey = formatLocalDateKey(
+    new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1),
   );
+
+  const sorted = [...sessions].sort((a, b) => {
+    const da = parseSessionDate(a);
+    const db = parseSessionDate(b);
+    if (da && db) {
+      const diff = db.getTime() - da.getTime();
+      if (diff !== 0) return diff;
+    } else if (db) {
+      return 1;
+    } else if (da) {
+      return -1;
+    }
+    return (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || '');
+  });
 
   for (const s of sorted) {
     if (s.pinned) {
       pinned.push(s);
       continue;
     }
-    const ts = s.updatedAt || s.createdAt;
-    const parsed = ts ? new Date(ts) : null;
-    if (!parsed || Number.isNaN(parsed.getTime())) {
-      older.push(s);
+    const parsed = parseSessionDate(s);
+    if (!parsed) {
+      unknown.push(s);
       continue;
     }
-    const dayStart = startOfLocalDay(parsed).getTime();
-    if (dayStart >= todayStart) {
+    const dateKey = formatLocalDateKey(parsed);
+    if (dateKey >= todayDateKey) {
       today.push(s);
-    } else if (dayStart >= yesterdayStart) {
+    } else if (dateKey === yesterdayDateKey) {
       yesterday.push(s);
-    } else if (dayStart >= sevenDaysStart) {
-      last7d.push(s);
     } else {
-      older.push(s);
+      const bucket = byDate.get(dateKey);
+      if (bucket) {
+        bucket.push(s);
+      } else {
+        byDate.set(dateKey, [s]);
+      }
     }
   }
 
-  const groups: SessionTimeGroup[] = [];
-  if (pinned.length > 0) groups.push({ key: 'pinned', items: pinned });
-  if (today.length > 0) groups.push({ key: 'today', items: today });
-  if (yesterday.length > 0) groups.push({ key: 'yesterday', items: yesterday });
-  if (last7d.length > 0) groups.push({ key: 'last7d', items: last7d });
-  if (older.length > 0) groups.push({ key: 'older', items: older });
+  const groups: SessionDateGroup[] = [];
+  if (pinned.length > 0) {
+    groups.push({ id: 'pinned', kind: 'pinned', items: pinned });
+  }
+  if (today.length > 0) {
+    groups.push({ id: todayDateKey, kind: 'today', dateKey: todayDateKey, items: today });
+  }
+  if (yesterday.length > 0) {
+    groups.push({
+      id: yesterdayDateKey,
+      kind: 'yesterday',
+      dateKey: yesterdayDateKey,
+      items: yesterday,
+    });
+  }
+  const sortedDates = Array.from(byDate.entries()).sort((a, b) =>
+    b[0] > a[0] ? 1 : b[0] < a[0] ? -1 : 0,
+  );
+  for (const [dateKey, items] of sortedDates) {
+    groups.push({ id: dateKey, kind: 'date', dateKey, items });
+  }
+  if (unknown.length > 0) {
+    groups.push({ id: 'unknown', kind: 'unknown', items: unknown });
+  }
   return groups;
 }
 
@@ -161,16 +235,28 @@ export function formatSessionLocalTime(
   if (!iso) return '';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
-  const todayStart = startOfLocalDay(now).getTime();
-  const itemStart = startOfLocalDay(d).getTime();
   const hhmm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
-  if (itemStart === todayStart) {
+  if (formatLocalDateKey(d) === formatLocalDateKey(now)) {
     return hhmm;
   }
   if (d.getFullYear() === now.getFullYear()) {
     return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm}`;
   }
-  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return `${formatLocalDateKey(d)} ${hhmm}`;
+}
+
+export function formatSessionTimeInGroup(
+  iso: string | undefined,
+  groupKind: SessionDateGroupKind,
+  now: Date = new Date(),
+): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  if (groupKind === 'today' || groupKind === 'yesterday' || groupKind === 'date') {
+    return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  }
+  return formatSessionLocalTime(iso, now);
 }
 
 export interface AgentSessionStoreState {
@@ -197,6 +283,7 @@ export interface AgentSessionStoreState {
   scrollStateBySession: Record<string, SessionScrollSnapshot>;
   drawerWidthPx: number;
   workspaceSidebarCollapsed: boolean;
+  collapsedDateGroups: Record<string, boolean>;
   unreadCronCount: number;
 }
 
@@ -225,6 +312,7 @@ function createInitialState(): AgentSessionStoreState {
     scrollStateBySession: {},
     drawerWidthPx: readStoredDrawerWidth(),
     workspaceSidebarCollapsed: readStoredSidebarCollapsed(),
+    collapsedDateGroups: readStoredCollapsedDateGroups(),
     unreadCronCount: 0,
   };
 }
@@ -639,6 +727,25 @@ export class AgentSessionStore {
     if (this.state.workspaceSidebarCollapsed === collapsed) return;
     writeStoredSidebarCollapsed(collapsed);
     this.setState((prev) => ({ ...prev, workspaceSidebarCollapsed: collapsed }));
+  }
+
+  setDateGroupCollapsed(groupId: string, collapsed: boolean): void {
+    if (!groupId) return;
+    const cur = Boolean(this.state.collapsedDateGroups[groupId]);
+    if (cur === collapsed) return;
+    const next = { ...this.state.collapsedDateGroups };
+    if (collapsed) {
+      next[groupId] = true;
+    } else {
+      delete next[groupId];
+    }
+    writeStoredCollapsedDateGroups(next);
+    this.setState((prev) => ({ ...prev, collapsedDateGroups: next }));
+  }
+
+  toggleDateGroupCollapsed(groupId: string): void {
+    if (!groupId) return;
+    this.setDateGroupCollapsed(groupId, !this.state.collapsedDateGroups[groupId]);
   }
 
   setUnreadCronCount(count: number): void {

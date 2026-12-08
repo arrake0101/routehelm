@@ -17,7 +17,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -33,11 +33,13 @@ import type { AgentSession, AgentSessionCategory } from '@/lib/agent-types';
 import type { HostRecord } from '@/lib/bridge';
 import { translate, translateWithFallback } from '@/lib/i18n';
 import { sanitizeCommercialFlowText, toStrictAsciiMono } from '@/lib/runbook-utils';
+import { AgentDateGroupHeader } from './AgentDateGroupHeader';
 import {
-  formatSessionLocalTime,
+  formatSessionTimeInGroup,
   groupAgentSessions,
   isImeComposingKeyEvent,
-  type SessionTimeGroupKey,
+  useAgentSessionStore,
+  useAgentStoreSelector,
 } from './agentSessionStore';
 
 export interface AgentSessionSidebarProps {
@@ -55,6 +57,8 @@ export interface AgentSessionSidebarProps {
   selectedHostId: string;
   locale: string;
   isMobileOverlay?: boolean;
+  collapsedDateGroups?: Record<string, boolean>;
+  onToggleDateGroup?: (groupId: string) => void;
   onNewChat: () => void;
   onCollapseDesktop?: () => void;
   onCloseMobile?: () => void;
@@ -123,21 +127,6 @@ function statusDotClass(status: string): string {
   return 'bg-[var(--rh-text-muted)]';
 }
 
-function groupLabelForKey(key: SessionTimeGroupKey, locale: string): string {
-  switch (key) {
-    case 'pinned':
-      return translate(locale, 'agent.sidebar.groupPinned');
-    case 'today':
-      return translate(locale, 'core.agent.history.today');
-    case 'yesterday':
-      return translate(locale, 'agent.sidebar.groupYesterday');
-    case 'last7d':
-      return translate(locale, 'agent.sidebar.groupLast7d');
-    default:
-      return translate(locale, 'agent.sidebar.groupOlder');
-  }
-}
-
 function AgentSessionSidebarImpl({
   sessions,
   runningRunsBySession,
@@ -153,6 +142,8 @@ function AgentSessionSidebarImpl({
   selectedHostId,
   locale,
   isMobileOverlay = false,
+  collapsedDateGroups,
+  onToggleDateGroup,
   onNewChat,
   onCollapseDesktop,
   onCloseMobile,
@@ -169,11 +160,41 @@ function AgentSessionSidebarImpl({
   onSelectHost,
 }: AgentSessionSidebarProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
+  const store = useAgentSessionStore();
+  const storeCollapsedDateGroups = useAgentStoreSelector(store, (s) => s.collapsedDateGroups);
+  const effectiveCollapsedDateGroups = collapsedDateGroups ?? storeCollapsedDateGroups;
+  const trimmedSearch = searchQuery.trim();
+  const isSearchActive = trimmedSearch.length > 0;
   const [renamingId, setRenamingId] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [renameOrigTitle, setRenameOrigTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [hostsExpanded, setHostsExpanded] = useState(true);
+  const [searchCollapsedOverrides, setSearchCollapsedOverrides] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  useEffect(() => {
+    setSearchCollapsedOverrides({});
+  }, [trimmedSearch]);
+
+  const handleToggleDateGroup = useCallback(
+    (groupId: string) => {
+      if (isSearchActive) {
+        setSearchCollapsedOverrides((prev) => ({
+          ...prev,
+          [groupId]: !prev[groupId],
+        }));
+        return;
+      }
+      if (onToggleDateGroup) {
+        onToggleDateGroup(groupId);
+      } else {
+        store.toggleDateGroupCollapsed(groupId);
+      }
+    },
+    [isSearchActive, onToggleDateGroup, store],
+  );
 
   const groups = useMemo(() => groupAgentSessions(sessions), [sessions]);
 
@@ -371,23 +392,39 @@ function AgentSessionSidebarImpl({
             {t('core.agent.history.empty')}
           </div>
         ) : (
-          groups.map((grp) => (
-            <div
-              key={grp.key}
-              className="flex flex-col gap-0.5"
-              data-testid={`agent-sidebar-group-${grp.key}`}
-            >
-              <div className="px-1.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--rh-text-muted)]">
-                {groupLabelForKey(grp.key, locale)}
-              </div>
-              {grp.items.map((s) => {
-                const isActive = s.id === activeSessionId;
-                const isLoading = loadingSessionId === s.id;
-                const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
-                const isRenaming = renamingId === s.id;
-                const isConfirmingDelete = confirmDeleteId === s.id;
-                const isBusy = busySessionId === s.id;
-                const timeLabel = formatSessionLocalTime(s.updatedAt || s.createdAt);
+          groups.map((grp) => {
+            const isCollapsed = isSearchActive
+              ? Boolean(searchCollapsedOverrides[grp.id])
+              : Boolean(effectiveCollapsedDateGroups[grp.id]);
+            const hasRunning = grp.items.some((s) =>
+              Boolean(runningRunsBySession[s.id] || s.activeRunId),
+            );
+            const hasUnread = grp.items.some((s) => Boolean(s.unread));
+            return (
+              <div
+                key={grp.id}
+                className="flex flex-col gap-0.5"
+                data-testid={`agent-sidebar-group-${grp.id}`}
+                data-group-kind={grp.kind}
+              >
+                <AgentDateGroupHeader
+                  group={grp}
+                  isCollapsed={isCollapsed}
+                  hasRunning={hasRunning}
+                  hasUnread={hasUnread}
+                  locale={locale}
+                  variant="sidebar"
+                  onToggle={() => handleToggleDateGroup(grp.id)}
+                />
+                {!isCollapsed &&
+                  grp.items.map((s) => {
+                    const isActive = s.id === activeSessionId;
+                    const isLoading = loadingSessionId === s.id;
+                    const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
+                    const isRenaming = renamingId === s.id;
+                    const isConfirmingDelete = confirmDeleteId === s.id;
+                    const isBusy = busySessionId === s.id;
+                    const timeLabel = formatSessionTimeInGroup(s.updatedAt || s.createdAt, grp.kind);
 
                 if (isRenaming) {
                   return (
@@ -654,8 +691,9 @@ function AgentSessionSidebarImpl({
                   </div>
                 );
               })}
-            </div>
-          ))
+              </div>
+            );
+          })
         )}
       </div>
 

@@ -2,6 +2,10 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { AgentDrawer } from '@/features/agent/AgentDrawer';
+import {
+  COLLAPSED_DATE_GROUPS_STORAGE_KEY,
+  formatLocalDateKey,
+} from '@/features/agent/agentSessionStore';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
 import { InlineVaultInputCard } from '@/features/agent/InlineVaultInputCard';
 import { ToolTraceCollapsible } from '@/features/agent/ToolTraceCollapsible';
@@ -12,6 +16,7 @@ import { defaultSettings } from '@/lib/settings-schema';
 describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.removeItem(COLLAPSED_DATE_GROUPS_STORAGE_KEY);
   });
 
   it('toggles via Ctrl+J, attaches context, runs HITL editable command & multi-host canary matrix, and checks mono ASCII invariant', { timeout: 15000 }, async () => {
@@ -1449,6 +1454,68 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     // 4. Zero CJK in any .mono, code, pre, or kbd element
     for (const el of cardContainer.querySelectorAll('.mono, code, pre, kbd')) {
       expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+  });
+
+  it('groups AgentHistoryView by exact local dates, toggles collapse with unread indicator, and auto-expands during search', async () => {
+    const todayKey = formatLocalDateKey(new Date());
+    const { container } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    const histView = await screen.findByTestId('agent-history-view');
+
+    await within(histView).findByTestId('agent-history-group-pinned');
+    await within(histView).findByTestId(`agent-history-group-${todayKey}`);
+    await within(histView).findByTestId('agent-history-group-2026-11-28');
+
+    const todayToggle = within(histView).getByTestId(`agent-date-group-toggle-${todayKey}`);
+    const nov28Toggle = within(histView).getByTestId('agent-date-group-toggle-2026-11-28');
+
+    fireEvent.click(todayToggle);
+    expect(todayToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(histView).queryByTestId('agent-history-card-sess-demo-cron')).not.toBeInTheDocument();
+    expect(
+      within(histView).getByTestId(`agent-date-group-activity-${todayKey}`),
+    ).toHaveAttribute('data-activity-kind', 'unread');
+
+    fireEvent.click(nov28Toggle);
+    expect(nov28Toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(histView).queryByTestId('agent-history-card-sess-demo-multihost'),
+    ).not.toBeInTheDocument();
+
+    const searchInput = within(histView).getByTestId('agent-history-search-input');
+    fireEvent.change(searchInput, { target: { value: 'Canary' } });
+    expect(
+      await within(histView).findByTestId('agent-history-card-sess-demo-multihost'),
+    ).toBeInTheDocument();
+    expect(within(histView).getByTestId('agent-date-group-toggle-2026-11-28')).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+
+    fireEvent.click(within(histView).getByTestId('agent-history-search-clear-btn'));
+    await waitFor(() => {
+      expect(within(histView).getByTestId('agent-date-group-toggle-2026-11-28')).toHaveAttribute(
+        'aria-expanded',
+        'false',
+      );
+      expect(
+        within(histView).queryByTestId('agent-history-card-sess-demo-multihost'),
+      ).not.toBeInTheDocument();
+    });
+
+    for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
     }
   });
 });

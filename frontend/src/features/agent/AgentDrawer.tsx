@@ -219,6 +219,7 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
   const hasManualModelOverride = useAgentStoreSelector(store, (s) => s.hasManualModelOverride);
   const unreadCron = useAgentStoreSelector(store, (s) => s.unreadCronCount);
   const storeDrawerWidthPx = useAgentStoreSelector(store, (s) => s.drawerWidthPx);
+  const collapsedDateGroups = useAgentStoreSelector(store, (s) => s.collapsedDateGroups);
   const activeKey = queueKeyForSession(activeSessionId);
   const messages = useAgentStoreSelector(store, (s) => s.messagesBySession[activeKey] ?? EMPTY_MESSAGES);
   const truncatedNotice = useAgentStoreSelector(
@@ -455,6 +456,13 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     (err: string, targetSessionId?: string) => {
       const sid = targetSessionId !== undefined ? targetSessionId : activeSessionIdRef.current;
       store.setStreamError(sid, err);
+    },
+    [store],
+  );
+
+  const handleToggleDateGroup = useCallback(
+    (groupId: string) => {
+      store.toggleDateGroupCollapsed(groupId);
     },
     [store],
   );
@@ -2022,6 +2030,8 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
                 busySessionId={busyHistorySessionId}
                 errorMessage={historyError}
                 locale={locale}
+                collapsedDateGroups={collapsedDateGroups}
+                onToggleDateGroup={handleToggleDateGroup}
                 onDismissError={() => setHistoryError('')}
                 onSelectSession={(sid) => {
                   setHistoryError('');

@@ -3,6 +3,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { AgentDrawer } from '@/features/agent/AgentDrawer';
 import { AgentMessageList } from '@/features/agent/AgentMessageList';
+import {
+  COLLAPSED_DATE_GROUPS_STORAGE_KEY,
+  formatLocalDateKey,
+} from '@/features/agent/agentSessionStore';
 import { AgentWorkspacePanel } from '@/features/agent/AgentWorkspacePanel';
 import {
   isRepairDiffCardPart,
@@ -43,6 +47,7 @@ function expectBeforeInDom(first: Element, second: Element): void {
 describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    window.localStorage.removeItem(COLLAPSED_DATE_GROUPS_STORAGE_KEY);
   });
 
   it('preserves host-workbench default and FlowWorkspace while adding standalone AgentWorkspacePanel with sidebar', { timeout: 20000 }, async () => {
@@ -2252,5 +2257,46 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
       expect(onRefreshHosts).toHaveBeenCalledTimes(1);
     });
     settingsView.unmount();
+  });
+
+  it('showcases multi-day collapsible exact-date groups in standalone AgentWorkspacePanel sidebar with strict ASCII mono', async () => {
+    const now = new Date();
+    const todayKey = formatLocalDateKey(now);
+    const yesterdayKey = formatLocalDateKey(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1),
+    );
+
+    const { container } = render(
+      <AgentWorkspacePanel
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const sidebar = await screen.findByTestId('agent-session-sidebar');
+    await within(sidebar).findByTestId('agent-sidebar-group-pinned');
+    await within(sidebar).findByTestId(`agent-sidebar-group-${todayKey}`);
+    await within(sidebar).findByTestId(`agent-sidebar-group-${yesterdayKey}`);
+    await within(sidebar).findByTestId('agent-sidebar-group-2026-11-28');
+
+    const todayToggle = within(sidebar).getByTestId(`agent-date-group-toggle-${todayKey}`);
+    expect(todayToggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(todayToggle);
+    expect(todayToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(sidebar).queryByTestId('agent-sidebar-session-sess-demo-cron'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(sidebar).getByTestId(`agent-date-group-activity-${todayKey}`),
+    ).toHaveAttribute('data-activity-kind', 'unread');
+
+    fireEvent.click(todayToggle);
+    expect(todayToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(
+      within(sidebar).getByTestId('agent-sidebar-session-sess-demo-cron'),
+    ).toBeInTheDocument();
+
+    assertStrictAsciiMono(container);
   });
 });

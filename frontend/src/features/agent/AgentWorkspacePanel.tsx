@@ -91,6 +91,7 @@ function AgentWorkspacePanelInner({
   const runningRunsBySession = useAgentStoreSelector(store, (s) => s.runningRunsBySession);
   const unreadCronCount = useAgentStoreSelector(store, (s) => s.unreadCronCount);
   const sidebarCollapsed = useAgentStoreSelector(store, (s) => s.workspaceSidebarCollapsed);
+  const collapsedDateGroups = useAgentStoreSelector(store, (s) => s.collapsedDateGroups);
 
   const [selectedHostId, setSelectedHostId] = useState<string>('');
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -232,6 +233,13 @@ function AgentWorkspacePanelInner({
     setSelectedHostId('');
   }, []);
 
+  const handleToggleDateGroup = useCallback(
+    (groupId: string) => {
+      store.toggleDateGroupCollapsed(groupId);
+    },
+    [store],
+  );
+
   const toggleHostsAria = translateWithFallback(
     locale,
     'core.agent.convSidebar.toggleHostsAria',
@@ -295,6 +303,8 @@ function AgentWorkspacePanelInner({
           hosts={hosts}
           selectedHostId={selectedHostId}
           locale={locale}
+          collapsedDateGroups={collapsedDateGroups}
+          onToggleDateGroup={handleToggleDateGroup}
           onNewChat={handleSidebarNewChat}
           onCollapseDesktop={() => store.setWorkspaceSidebarCollapsed(true)}
           onSelectSession={handleSelectSession}
@@ -335,6 +345,8 @@ function AgentWorkspacePanelInner({
               selectedHostId={selectedHostId}
               locale={locale}
               isMobileOverlay={true}
+              collapsedDateGroups={collapsedDateGroups}
+              onToggleDateGroup={handleToggleDateGroup}
               onNewChat={handleSidebarNewChat}
               onCloseMobile={() => setMobileSidebarOpen(false)}
               onSelectSession={handleSelectSession}

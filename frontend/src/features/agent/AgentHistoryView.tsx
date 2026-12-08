@@ -11,16 +11,19 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Badge, Button, Input, ScrollArea, Separator } from '@/components/ui';
 import type { AgentSession, AgentSessionCategory } from '@/lib/agent-types';
 import type { HostRecord } from '@/lib/bridge';
 import { translate } from '@/lib/i18n';
+import { AgentDateGroupHeader } from './AgentDateGroupHeader';
 import {
-  formatSessionLocalTime,
+  formatSessionTimeInGroup,
   groupAgentSessions,
   isImeComposingKeyEvent,
-  type SessionTimeGroupKey,
+  useAgentSessionStore,
+  useAgentStoreSelector,
+  type SessionDateGroupKind,
 } from './agentSessionStore';
 
 export interface AgentHistoryViewProps {
@@ -36,6 +39,8 @@ export interface AgentHistoryViewProps {
   busySessionId?: string;
   errorMessage?: string;
   locale: string;
+  collapsedDateGroups?: Record<string, boolean>;
+  onToggleDateGroup?: (groupId: string) => void;
   onSelectSession: (sessionId: string) => void;
   onCategoryChange: (cat: 'all' | AgentSessionCategory) => void;
   onSearchChange: (q: string) => void;
@@ -50,21 +55,6 @@ export interface AgentHistoryViewProps {
   onDismissError?: () => void;
 }
 
-function groupHeadingLabel(key: SessionTimeGroupKey, locale: string): string {
-  switch (key) {
-    case 'pinned':
-      return translate(locale, 'agent.sidebar.groupPinned');
-    case 'today':
-      return translate(locale, 'core.agent.history.today');
-    case 'yesterday':
-      return translate(locale, 'agent.sidebar.groupYesterday');
-    case 'last7d':
-      return translate(locale, 'agent.sidebar.groupLast7d');
-    default:
-      return translate(locale, 'agent.sidebar.groupOlder');
-  }
-}
-
 export function AgentHistoryView({
   sessions,
   runningRunsBySession = {},
@@ -77,6 +67,8 @@ export function AgentHistoryView({
   busySessionId = '',
   errorMessage = '',
   locale,
+  collapsedDateGroups,
+  onToggleDateGroup,
   onSelectSession,
   onCategoryChange,
   onSearchChange,
@@ -90,12 +82,42 @@ export function AgentHistoryView({
   onDismissError,
 }: AgentHistoryViewProps): React.ReactElement {
   const t = (k: string) => translate(locale, k);
+  const store = useAgentSessionStore();
+  const storeCollapsedDateGroups = useAgentStoreSelector(store, (s) => s.collapsedDateGroups);
+  const effectiveCollapsedDateGroups = collapsedDateGroups ?? storeCollapsedDateGroups;
+  const trimmedSearch = searchQuery.trim();
+  const isSearchActive = trimmedSearch.length > 0;
   const [selectedId, setSelectedId] = useState(activeSessionId || sessions[0]?.id || '');
   const [renamingId, setRenamingId] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [renameOrigTitle, setRenameOrigTitle] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState('');
   const [notice, setNotice] = useState('');
+  const [searchCollapsedOverrides, setSearchCollapsedOverrides] = useState<Record<string, boolean>>(
+    {},
+  );
+
+  useEffect(() => {
+    setSearchCollapsedOverrides({});
+  }, [trimmedSearch]);
+
+  const handleToggleDateGroup = useCallback(
+    (groupId: string) => {
+      if (isSearchActive) {
+        setSearchCollapsedOverrides((prev) => ({
+          ...prev,
+          [groupId]: !prev[groupId],
+        }));
+        return;
+      }
+      if (onToggleDateGroup) {
+        onToggleDateGroup(groupId);
+      } else {
+        store.toggleDateGroupCollapsed(groupId);
+      }
+    },
+    [isSearchActive, onToggleDateGroup, store],
+  );
 
   useEffect(() => {
     if (activeSessionId) {
@@ -158,14 +180,14 @@ export function AgentHistoryView({
     setRenameOrigTitle('');
   };
 
-  const renderCard = (s: AgentSession) => {
+  const renderCard = (s: AgentSession, groupKind: SessionDateGroupKind) => {
     const isSel = s.id === targetSessionId;
     const isRenaming = renamingId === s.id;
     const isConfirmingDelete = confirmDeleteId === s.id;
     const showActions = isSel || isConfirmingDelete || isRenaming;
     const isBusy = busySessionId === s.id;
     const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
-    const localTime = formatSessionLocalTime(s.updatedAt || s.createdAt);
+    const localTime = formatSessionTimeInGroup(s.updatedAt || s.createdAt, groupKind);
 
     return (
       <div
@@ -277,9 +299,10 @@ export function AgentHistoryView({
 
         <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] text-[var(--rh-text-muted)]">
           <span className="flex items-center gap-1">
-            <span className="mono tnum">{localTime}</span>
+            {localTime && <span className="mono tnum">{localTime}</span>}
             <span>
-              · {s.messageCount} {t('core.agent.history.msgsUnit')}
+              {localTime ? '· ' : ''}
+              {s.messageCount} {t('core.agent.history.msgsUnit')}
             </span>
           </span>
           {s.hostIds.length > 0 && (
@@ -560,19 +583,35 @@ export function AgentHistoryView({
               {t('core.agent.history.empty')}
             </div>
           ) : (
-            grouped.map((grp, idx) => (
-              <div
-                key={grp.key}
-                className="flex flex-col gap-1.5"
-                data-testid={`agent-history-group-${grp.key}`}
-              >
-                {idx > 0 && <Separator />}
-                <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-[var(--rh-text-muted)]">
-                  {groupHeadingLabel(grp.key, locale)}
+            grouped.map((grp, idx) => {
+              const isCollapsed = isSearchActive
+                ? Boolean(searchCollapsedOverrides[grp.id])
+                : Boolean(effectiveCollapsedDateGroups[grp.id]);
+              const hasRunning = grp.items.some((s) =>
+                Boolean(runningRunsBySession[s.id] || s.activeRunId),
+              );
+              const hasUnread = grp.items.some((s) => Boolean(s.unread));
+              return (
+                <div
+                  key={grp.id}
+                  className="flex flex-col gap-1.5"
+                  data-testid={`agent-history-group-${grp.id}`}
+                  data-group-kind={grp.kind}
+                >
+                  {idx > 0 && <Separator />}
+                  <AgentDateGroupHeader
+                    group={grp}
+                    isCollapsed={isCollapsed}
+                    hasRunning={hasRunning}
+                    hasUnread={hasUnread}
+                    locale={locale}
+                    variant="history"
+                    onToggle={() => handleToggleDateGroup(grp.id)}
+                  />
+                  {!isCollapsed && grp.items.map((s) => renderCard(s, grp.kind))}
                 </div>
-                {grp.items.map(renderCard)}
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </ScrollArea>
