@@ -70,7 +70,10 @@ function AgentDateGroupHeaderImpl({
           <ChevronDownIcon className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
         )}
         {group.kind === 'pinned' && (
-          <PinIcon className="h-3 w-3 shrink-0 text-primary/80" aria-hidden="true" />
+          <PinIcon
+            className="h-3 w-3 shrink-0 text-[var(--rh-brand-text)] opacity-85"
+            aria-hidden="true"
+          />
         )}
         {group.kind === 'recent' && (
           <ClockIcon className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />

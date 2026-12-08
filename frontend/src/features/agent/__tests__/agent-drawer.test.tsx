@@ -1545,8 +1545,8 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
     expect(within(histView).getByTestId(`agent-date-group-divider-${todayKey}`)).toBeInTheDocument();
 
     const pinnedBtn = within(histView).getByTestId('agent-session-pin-btn-sess-demo-manual');
-    expect(pinnedBtn.classList.contains('text-primary')).toBe(true);
-    expect(pinnedBtn.classList.contains('opacity-80')).toBe(true);
+    expect(pinnedBtn.classList.contains('text-[var(--rh-brand-text)]')).toBe(true);
+    expect(pinnedBtn.classList.contains('opacity-85')).toBe(true);
     expect(pinnedBtn.classList.contains('pointer-events-none')).toBe(false);
 
     const unpinnedRecentPinBtn = within(recentGroup).getByTestId('agent-recent-pin-btn-sess-demo-cron');

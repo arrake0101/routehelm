@@ -1229,8 +1229,8 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     const pinnedGroup = within(sidebar).getByTestId('agent-sidebar-group-pinned');
     expect(within(pinnedGroup).getByTestId('agent-sidebar-session-sess-today')).toBeInTheDocument();
     const pinnedBtn = within(pinnedGroup).getByTestId('agent-session-pin-btn-sess-today');
-    expect(pinnedBtn.classList.contains('text-primary')).toBe(true);
-    expect(pinnedBtn.classList.contains('opacity-80')).toBe(true);
+    expect(pinnedBtn.classList.contains('text-[var(--rh-brand-text)]')).toBe(true);
+    expect(pinnedBtn.classList.contains('opacity-85')).toBe(true);
     expect(pinnedBtn.classList.contains('pointer-events-none')).toBe(false);
     expect(
       within(within(sidebar).getByTestId('agent-sidebar-group-recent')).getByTestId(

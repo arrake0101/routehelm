@@ -335,7 +335,7 @@ export function AgentHistoryView({
               }}
               className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-[var(--rh-bg-muted)] disabled:pointer-events-none disabled:opacity-40 ${
                 s.pinned
-                  ? 'text-primary opacity-80 hover:opacity-100'
+                  ? 'text-[var(--rh-brand-text)] opacity-85 hover:opacity-100'
                   : 'pointer-events-none text-[var(--rh-text-muted)] opacity-0 hover:text-[var(--rh-text-primary)] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
               }`}
             >
