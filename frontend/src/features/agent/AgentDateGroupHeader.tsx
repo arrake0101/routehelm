@@ -1,4 +1,4 @@
-import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
+import { ChevronDownIcon, ChevronRightIcon, ClockIcon, PinIcon } from 'lucide-react';
 import type * as React from 'react';
 import { memo } from 'react';
 import { translate } from '@/lib/i18n';
@@ -11,6 +11,7 @@ export interface AgentDateGroupHeaderProps {
   hasUnread: boolean;
   locale: string;
   variant?: 'sidebar' | 'history';
+  showTopDivider?: boolean;
   onToggle: () => void;
 }
 
@@ -18,6 +19,8 @@ function labelForDateGroup(group: SessionDateGroup, locale: string): string {
   switch (group.kind) {
     case 'pinned':
       return translate(locale, 'agent.sidebar.groupPinned');
+    case 'recent':
+      return translate(locale, 'agent.history.recent');
     case 'today':
       return translate(locale, 'core.agent.history.today');
     case 'yesterday':
@@ -36,6 +39,7 @@ function AgentDateGroupHeaderImpl({
   hasUnread,
   locale,
   variant = 'sidebar',
+  showTopDivider = false,
   onToggle,
 }: AgentDateGroupHeaderProps): React.ReactElement {
   const label = labelForDateGroup(group, locale);
@@ -48,7 +52,7 @@ function AgentDateGroupHeaderImpl({
     ? translate(locale, 'agent.sidebar.runningBadge')
     : translate(locale, 'core.agent.history.unreadBadge');
 
-  return (
+  const headerButton = (
     <button
       type="button"
       aria-expanded={!isCollapsed}
@@ -64,6 +68,12 @@ function AgentDateGroupHeaderImpl({
           <ChevronRightIcon className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
         ) : (
           <ChevronDownIcon className="h-3 w-3 shrink-0 opacity-75" aria-hidden="true" />
+        )}
+        {group.kind === 'pinned' && (
+          <PinIcon className="h-3 w-3 shrink-0 text-primary/80" aria-hidden="true" />
+        )}
+        {group.kind === 'recent' && (
+          <ClockIcon className="h-3 w-3 shrink-0 opacity-80" aria-hidden="true" />
         )}
         {group.kind === 'date' ? (
           <span className="mono tnum truncate">{label}</span>
@@ -100,6 +110,19 @@ function AgentDateGroupHeaderImpl({
       </span>
     </button>
   );
+
+  if (showTopDivider) {
+    return (
+      <div
+        data-testid={`agent-date-group-divider-${group.id}`}
+        className="mt-1 border-t border-border/50 pt-1.5"
+      >
+        {headerButton}
+      </div>
+    );
+  }
+
+  return headerButton;
 }
 
 export const AgentDateGroupHeader = memo(AgentDateGroupHeaderImpl);

@@ -2355,4 +2355,6 @@ export const zhCN: Record<string, string> = {
   'agent.hitl.batchExpandDetail': '查看详情',
   'agent.hitl.batchCollapseDetail': '收起详情',
   'agent.scroll.newOutput': '有新输出',
+  'agent.history.recent': '最近',
+  'agent.history.pinnedEmpty': '悬停会话点击图钉可置顶',
 };

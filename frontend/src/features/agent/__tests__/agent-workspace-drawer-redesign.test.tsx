@@ -24,6 +24,7 @@ import {
   formatSessionLocalTime,
   formatSessionTimeInGroup,
   groupAgentSessions,
+  RECENT_SESSION_LIMIT,
   SIDEBAR_COLLAPSED_STORAGE_KEY,
 } from '../agentSessionStore';
 import { HitlApprovalCard } from '../HitlApprovalCard';
@@ -87,7 +88,9 @@ afterEach(() => {
 });
 
 describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
-  it('groups sessions into Pinned -> Today -> Yesterday -> exact YYYY-MM-DD descending -> Unknown using local calendar dates', () => {
+  it('groups sessions into Pinned -> Recent (max 3) -> Today -> Yesterday -> exact YYYY-MM-DD descending -> Unknown using local calendar dates', () => {
+    expect(RECENT_SESSION_LIMIT).toBe(3);
+
     const now = new Date(2026, 11, 8, 14, 30, 0);
     const todayIso = new Date(2026, 11, 8, 9, 15, 0).toISOString();
     const yesterdayIso = new Date(2026, 11, 7, 18, 5, 0).toISOString();
@@ -97,23 +100,23 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     const prevYearPinnedIso = new Date(2025, 10, 1, 7, 45, 0).toISOString();
     const sameYearPinnedIso = new Date(2026, 10, 1, 7, 45, 0).toISOString();
 
-    const groups = groupAgentSessions(
-      [
-        makeSession({ id: 'nov28', updatedAt: nov28Iso }),
-        makeSession({ id: 'unknown-bad', createdAt: 'not-a-date', updatedAt: 'not-a-date' }),
-        makeSession({ id: 'today', updatedAt: todayIso }),
-        makeSession({ id: 'pinned-prev-year', pinned: true, updatedAt: prevYearPinnedIso }),
-        makeSession({ id: 'pinned-same-year', pinned: true, updatedAt: sameYearPinnedIso }),
-        makeSession({ id: 'dec05-early', updatedAt: dec05EarlyIso }),
-        makeSession({ id: 'dec05-late', updatedAt: dec05LateIso }),
-        makeSession({ id: 'yesterday', updatedAt: yesterdayIso }),
-        makeSession({ id: 'unknown-empty', createdAt: '', updatedAt: '' }),
-      ],
-      now,
-    );
+    const input = [
+      makeSession({ id: 'nov28', updatedAt: nov28Iso }),
+      makeSession({ id: 'unknown-bad', createdAt: 'not-a-date', updatedAt: 'not-a-date' }),
+      makeSession({ id: 'today', updatedAt: todayIso }),
+      makeSession({ id: 'pinned-prev-year', pinned: true, updatedAt: prevYearPinnedIso }),
+      makeSession({ id: 'pinned-same-year', pinned: true, updatedAt: sameYearPinnedIso }),
+      makeSession({ id: 'dec05-early', updatedAt: dec05EarlyIso }),
+      makeSession({ id: 'dec05-late', updatedAt: dec05LateIso }),
+      makeSession({ id: 'yesterday', updatedAt: yesterdayIso }),
+      makeSession({ id: 'unknown-empty', createdAt: '', updatedAt: '' }),
+    ];
+
+    const groups = groupAgentSessions(input, now);
 
     expect(groups.map((g) => ({ id: g.id, kind: g.kind, dateKey: g.dateKey }))).toEqual([
       { id: 'pinned', kind: 'pinned', dateKey: undefined },
+      { id: 'recent', kind: 'recent', dateKey: undefined },
       { id: '2026-12-08', kind: 'today', dateKey: '2026-12-08' },
       { id: '2026-12-07', kind: 'yesterday', dateKey: '2026-12-07' },
       { id: '2026-12-05', kind: 'date', dateKey: '2026-12-05' },
@@ -121,9 +124,38 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
       { id: 'unknown', kind: 'unknown', dateKey: undefined },
     ]);
     expect(groups[0].items.map((s) => s.id)).toEqual(['pinned-same-year', 'pinned-prev-year']);
-    expect(groups[1].items.map((s) => s.id)).toEqual(['today']);
-    expect(groups[3].items.map((s) => s.id)).toEqual(['dec05-late', 'dec05-early']);
-    expect(groups[5].items.map((s) => s.id)).toHaveLength(2);
+    expect(groups[1].items.map((s) => s.id)).toEqual(['today', 'yesterday', 'dec05-late']);
+    expect(groups[2].items.map((s) => s.id)).toEqual(['today']);
+    expect(groups[4].items.map((s) => s.id)).toEqual(['dec05-late', 'dec05-early']);
+    expect(groups[6].items.map((s) => s.id)).toHaveLength(2);
+
+    const noPinnedDefault = groupAgentSessions([makeSession({ id: 'only-today', updatedAt: todayIso })], now);
+    expect(noPinnedDefault.map((g) => ({ id: g.id, kind: g.kind, count: g.items.length }))).toEqual([
+      { id: 'pinned', kind: 'pinned', count: 0 },
+      { id: 'recent', kind: 'recent', count: 1 },
+      { id: '2026-12-08', kind: 'today', count: 1 },
+    ]);
+
+    const searchModeNoPinned = groupAgentSessions(
+      [makeSession({ id: 'only-today', updatedAt: todayIso })],
+      now,
+      { includeRecent: false, includeEmptyPinned: false },
+    );
+    expect(searchModeNoPinned.map((g) => g.kind)).toEqual(['today']);
+
+    const searchModeFull = groupAgentSessions(input, now, {
+      includeRecent: false,
+      includeEmptyPinned: false,
+    });
+    expect(searchModeFull.map((g) => g.kind)).toEqual([
+      'pinned',
+      'today',
+      'yesterday',
+      'date',
+      'date',
+      'unknown',
+    ]);
+    expect(groupAgentSessions([], now)).toEqual([]);
 
     const todayFormatted = formatSessionLocalTime(todayIso, now);
     expect(todayFormatted).toBe('09:15');
@@ -137,6 +169,9 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     expect(formatSessionTimeInGroup(todayIso, 'pinned', now)).toBe('09:15');
     expect(formatSessionTimeInGroup(sameYearPinnedIso, 'pinned', now)).toBe('11-01 07:45');
     expect(formatSessionTimeInGroup(prevYearPinnedIso, 'pinned', now)).toBe('2025-11-01 07:45');
+    expect(formatSessionTimeInGroup(todayIso, 'recent', now)).toBe('09:15');
+    expect(formatSessionTimeInGroup(yesterdayIso, 'recent', now)).toBe('12-07 18:05');
+    expect(formatSessionTimeInGroup(prevYearPinnedIso, 'recent', now)).toBe('2025-11-01 07:45');
     expect(formatSessionTimeInGroup('', 'unknown', now)).toBe('');
   });
 
@@ -1067,6 +1102,233 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
     expect(histNov28Toggle).toHaveAttribute('aria-expanded', 'true');
     expect(within(histView).getByTestId('agent-history-card-sess-nov28')).toBeInTheDocument();
     expect(sharedStore.getSnapshot().collapsedDateGroups['2026-11-28']).toBeUndefined();
+
+    for (const el of drawer.container.querySelectorAll('.mono, code, pre, kbd')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
+    }
+    drawer.unmount();
+  });
+
+  it('supports empty Pinned hint, Recent cap=3, 1-click hover Pin/Unpin with stopPropagation, search/archived hiding, single-row rename dedup, and pinned/recent collapse sync', async () => {
+    const now = new Date();
+    const todayKey = formatLocalDateKey(now);
+    const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 16, 20, 0);
+    const dec05Iso = new Date(2026, 11, 5, 11, 10, 0).toISOString();
+    const nov28Iso = new Date(2026, 10, 28, 18, 45, 0).toISOString();
+
+    let allItems: AgentSession[] = [
+      makeSession({
+        id: 'sess-today',
+        title: 'Today Active Audit',
+        pinned: false,
+        updatedAt: now.toISOString(),
+      }),
+      makeSession({
+        id: 'sess-yday',
+        title: 'Yesterday Relay Check',
+        pinned: false,
+        updatedAt: yesterdayDate.toISOString(),
+      }),
+      makeSession({
+        id: 'sess-dec05',
+        title: 'Dec05 Route Trace',
+        pinned: false,
+        updatedAt: dec05Iso,
+      }),
+      makeSession({
+        id: 'sess-nov28',
+        title: 'Nov28 Canary Rollout',
+        pinned: false,
+        updatedAt: nov28Iso,
+      }),
+      makeSession({
+        id: 'sess-archived',
+        title: 'Archived Backup Check',
+        pinned: false,
+        archived: true,
+        updatedAt: nov28Iso,
+      }),
+    ];
+
+    vi.spyOn(HostsApi, 'list').mockResolvedValue([makeHost()]);
+    vi.spyOn(AgentApi, 'listSessions').mockImplementation(async (f = {}) => {
+      const q = (f.query ?? '').trim().toLowerCase();
+      return allItems.filter((s) => {
+        if (Boolean(f.onlyArchived) !== Boolean(s.archived)) return false;
+        if (q && !s.title.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    });
+    const getSessionSpy = vi.spyOn(AgentApi, 'getSession').mockImplementation(async (sid) => {
+      const found = allItems.find((s) => s.id === sid) ?? allItems[0];
+      return { session: found, messages: [] };
+    });
+    const updateSpy = vi.spyOn(AgentApi, 'updateSession').mockImplementation(async (req) => {
+      allItems = allItems.map((s) =>
+        s.id === req.sessionId
+          ? {
+              ...s,
+              pinned: req.pinned ?? s.pinned,
+              archived: req.archived ?? s.archived,
+            }
+          : s,
+      );
+      return allItems.find((s) => s.id === req.sessionId)!;
+    });
+    const renameSpy = vi.spyOn(AgentApi, 'renameSession').mockImplementation(async (sid, title) => {
+      allItems = allItems.map((s) => (s.id === sid ? { ...s, title } : s));
+      return allItems.find((s) => s.id === sid)!;
+    });
+
+    const sharedStore = createAgentSessionStore();
+    const ws = render(
+      <TooltipProvider>
+        <AgentSessionStoreProvider store={sharedStore}>
+          <AgentWorkspacePanel
+            settings={defaultSettings()}
+            locale="zh-CN"
+            onOpenAgentSettings={vi.fn()}
+          />
+        </AgentSessionStoreProvider>
+      </TooltipProvider>,
+    );
+
+    const sidebar = await screen.findByTestId('agent-session-sidebar');
+    await within(sidebar).findByTestId('agent-sidebar-group-pinned');
+    expect(within(sidebar).getByTestId('agent-date-group-count-pinned').textContent).toBe('0');
+    expect(within(sidebar).getByTestId('agent-sidebar-pinned-empty').textContent).toContain(
+      '悬停会话点击图钉可置顶',
+    );
+
+    const recentGroup = within(sidebar).getByTestId('agent-sidebar-group-recent');
+    expect(within(sidebar).getByTestId('agent-date-group-count-recent').textContent).toBe('3');
+    expect(within(recentGroup).getByTestId('agent-recent-session-item-sess-today')).toBeInTheDocument();
+    expect(within(recentGroup).getByTestId('agent-recent-session-item-sess-yday')).toBeInTheDocument();
+    expect(within(recentGroup).getByTestId('agent-recent-session-item-sess-dec05')).toBeInTheDocument();
+    expect(within(recentGroup).queryByTestId('agent-recent-session-item-sess-nov28')).not.toBeInTheDocument();
+
+    expect(within(sidebar).getByTestId(`agent-date-group-divider-${todayKey}`)).toBeInTheDocument();
+    expect(within(sidebar).getByTestId('agent-sidebar-session-sess-today')).toBeInTheDocument();
+    expect(within(sidebar).getByTestId('agent-sidebar-session-sess-nov28')).toBeInTheDocument();
+
+    const unpinnedRecentPinBtn = within(sidebar).getByTestId('agent-recent-pin-btn-sess-today');
+    const unpinnedDatePinBtn = within(sidebar).getByTestId('agent-session-pin-btn-sess-today');
+    expect(unpinnedRecentPinBtn.classList.contains('pointer-events-none')).toBe(true);
+    expect(unpinnedRecentPinBtn.classList.contains('opacity-0')).toBe(true);
+    expect(unpinnedDatePinBtn.classList.contains('pointer-events-none')).toBe(true);
+
+    fireEvent.click(unpinnedRecentPinBtn);
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({ sessionId: 'sess-today', pinned: true });
+      expect(within(sidebar).getByTestId('agent-date-group-count-pinned').textContent).toBe('1');
+    });
+    expect(getSessionSpy).not.toHaveBeenCalled();
+    expect(within(sidebar).queryByTestId('agent-sidebar-pinned-empty')).not.toBeInTheDocument();
+
+    const pinnedGroup = within(sidebar).getByTestId('agent-sidebar-group-pinned');
+    expect(within(pinnedGroup).getByTestId('agent-sidebar-session-sess-today')).toBeInTheDocument();
+    const pinnedBtn = within(pinnedGroup).getByTestId('agent-session-pin-btn-sess-today');
+    expect(pinnedBtn.classList.contains('text-primary')).toBe(true);
+    expect(pinnedBtn.classList.contains('opacity-80')).toBe(true);
+    expect(pinnedBtn.classList.contains('pointer-events-none')).toBe(false);
+    expect(
+      within(within(sidebar).getByTestId('agent-sidebar-group-recent')).getByTestId(
+        'agent-recent-session-item-sess-nov28',
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(pinnedBtn);
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith({ sessionId: 'sess-today', pinned: false });
+      expect(within(sidebar).getByTestId('agent-date-group-count-pinned').textContent).toBe('0');
+    });
+    expect(getSessionSpy).not.toHaveBeenCalled();
+    expect(within(sidebar).getByTestId('agent-sidebar-pinned-empty')).toBeInTheDocument();
+
+    fireEvent.click(within(sidebar).getByTestId('agent-recent-session-menu-sess-today'));
+    fireEvent.click(await screen.findByTestId('agent-recent-action-rename-sess-today'));
+    const renameInputs = within(sidebar).getAllByLabelText('重命名会话标题');
+    expect(renameInputs).toHaveLength(1);
+    expect(within(sidebar).getByTestId('agent-recent-rename-input-sess-today')).toBeInTheDocument();
+    expect(
+      within(sidebar).queryByTestId('agent-sidebar-rename-input-sess-today'),
+    ).not.toBeInTheDocument();
+    fireEvent.change(renameInputs[0], { target: { value: 'Today Renamed Once' } });
+    fireEvent.keyDown(renameInputs[0], { key: 'Enter' });
+    await waitFor(() => {
+      expect(renameSpy).toHaveBeenCalledWith('sess-today', 'Today Renamed Once');
+    });
+
+    const searchInput = within(sidebar).getByTestId('agent-sidebar-search-input');
+    fireEvent.change(searchInput, { target: { value: 'Renamed Once' } });
+    await waitFor(() => {
+      expect(within(sidebar).queryByTestId('agent-sidebar-group-recent')).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId('agent-sidebar-group-pinned')).not.toBeInTheDocument();
+      expect(within(sidebar).getByTestId('agent-sidebar-session-sess-today')).toBeInTheDocument();
+    });
+    fireEvent.click(within(sidebar).getByTestId('agent-sidebar-search-clear-btn'));
+    await within(sidebar).findByTestId('agent-sidebar-group-recent');
+
+    fireEvent.click(within(sidebar).getByTestId('agent-sidebar-cat-archived'));
+    await waitFor(() => {
+      expect(within(sidebar).getByTestId('agent-sidebar-session-sess-archived')).toBeInTheDocument();
+      expect(within(sidebar).queryByTestId('agent-sidebar-group-recent')).not.toBeInTheDocument();
+      expect(within(sidebar).queryByTestId('agent-sidebar-group-pinned')).not.toBeInTheDocument();
+    });
+    fireEvent.click(within(sidebar).getByTestId('agent-sidebar-cat-all'));
+    await within(sidebar).findByTestId('agent-sidebar-group-recent');
+
+    const pinnedToggle = within(sidebar).getByTestId('agent-date-group-toggle-pinned');
+    const recentToggle = within(sidebar).getByTestId('agent-date-group-toggle-recent');
+    fireEvent.click(pinnedToggle);
+    fireEvent.click(recentToggle);
+    expect(pinnedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(recentToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(within(sidebar).queryByTestId('agent-sidebar-pinned-empty')).not.toBeInTheDocument();
+    expect(
+      within(sidebar).queryByTestId('agent-recent-session-item-sess-today'),
+    ).not.toBeInTheDocument();
+    expect(createAgentSessionStore().getSnapshot().collapsedDateGroups).toEqual({
+      pinned: true,
+      recent: true,
+    });
+
+    for (const el of ws.container.querySelectorAll('.mono, code, pre, kbd')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
+    }
+    ws.unmount();
+
+    const drawer = render(
+      <TooltipProvider>
+        <AgentSessionStoreProvider store={sharedStore}>
+          <AgentDrawer
+            open={true}
+            settings={defaultSettings()}
+            locale="zh-CN"
+            onClose={vi.fn()}
+            onOpenAgentSettings={vi.fn()}
+          />
+        </AgentSessionStoreProvider>
+      </TooltipProvider>,
+    );
+    fireEvent.click(await screen.findByTestId('agent-history-toggle-btn'));
+    const histView = await screen.findByTestId('agent-history-view');
+    const histPinnedToggle = await within(histView).findByTestId('agent-date-group-toggle-pinned');
+    const histRecentToggle = await within(histView).findByTestId('agent-date-group-toggle-recent');
+    expect(histPinnedToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(histRecentToggle).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(histPinnedToggle);
+    fireEvent.click(histRecentToggle);
+    expect(histPinnedToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(histRecentToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(within(histView).getByTestId('agent-history-pinned-empty')).toBeInTheDocument();
+    expect(
+      within(histView).getByTestId('agent-history-recent-item-sess-today'),
+    ).toBeInTheDocument();
+    expect(sharedStore.getSnapshot().collapsedDateGroups).toEqual({});
 
     for (const el of drawer.container.querySelectorAll('.mono, code, pre, kbd')) {
       expect(hasCjk(el.textContent || '')).toBe(false);

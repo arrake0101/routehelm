@@ -23,6 +23,7 @@ import {
   isImeComposingKeyEvent,
   useAgentSessionStore,
   useAgentStoreSelector,
+  type SessionDateGroup,
   type SessionDateGroupKind,
 } from './agentSessionStore';
 
@@ -88,10 +89,10 @@ export function AgentHistoryView({
   const trimmedSearch = searchQuery.trim();
   const isSearchActive = trimmedSearch.length > 0;
   const [selectedId, setSelectedId] = useState(activeSessionId || sessions[0]?.id || '');
-  const [renamingId, setRenamingId] = useState('');
+  const [editingRowKey, setEditingRowKey] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [renameOrigTitle, setRenameOrigTitle] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const [confirmDeleteRowKey, setConfirmDeleteRowKey] = useState('');
   const [notice, setNotice] = useState('');
   const [searchCollapsedOverrides, setSearchCollapsedOverrides] = useState<Record<string, boolean>>(
     {},
@@ -149,7 +150,17 @@ export function AgentHistoryView({
     return map;
   }, [hosts]);
 
-  const grouped = useMemo(() => groupAgentSessions(sessions), [sessions]);
+  const hideQuickAccess = isSearchActive || showArchived;
+  const grouped = useMemo(
+    () =>
+      groupAgentSessions(sessions, new Date(), {
+        includeRecent: !hideQuickAccess,
+        includeEmptyPinned: !hideQuickAccess,
+      }),
+    [sessions, hideQuickAccess],
+  );
+  const isQuickAccessGroup = (kind: SessionDateGroupKind): boolean =>
+    kind === 'pinned' || kind === 'recent';
 
   const catLabel = (cat: AgentSessionCategory) => {
     switch (cat) {
@@ -171,28 +182,34 @@ export function AgentHistoryView({
     if (trimmed && trimmed !== renameOrigTitle) {
       onRename(sid, trimmed);
     }
-    setRenamingId('');
+    setEditingRowKey('');
   };
 
   const cancelCardRename = () => {
-    setRenamingId('');
+    setEditingRowKey('');
     setRenameDraft('');
     setRenameOrigTitle('');
   };
 
-  const renderCard = (s: AgentSession, groupKind: SessionDateGroupKind) => {
+  const renderCard = (s: AgentSession, grp: SessionDateGroup) => {
+    const isRecent = grp.kind === 'recent';
+    const rowKey = `${grp.id}:${s.id}`;
     const isSel = s.id === targetSessionId;
-    const isRenaming = renamingId === s.id;
-    const isConfirmingDelete = confirmDeleteId === s.id;
+    const isRenaming = editingRowKey === rowKey;
+    const isConfirmingDelete = confirmDeleteRowKey === rowKey;
     const showActions = isSel || isConfirmingDelete || isRenaming;
     const isBusy = busySessionId === s.id;
     const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
-    const localTime = formatSessionTimeInGroup(s.updatedAt || s.createdAt, groupKind);
+    const localTime = formatSessionTimeInGroup(s.updatedAt || s.createdAt, grp.kind);
+    const pinLabel = s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin');
+    const pinBtnTestId = isRecent
+      ? `agent-recent-pin-btn-${s.id}`
+      : `agent-session-pin-btn-${s.id}`;
 
     return (
       <div
-        key={s.id}
-        data-testid={`agent-history-card-${s.id}`}
+        key={rowKey}
+        data-testid={isRecent ? `agent-history-recent-item-${s.id}` : `agent-history-card-${s.id}`}
         onClick={() => {
           if (isRenaming || isConfirmingDelete) return;
           setSelectedId(s.id);
@@ -214,7 +231,11 @@ export function AgentHistoryView({
                 autoFocus
                 disabled={isBusy}
                 aria-label={t('core.agent.history.renameInputLabel')}
-                data-testid={`agent-history-rename-input-${s.id}`}
+                data-testid={
+                  isRecent
+                    ? `agent-history-recent-rename-input-${s.id}`
+                    : `agent-history-rename-input-${s.id}`
+                }
                 value={renameDraft}
                 onChange={(e) => setRenameDraft(e.target.value)}
                 onBlur={() => commitCardRename(s.id)}
@@ -248,7 +269,11 @@ export function AgentHistoryView({
                 variant="ghost"
                 disabled={isBusy}
                 aria-label={t('core.agent.drawer.cancelRename')}
-                data-testid={`agent-history-rename-cancel-${s.id}`}
+                data-testid={
+                  isRecent
+                    ? `agent-history-recent-rename-cancel-${s.id}`
+                    : `agent-history-rename-cancel-${s.id}`
+                }
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={cancelCardRename}
                 className="h-6 w-6 shrink-0"
@@ -274,7 +299,9 @@ export function AgentHistoryView({
             {isRunning && (
               <Badge
                 variant="agent"
-                data-testid={`agent-history-running-${s.id}`}
+                data-testid={
+                  isRecent ? `agent-history-recent-running-${s.id}` : `agent-history-running-${s.id}`
+                }
                 className="gap-1"
               >
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[var(--rh-agent)]" />
@@ -284,16 +311,39 @@ export function AgentHistoryView({
             {s.parentSessionId && (
               <Badge
                 variant="neutral"
-                data-testid={`agent-history-fork-${s.id}`}
+                data-testid={
+                  isRecent ? `agent-history-recent-fork-${s.id}` : `agent-history-fork-${s.id}`
+                }
                 className="gap-0.5"
               >
                 <GitForkIcon className="h-2.5 w-2.5" aria-hidden="true" />
                 <span>{t('agent.sidebar.forkedBadge')}</span>
               </Badge>
             )}
-            {s.pinned && <Badge variant="agent">{t('core.agent.history.pin')}</Badge>}
             {s.unread && <Badge variant="warning">{t('core.agent.history.unreadBadge')}</Badge>}
             <Badge variant="neutral">{catLabel(s.category)}</Badge>
+            <button
+              type="button"
+              disabled={isBusy}
+              aria-label={pinLabel}
+              title={pinLabel}
+              data-testid={pinBtnTestId}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isBusy) return;
+                onPinToggle(s);
+              }}
+              className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-[var(--rh-bg-muted)] disabled:pointer-events-none disabled:opacity-40 ${
+                s.pinned
+                  ? 'text-primary opacity-80 hover:opacity-100'
+                  : 'pointer-events-none text-[var(--rh-text-muted)] opacity-0 hover:text-[var(--rh-text-primary)] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
+              }`}
+            >
+              <PinIcon
+                className={s.pinned ? 'h-3 w-3 fill-current' : 'h-3 w-3'}
+                aria-hidden="true"
+              />
+            </button>
           </div>
         </div>
 
@@ -326,7 +376,9 @@ export function AgentHistoryView({
                 size="xs"
                 variant="ghost"
                 aria-label={`${t('core.agent.history.jumpBack')} ${s.id}`}
-                data-testid={`agent-history-jump-${s.id}`}
+                data-testid={
+                  isRecent ? `agent-history-recent-jump-${s.id}` : `agent-history-jump-${s.id}`
+                }
                 onClick={() => {
                   void Promise.resolve(onJumpBack(s)).then((warn) => {
                     if (warn) setNotice(warn);
@@ -342,22 +394,28 @@ export function AgentHistoryView({
               size="xs"
               variant="ghost"
               disabled={isBusy}
-              aria-label={`${s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')} ${s.id}`}
-              data-testid={`agent-history-pin-${s.id}`}
+              aria-label={`${pinLabel} ${s.id}`}
+              data-testid={
+                isRecent ? `agent-history-recent-pin-${s.id}` : `agent-history-pin-${s.id}`
+              }
               onClick={() => onPinToggle(s)}
               className="h-5 px-1.5 text-[10.5px]"
             >
               <PinIcon className="h-3 w-3" />
-              {s.pinned ? t('core.agent.history.unpin') : t('core.agent.history.pin')}
+              {pinLabel}
             </Button>
             <Button
               size="xs"
               variant="ghost"
               disabled={isBusy}
               aria-label={`${t('core.agent.history.rename')} ${s.id}`}
-              data-testid={`agent-history-rename-btn-${s.id}`}
+              data-testid={
+                isRecent
+                  ? `agent-history-recent-rename-btn-${s.id}`
+                  : `agent-history-rename-btn-${s.id}`
+              }
               onClick={() => {
-                setRenamingId(s.id);
+                setEditingRowKey(rowKey);
                 setRenameDraft(s.title);
                 setRenameOrigTitle(s.title);
               }}
@@ -371,7 +429,9 @@ export function AgentHistoryView({
               variant="ghost"
               disabled={isBusy}
               aria-label={`${s.archived ? t('core.agent.history.unarchive') : t('core.agent.history.archive')} ${s.id}`}
-              data-testid={`agent-history-archive-${s.id}`}
+              data-testid={
+                isRecent ? `agent-history-recent-archive-${s.id}` : `agent-history-archive-${s.id}`
+              }
               onClick={() => onArchiveToggle(s)}
               className="h-5 px-1.5 text-[10.5px]"
             >
@@ -388,9 +448,13 @@ export function AgentHistoryView({
                   variant="danger"
                   disabled={isBusy}
                   aria-label={`${t('core.agent.history.confirmDelete')} ${s.id}`}
-                  data-testid={`agent-history-delete-confirm-${s.id}`}
+                  data-testid={
+                    isRecent
+                      ? `agent-history-recent-delete-confirm-${s.id}`
+                      : `agent-history-delete-confirm-${s.id}`
+                  }
                   onClick={() => {
-                    setConfirmDeleteId('');
+                    setConfirmDeleteRowKey('');
                     onDelete(s.id);
                   }}
                   className="h-5 px-1.5 text-[10.5px]"
@@ -401,7 +465,7 @@ export function AgentHistoryView({
                   size="xs"
                   variant="ghost"
                   aria-label={`${t('core.agent.history.cancelDelete')} ${s.id}`}
-                  onClick={() => setConfirmDeleteId('')}
+                  onClick={() => setConfirmDeleteRowKey('')}
                   className="h-5 px-1.5 text-[10.5px]"
                 >
                   {t('core.agent.history.cancelDelete')}
@@ -413,7 +477,13 @@ export function AgentHistoryView({
                   size="xs"
                   variant="ghost"
                   aria-label={`${t('core.agent.history.exportMd')} ${s.id}`}
-                  data-testid={isSel ? 'agent-history-export-md' : `agent-history-export-md-${s.id}`}
+                  data-testid={
+                    isRecent
+                      ? `agent-history-recent-export-md-${s.id}`
+                      : isSel
+                        ? 'agent-history-export-md'
+                        : `agent-history-export-md-${s.id}`
+                  }
                   onClick={() => void onExport(s.id, 'md')}
                   className="h-5 px-1.5 text-[10.5px]"
                 >
@@ -425,7 +495,11 @@ export function AgentHistoryView({
                   variant="ghost"
                   aria-label={`${t('core.agent.history.exportJson')} ${s.id}`}
                   data-testid={
-                    isSel ? 'agent-history-export-json' : `agent-history-export-json-${s.id}`
+                    isRecent
+                      ? `agent-history-recent-export-json-${s.id}`
+                      : isSel
+                        ? 'agent-history-export-json'
+                        : `agent-history-export-json-${s.id}`
                   }
                   onClick={() => void onExport(s.id, 'json')}
                   className="h-5 px-1.5 text-[10.5px]"
@@ -436,8 +510,14 @@ export function AgentHistoryView({
                   size="xs"
                   variant="ghost"
                   aria-label={`${t('core.agent.history.delete')} ${s.id}`}
-                  data-testid={isSel ? 'agent-history-delete-btn' : `agent-history-delete-${s.id}`}
-                  onClick={() => setConfirmDeleteId(s.id)}
+                  data-testid={
+                    isRecent
+                      ? `agent-history-recent-delete-${s.id}`
+                      : isSel
+                        ? 'agent-history-delete-btn'
+                        : `agent-history-delete-${s.id}`
+                  }
+                  onClick={() => setConfirmDeleteRowKey(rowKey)}
                   className="h-5 px-1.5 text-[10.5px] text-[var(--rh-danger)] hover:bg-[var(--rh-danger-soft)]"
                 >
                   <Trash2Icon className="h-3 w-3" />
@@ -591,6 +671,11 @@ export function AgentHistoryView({
                 Boolean(runningRunsBySession[s.id] || s.activeRunId),
               );
               const hasUnread = grp.items.some((s) => Boolean(s.unread));
+              const prevIsQuickAccess = idx > 0 && isQuickAccessGroup(grouped[idx - 1].kind);
+              const curIsQuickAccess = isQuickAccessGroup(grp.kind);
+              const showTopDivider = idx > 0 && !curIsQuickAccess && prevIsQuickAccess;
+              const showSeparator =
+                idx > 0 && !showTopDivider && !(curIsQuickAccess && prevIsQuickAccess);
               return (
                 <div
                   key={grp.id}
@@ -598,7 +683,7 @@ export function AgentHistoryView({
                   data-testid={`agent-history-group-${grp.id}`}
                   data-group-kind={grp.kind}
                 >
-                  {idx > 0 && <Separator />}
+                  {showSeparator && <Separator />}
                   <AgentDateGroupHeader
                     group={grp}
                     isCollapsed={isCollapsed}
@@ -606,9 +691,21 @@ export function AgentHistoryView({
                     hasUnread={hasUnread}
                     locale={locale}
                     variant="history"
+                    showTopDivider={showTopDivider}
                     onToggle={() => handleToggleDateGroup(grp.id)}
                   />
-                  {!isCollapsed && grp.items.map((s) => renderCard(s, grp.kind))}
+                  {!isCollapsed &&
+                    (grp.kind === 'pinned' && grp.items.length === 0 ? (
+                      <div
+                        data-testid="agent-history-pinned-empty"
+                        title={t('agent.history.pinnedEmpty')}
+                        className="truncate rounded-[var(--rh-radius-sm)] px-2 py-1.5 text-[11px] text-[var(--rh-text-muted)]"
+                      >
+                        {t('agent.history.pinnedEmpty')}
+                      </div>
+                    ) : (
+                      grp.items.map((s) => renderCard(s, grp))
+                    ))}
                 </div>
               );
             })

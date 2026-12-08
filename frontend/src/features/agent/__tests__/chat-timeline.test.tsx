@@ -1324,7 +1324,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
 
     // Open history and load session
     fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
-    fireEvent.click(await screen.findByText('节点排障会话'));
+    fireEvent.click(await screen.findByTestId('agent-history-card-sess-fork-1'));
     const forkBtn = await screen.findByTestId('agent-msg-fork-m-a-1');
 
     // Click Fork -> MUST open ConfirmDialog first without calling forkSession!

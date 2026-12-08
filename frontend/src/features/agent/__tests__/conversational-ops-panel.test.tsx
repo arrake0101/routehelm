@@ -2276,9 +2276,27 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
 
     const sidebar = await screen.findByTestId('agent-session-sidebar');
     await within(sidebar).findByTestId('agent-sidebar-group-pinned');
+    await within(sidebar).findByTestId('agent-sidebar-group-recent');
     await within(sidebar).findByTestId(`agent-sidebar-group-${todayKey}`);
     await within(sidebar).findByTestId(`agent-sidebar-group-${yesterdayKey}`);
     await within(sidebar).findByTestId('agent-sidebar-group-2026-11-28');
+    expect(
+      Number(within(sidebar).getByTestId('agent-date-group-count-recent').textContent),
+    ).toBeLessThanOrEqual(3);
+    expect(within(sidebar).getByTestId(`agent-date-group-divider-${todayKey}`)).toBeInTheDocument();
+
+    const recentToggle = within(sidebar).getByTestId('agent-date-group-toggle-recent');
+    expect(recentToggle).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(recentToggle);
+    expect(recentToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(sidebar).queryByTestId('agent-recent-session-item-sess-demo-cron'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(sidebar).getByTestId('agent-sidebar-session-sess-demo-cron'),
+    ).toBeInTheDocument();
+    fireEvent.click(recentToggle);
+    expect(recentToggle).toHaveAttribute('aria-expanded', 'true');
 
     const todayToggle = within(sidebar).getByTestId(`agent-date-group-toggle-${todayKey}`);
     expect(todayToggle).toHaveAttribute('aria-expanded', 'true');

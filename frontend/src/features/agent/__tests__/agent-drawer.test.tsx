@@ -1518,4 +1518,98 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
       expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
     }
   });
+
+  it('supports Pinned + Recent quick-access, 1-click hover Pin/Unpin without opening session, single-row rename dedup, and en-US zero-CJK in AgentHistoryView', async () => {
+    const todayKey = formatLocalDateKey(new Date());
+    const { container } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('agent-history-toggle-btn'));
+    const histView = await screen.findByTestId('agent-history-view');
+
+    await within(histView).findByTestId('agent-history-group-pinned');
+    const recentGroup = await within(histView).findByTestId('agent-history-group-recent');
+    expect(within(histView).getByTestId('agent-date-group-toggle-recent').textContent).toContain(
+      'Recent',
+    );
+    expect(Number(within(histView).getByTestId('agent-date-group-count-recent').textContent)).toBeLessThanOrEqual(
+      3,
+    );
+    expect(within(histView).getByTestId(`agent-date-group-divider-${todayKey}`)).toBeInTheDocument();
+
+    const pinnedBtn = within(histView).getByTestId('agent-session-pin-btn-sess-demo-manual');
+    expect(pinnedBtn.classList.contains('text-primary')).toBe(true);
+    expect(pinnedBtn.classList.contains('opacity-80')).toBe(true);
+    expect(pinnedBtn.classList.contains('pointer-events-none')).toBe(false);
+
+    const unpinnedRecentPinBtn = within(recentGroup).getByTestId('agent-recent-pin-btn-sess-demo-cron');
+    expect(unpinnedRecentPinBtn.classList.contains('pointer-events-none')).toBe(true);
+    expect(unpinnedRecentPinBtn.classList.contains('opacity-0')).toBe(true);
+
+    fireEvent.click(unpinnedRecentPinBtn);
+    await waitFor(() => {
+      const pinnedGrp = within(histView).getByTestId('agent-history-group-pinned');
+      expect(within(pinnedGrp).getByTestId('agent-history-card-sess-demo-cron')).toBeInTheDocument();
+    });
+    expect(screen.getByTestId('agent-history-view')).toBeInTheDocument();
+
+    fireEvent.click(within(histView).getByTestId('agent-session-pin-btn-sess-demo-cron'));
+    await waitFor(() => {
+      expect(
+        within(within(histView).getByTestId('agent-history-group-pinned')).queryByTestId(
+          'agent-history-card-sess-demo-cron',
+        ),
+      ).not.toBeInTheDocument();
+    });
+    fireEvent.click(within(histView).getByTestId('agent-session-pin-btn-sess-demo-manual'));
+    await waitFor(() => {
+      expect(within(histView).getByTestId('agent-history-pinned-empty').textContent).toContain(
+        'Hover a chat and click the pin to keep it here',
+      );
+    });
+    expect(screen.getByTestId('agent-history-view')).toBeInTheDocument();
+
+    fireEvent.click(within(histView).getByTestId('agent-history-recent-rename-btn-sess-demo-cron'));
+    const renameInputs = within(histView).getAllByLabelText('Rename session title');
+    expect(renameInputs).toHaveLength(1);
+    expect(
+      within(histView).getByTestId('agent-history-recent-rename-input-sess-demo-cron'),
+    ).toBeInTheDocument();
+    expect(
+      within(histView).queryByTestId('agent-history-rename-input-sess-demo-cron'),
+    ).not.toBeInTheDocument();
+    fireEvent.keyDown(renameInputs[0], { key: 'Escape' });
+
+    fireEvent.change(within(histView).getByTestId('agent-history-search-input'), {
+      target: { value: 'Canary' },
+    });
+    await waitFor(() => {
+      expect(within(histView).queryByTestId('agent-history-group-recent')).not.toBeInTheDocument();
+      expect(within(histView).queryByTestId('agent-history-group-pinned')).not.toBeInTheDocument();
+    });
+    fireEvent.click(within(histView).getByTestId('agent-history-search-clear-btn'));
+    await within(histView).findByTestId('agent-history-group-recent');
+
+    fireEvent.click(within(histView).getByTestId('agent-session-pin-btn-sess-demo-manual'));
+    await waitFor(() => {
+      expect(
+        within(within(histView).getByTestId('agent-history-group-pinned')).getByTestId(
+          'agent-history-card-sess-demo-manual',
+        ),
+      ).toBeInTheDocument();
+    });
+
+    expect(hasCjk(histView.textContent || '')).toBe(false);
+    for (const el of container.querySelectorAll('.mono, code, pre, kbd')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+      expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
+    }
+  });
 });

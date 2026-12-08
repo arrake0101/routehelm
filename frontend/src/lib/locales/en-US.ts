@@ -2355,4 +2355,6 @@ export const enUS: Record<string, string> = {
   'agent.hitl.batchExpandDetail': 'Details',
   'agent.hitl.batchCollapseDetail': 'Hide',
   'agent.scroll.newOutput': 'New output',
+  'agent.history.recent': 'Recent',
+  'agent.history.pinnedEmpty': 'Hover a chat and click the pin to keep it here',
 };

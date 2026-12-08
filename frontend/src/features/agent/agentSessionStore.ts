@@ -9,7 +9,13 @@ import type { HostRecord } from '@/lib/bridge';
 import type { AgentQueuedPrompt } from './AgentComposer';
 import { NEW_CHAT_QUEUE_KEY } from './agentDrawerHelpers';
 
-export type SessionDateGroupKind = 'pinned' | 'today' | 'yesterday' | 'date' | 'unknown';
+export type SessionDateGroupKind =
+  | 'pinned'
+  | 'recent'
+  | 'today'
+  | 'yesterday'
+  | 'date'
+  | 'unknown';
 
 export interface SessionDateGroup {
   id: string;
@@ -17,6 +23,14 @@ export interface SessionDateGroup {
   dateKey?: string;
   items: AgentSession[];
 }
+
+export interface GroupAgentSessionsOptions {
+  includeRecent?: boolean;
+  includeEmptyPinned?: boolean;
+  recentLimit?: number;
+}
+
+export const RECENT_SESSION_LIMIT = 3;
 
 export interface TruncatedNoticeState {
   sessionId: string;
@@ -150,8 +164,16 @@ function parseSessionDate(s: AgentSession): Date | null {
 export function groupAgentSessions(
   sessions: AgentSession[],
   now: Date = new Date(),
+  options: GroupAgentSessionsOptions = {},
 ): SessionDateGroup[] {
+  if (sessions.length === 0) return [];
+
+  const includeRecent = options.includeRecent ?? true;
+  const includeEmptyPinned = options.includeEmptyPinned ?? true;
+  const recentLimit = Math.max(0, Math.floor(options.recentLimit ?? RECENT_SESSION_LIMIT));
+
   const pinned: AgentSession[] = [];
+  const nonPinned: AgentSession[] = [];
   const today: AgentSession[] = [];
   const yesterday: AgentSession[] = [];
   const byDate = new Map<string, AgentSession[]>();
@@ -181,6 +203,7 @@ export function groupAgentSessions(
       pinned.push(s);
       continue;
     }
+    nonPinned.push(s);
     const parsed = parseSessionDate(s);
     if (!parsed) {
       unknown.push(s);
@@ -202,8 +225,15 @@ export function groupAgentSessions(
   }
 
   const groups: SessionDateGroup[] = [];
-  if (pinned.length > 0) {
+  if (pinned.length > 0 || includeEmptyPinned) {
     groups.push({ id: 'pinned', kind: 'pinned', items: pinned });
+  }
+  if (includeRecent && recentLimit > 0 && nonPinned.length > 0) {
+    groups.push({
+      id: 'recent',
+      kind: 'recent',
+      items: nonPinned.slice(0, recentLimit),
+    });
   }
   if (today.length > 0) {
     groups.push({ id: todayDateKey, kind: 'today', dateKey: todayDateKey, items: today });

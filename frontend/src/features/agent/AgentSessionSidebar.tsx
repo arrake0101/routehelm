@@ -40,6 +40,7 @@ import {
   isImeComposingKeyEvent,
   useAgentSessionStore,
   useAgentStoreSelector,
+  type SessionDateGroupKind,
 } from './agentSessionStore';
 
 export interface AgentSessionSidebarProps {
@@ -165,10 +166,10 @@ function AgentSessionSidebarImpl({
   const effectiveCollapsedDateGroups = collapsedDateGroups ?? storeCollapsedDateGroups;
   const trimmedSearch = searchQuery.trim();
   const isSearchActive = trimmedSearch.length > 0;
-  const [renamingId, setRenamingId] = useState('');
+  const [editingRowKey, setEditingRowKey] = useState('');
   const [renameDraft, setRenameDraft] = useState('');
   const [renameOrigTitle, setRenameOrigTitle] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState('');
+  const [confirmDeleteRowKey, setConfirmDeleteRowKey] = useState('');
   const [hostsExpanded, setHostsExpanded] = useState(true);
   const [searchCollapsedOverrides, setSearchCollapsedOverrides] = useState<Record<string, boolean>>(
     {},
@@ -196,7 +197,17 @@ function AgentSessionSidebarImpl({
     [isSearchActive, onToggleDateGroup, store],
   );
 
-  const groups = useMemo(() => groupAgentSessions(sessions), [sessions]);
+  const hideQuickAccess = isSearchActive || showArchived;
+  const groups = useMemo(
+    () =>
+      groupAgentSessions(sessions, new Date(), {
+        includeRecent: !hideQuickAccess,
+        includeEmptyPinned: !hideQuickAccess,
+      }),
+    [sessions, hideQuickAccess],
+  );
+  const isQuickAccessGroup = (kind: SessionDateGroupKind): boolean =>
+    kind === 'pinned' || kind === 'recent';
 
   const categories: Array<{ id: 'all' | AgentSessionCategory; label: string; count?: number }> = [
     { id: 'all', label: t('core.agent.history.catAll') },
@@ -222,11 +233,11 @@ function AgentSessionSidebarImpl({
     if (trimmed && trimmed !== renameOrigTitle) {
       onRename(sid, trimmed);
     }
-    setRenamingId('');
+    setEditingRowKey('');
   };
 
   const cancelInlineRename = () => {
-    setRenamingId('');
+    setEditingRowKey('');
     setRenameDraft('');
     setRenameOrigTitle('');
   };
@@ -392,7 +403,7 @@ function AgentSessionSidebarImpl({
             {t('core.agent.history.empty')}
           </div>
         ) : (
-          groups.map((grp) => {
+          groups.map((grp, idx) => {
             const isCollapsed = isSearchActive
               ? Boolean(searchCollapsedOverrides[grp.id])
               : Boolean(effectiveCollapsedDateGroups[grp.id]);
@@ -400,6 +411,9 @@ function AgentSessionSidebarImpl({
               Boolean(runningRunsBySession[s.id] || s.activeRunId),
             );
             const hasUnread = grp.items.some((s) => Boolean(s.unread));
+            const showTopDivider =
+              idx > 0 && !isQuickAccessGroup(grp.kind) && isQuickAccessGroup(groups[idx - 1].kind);
+            const isRecent = grp.kind === 'recent';
             return (
               <div
                 key={grp.id}
@@ -414,283 +428,364 @@ function AgentSessionSidebarImpl({
                   hasUnread={hasUnread}
                   locale={locale}
                   variant="sidebar"
+                  showTopDivider={showTopDivider}
                   onToggle={() => handleToggleDateGroup(grp.id)}
                 />
                 {!isCollapsed &&
-                  grp.items.map((s) => {
-                    const isActive = s.id === activeSessionId;
-                    const isLoading = loadingSessionId === s.id;
-                    const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
-                    const isRenaming = renamingId === s.id;
-                    const isConfirmingDelete = confirmDeleteId === s.id;
-                    const isBusy = busySessionId === s.id;
-                    const timeLabel = formatSessionTimeInGroup(s.updatedAt || s.createdAt, grp.kind);
-
-                if (isRenaming) {
-                  return (
+                  (grp.kind === 'pinned' && grp.items.length === 0 ? (
                     <div
-                      key={s.id}
-                      data-testid={`agent-sidebar-session-${s.id}`}
-                      className="flex items-center gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-1"
+                      data-testid="agent-sidebar-pinned-empty"
+                      title={t('agent.history.pinnedEmpty')}
+                      className="truncate px-2 py-1 text-[11px] text-[var(--rh-text-muted)]"
                     >
-                      <Input
-                        autoFocus
-                        disabled={isBusy}
-                        aria-label={t('core.agent.history.renameInputLabel')}
-                        data-testid={`agent-sidebar-rename-input-${s.id}`}
-                        value={renameDraft}
-                        onChange={(e) => setRenameDraft(e.target.value)}
-                        onBlur={() => commitInlineRename(s.id)}
-                        onKeyDown={(e) => {
-                          if (isImeComposingKeyEvent(e)) return;
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            commitInlineRename(s.id);
-                          } else if (e.key === 'Escape') {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            cancelInlineRename();
-                          }
-                        }}
-                        className="h-6 min-w-0 flex-1 px-1.5 text-[11.5px]"
-                      />
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        disabled={isBusy}
-                        aria-label={`${t('core.agent.history.saveRename')} ${s.id}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => commitInlineRename(s.id)}
-                        className="h-6 w-6 shrink-0 text-[var(--rh-success)]"
-                      >
-                        <CheckIcon className="h-3 w-3" aria-hidden="true" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        disabled={isBusy}
-                        aria-label={t('core.agent.drawer.cancelRename')}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={cancelInlineRename}
-                        className="h-6 w-6 shrink-0"
-                      >
-                        <XIcon className="h-3 w-3" aria-hidden="true" />
-                      </Button>
+                      {t('agent.history.pinnedEmpty')}
                     </div>
-                  );
-                }
+                  ) : (
+                    grp.items.map((s) => {
+                      const rowKey = `${grp.id}:${s.id}`;
+                      const isActive = s.id === activeSessionId;
+                      const isLoading = loadingSessionId === s.id;
+                      const isRunning = Boolean(runningRunsBySession[s.id] || s.activeRunId);
+                      const isRenaming = editingRowKey === rowKey;
+                      const isConfirmingDelete = confirmDeleteRowKey === rowKey;
+                      const isBusy = busySessionId === s.id;
+                      const timeLabel = formatSessionTimeInGroup(s.updatedAt || s.createdAt, grp.kind);
+                      const rowTestId = isRecent
+                        ? `agent-recent-session-item-${s.id}`
+                        : `agent-sidebar-session-${s.id}`;
+                      const pinBtnTestId = isRecent
+                        ? `agent-recent-pin-btn-${s.id}`
+                        : `agent-session-pin-btn-${s.id}`;
+                      const pinLabel = s.pinned
+                        ? t('core.agent.history.unpin')
+                        : t('core.agent.history.pin');
 
-                if (isConfirmingDelete) {
-                  return (
-                    <div
-                      key={s.id}
-                      data-testid={`agent-sidebar-session-${s.id}`}
-                      className="flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] px-2 py-1.5 text-[11.5px]"
-                    >
-                      <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-primary)]">
-                        {s.title}
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="danger"
-                          disabled={isBusy}
-                          data-testid={`agent-sidebar-delete-confirm-${s.id}`}
-                          onClick={() => {
-                            setConfirmDeleteId('');
-                            onDelete(s.id);
-                          }}
-                          className="h-5.5 px-1.5 text-[10.5px]"
-                        >
-                          {t('core.agent.history.confirmDelete')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="ghost"
-                          onClick={() => setConfirmDeleteId('')}
-                          className="h-5.5 px-1.5 text-[10.5px]"
-                        >
-                          {t('core.agent.history.cancelDelete')}
-                        </Button>
-                      </div>
-                    </div>
-                  );
-                }
-
-                return (
-                  <div
-                    key={s.id}
-                    data-testid={`agent-sidebar-session-${s.id}`}
-                    data-active={isActive ? 'true' : 'false'}
-                    onClick={() => onSelectSession(s.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onSelectSession(s.id);
+                      if (isRenaming) {
+                        return (
+                          <div
+                            key={rowKey}
+                            data-testid={rowTestId}
+                            className="flex items-center gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-agent-border)] bg-[var(--rh-bg-surface)] p-1"
+                          >
+                            <Input
+                              autoFocus
+                              disabled={isBusy}
+                              aria-label={t('core.agent.history.renameInputLabel')}
+                              data-testid={
+                                isRecent
+                                  ? `agent-recent-rename-input-${s.id}`
+                                  : `agent-sidebar-rename-input-${s.id}`
+                              }
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onBlur={() => commitInlineRename(s.id)}
+                              onKeyDown={(e) => {
+                                if (isImeComposingKeyEvent(e)) return;
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  commitInlineRename(s.id);
+                                } else if (e.key === 'Escape') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  cancelInlineRename();
+                                }
+                              }}
+                              className="h-6 min-w-0 flex-1 px-1.5 text-[11.5px]"
+                            />
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={isBusy}
+                              aria-label={`${t('core.agent.history.saveRename')} ${s.id}`}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={() => commitInlineRename(s.id)}
+                              className="h-6 w-6 shrink-0 text-[var(--rh-success)]"
+                            >
+                              <CheckIcon className="h-3 w-3" aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              disabled={isBusy}
+                              aria-label={t('core.agent.drawer.cancelRename')}
+                              onMouseDown={(e) => e.preventDefault()}
+                              onClick={cancelInlineRename}
+                              className="h-6 w-6 shrink-0"
+                            >
+                              <XIcon className="h-3 w-3" aria-hidden="true" />
+                            </Button>
+                          </div>
+                        );
                       }
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    className={`group relative flex cursor-pointer flex-col gap-0.5 rounded-[var(--rh-radius-md)] px-2 py-1.5 text-left transition-colors ${
-                      isActive
-                        ? 'bg-[var(--rh-bg-muted)] text-[var(--rh-text-primary)]'
-                        : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)]/60 hover:text-[var(--rh-text-primary)]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                        {isLoading ? (
-                          <Loader2Icon
-                            className="h-3 w-3 shrink-0 animate-spin text-[var(--rh-agent)]"
-                            aria-label={t('agent.sidebar.loadingSession')}
-                          />
-                        ) : isRunning ? (
-                          <span
-                            data-testid={`agent-sidebar-session-running-${s.id}`}
-                            title={t('agent.sidebar.runningBadge')}
-                            aria-label={t('agent.sidebar.runningBadge')}
-                            className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--rh-agent)]"
-                          />
-                        ) : s.unread ? (
-                          <span
-                            data-testid={`agent-sidebar-session-unread-${s.id}`}
-                            title={t('core.agent.history.unreadBadge')}
-                            className="h-2 w-2 shrink-0 rounded-full bg-[var(--rh-warning)]"
-                          />
-                        ) : null}
-                        <span
-                          className={`min-w-0 flex-1 truncate text-[12.5px] leading-snug ${
-                            isActive ? 'font-medium text-[var(--rh-text-primary)]' : 'font-normal'
+
+                      if (isConfirmingDelete) {
+                        return (
+                          <div
+                            key={rowKey}
+                            data-testid={rowTestId}
+                            className="flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] px-2 py-1.5 text-[11.5px]"
+                          >
+                            <span className="min-w-0 flex-1 truncate font-medium text-[var(--rh-text-primary)]">
+                              {s.title}
+                            </span>
+                            <div className="flex shrink-0 items-center gap-1">
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="danger"
+                                disabled={isBusy}
+                                data-testid={
+                                  isRecent
+                                    ? `agent-recent-delete-confirm-${s.id}`
+                                    : `agent-sidebar-delete-confirm-${s.id}`
+                                }
+                                onClick={() => {
+                                  setConfirmDeleteRowKey('');
+                                  onDelete(s.id);
+                                }}
+                                className="h-5.5 px-1.5 text-[10.5px]"
+                              >
+                                {t('core.agent.history.confirmDelete')}
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => setConfirmDeleteRowKey('')}
+                                className="h-5.5 px-1.5 text-[10.5px]"
+                              >
+                                {t('core.agent.history.cancelDelete')}
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={rowKey}
+                          data-testid={rowTestId}
+                          data-active={isActive ? 'true' : 'false'}
+                          onClick={() => onSelectSession(s.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectSession(s.id);
+                            }
+                          }}
+                          role="button"
+                          tabIndex={0}
+                          className={`group relative flex cursor-pointer flex-col gap-0.5 rounded-[var(--rh-radius-md)] px-2 py-1.5 text-left transition-colors ${
+                            isActive
+                              ? 'bg-[var(--rh-bg-muted)] text-[var(--rh-text-primary)]'
+                              : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-muted)]/60 hover:text-[var(--rh-text-primary)]'
                           }`}
                         >
-                          {s.title}
-                        </span>
-                      </div>
+                          <div className="flex items-center justify-between gap-1.5">
+                            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                              {isLoading ? (
+                                <Loader2Icon
+                                  className="h-3 w-3 shrink-0 animate-spin text-[var(--rh-agent)]"
+                                  aria-label={t('agent.sidebar.loadingSession')}
+                                />
+                              ) : isRunning ? (
+                                <span
+                                  data-testid={
+                                    isRecent
+                                      ? `agent-recent-session-running-${s.id}`
+                                      : `agent-sidebar-session-running-${s.id}`
+                                  }
+                                  title={t('agent.sidebar.runningBadge')}
+                                  aria-label={t('agent.sidebar.runningBadge')}
+                                  className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-[var(--rh-agent)]"
+                                />
+                              ) : s.unread ? (
+                                <span
+                                  data-testid={
+                                    isRecent
+                                      ? `agent-recent-session-unread-${s.id}`
+                                      : `agent-sidebar-session-unread-${s.id}`
+                                  }
+                                  title={t('core.agent.history.unreadBadge')}
+                                  className="h-2 w-2 shrink-0 rounded-full bg-[var(--rh-warning)]"
+                                />
+                              ) : null}
+                              <span
+                                className={`min-w-0 flex-1 truncate text-[12.5px] leading-snug ${
+                                  isActive ? 'font-medium text-[var(--rh-text-primary)]' : 'font-normal'
+                                }`}
+                              >
+                                {s.title}
+                              </span>
+                            </div>
 
-                      <div
-                        className="flex shrink-0 items-center gap-0.5"
-                        onClick={(e) => e.stopPropagation()}
-                        onKeyDown={(e) => e.stopPropagation()}
-                      >
-                        <Menu>
-                          <MenuTrigger
-                            render={
+                            <div
+                              className="flex shrink-0 items-center gap-0.5"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                            >
                               <button
                                 type="button"
-                                aria-label={`${t('agent.sidebar.moreActions')} ${s.title}`}
-                                data-testid={`agent-sidebar-session-menu-${s.id}`}
                                 disabled={isBusy}
-                                className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--rh-text-muted)] transition-opacity hover:bg-[var(--rh-bg-surface)] hover:text-[var(--rh-text-primary)] ${
-                                  isActive
-                                    ? 'opacity-100'
-                                    : 'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100'
+                                aria-label={pinLabel}
+                                title={pinLabel}
+                                data-testid={pinBtnTestId}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (isBusy) return;
+                                  onPinToggle(s);
+                                }}
+                                className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded transition-opacity hover:bg-[var(--rh-bg-surface)] disabled:pointer-events-none disabled:opacity-40 ${
+                                  s.pinned
+                                    ? 'text-primary opacity-80 hover:opacity-100'
+                                    : 'pointer-events-none text-[var(--rh-text-muted)] opacity-0 hover:text-[var(--rh-text-primary)] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100'
                                 }`}
-                              />
-                            }
-                          >
-                            <MoreHorizontalIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                          </MenuTrigger>
-                          <MenuPopup align="end" side="bottom" className="min-w-[144px]">
-                            <MenuItem
-                              data-testid={`agent-sidebar-action-pin-${s.id}`}
-                              onClick={() => onPinToggle(s)}
-                            >
-                              <PinIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>
-                                {s.pinned
-                                  ? t('core.agent.history.unpin')
-                                  : t('core.agent.history.pin')}
-                              </span>
-                            </MenuItem>
-                            <MenuItem
-                              data-testid={`agent-sidebar-action-rename-${s.id}`}
-                              onClick={() => {
-                                setRenamingId(s.id);
-                                setRenameDraft(s.title);
-                                setRenameOrigTitle(s.title);
-                              }}
-                            >
-                              <PencilIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{t('core.agent.history.rename')}</span>
-                            </MenuItem>
-                            <MenuItem
-                              data-testid={`agent-sidebar-action-export-md-${s.id}`}
-                              onClick={() => void onExport(s.id, 'md')}
-                            >
-                              <DownloadIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{t('core.agent.history.exportMd')}</span>
-                            </MenuItem>
-                            <MenuItem
-                              data-testid={`agent-sidebar-action-export-json-${s.id}`}
-                              onClick={() => void onExport(s.id, 'json')}
-                            >
-                              <DownloadIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{t('core.agent.history.exportJson')}</span>
-                            </MenuItem>
-                            <MenuItem
-                              data-testid={`agent-sidebar-action-archive-${s.id}`}
-                              onClick={() => onArchiveToggle(s)}
-                            >
-                              <ArchiveIcon className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>
-                                {s.archived
-                                  ? t('core.agent.history.unarchive')
-                                  : t('core.agent.history.archive')}
-                              </span>
-                            </MenuItem>
-                            <MenuSeparator />
-                            <MenuItem
-                              variant="danger"
-                              data-testid={`agent-sidebar-action-delete-${s.id}`}
-                              onClick={() => setConfirmDeleteId(s.id)}
-                            >
-                              <Trash2Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                              <span>{t('core.agent.history.delete')}</span>
-                            </MenuItem>
-                          </MenuPopup>
-                        </Menu>
-                      </div>
-                    </div>
+                              >
+                                <PinIcon
+                                  className={s.pinned ? 'h-3 w-3 fill-current' : 'h-3 w-3'}
+                                  aria-hidden="true"
+                                />
+                              </button>
+                              <Menu>
+                                <MenuTrigger
+                                  render={
+                                    <button
+                                      type="button"
+                                      aria-label={`${t('agent.sidebar.moreActions')} ${s.title}`}
+                                      data-testid={
+                                        isRecent
+                                          ? `agent-recent-session-menu-${s.id}`
+                                          : `agent-sidebar-session-menu-${s.id}`
+                                      }
+                                      disabled={isBusy}
+                                      className={`inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded text-[var(--rh-text-muted)] transition-opacity hover:bg-[var(--rh-bg-surface)] hover:text-[var(--rh-text-primary)] ${
+                                        isActive
+                                          ? 'opacity-100'
+                                          : 'pointer-events-none opacity-0 group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100'
+                                      }`}
+                                    />
+                                  }
+                                >
+                                  <MoreHorizontalIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                </MenuTrigger>
+                                <MenuPopup align="end" side="bottom" className="min-w-[144px]">
+                                  <MenuItem
+                                    data-testid={
+                                      isRecent
+                                        ? `agent-recent-action-pin-${s.id}`
+                                        : `agent-sidebar-action-pin-${s.id}`
+                                    }
+                                    onClick={() => onPinToggle(s)}
+                                  >
+                                    <PinIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>{pinLabel}</span>
+                                  </MenuItem>
+                                  <MenuItem
+                                    data-testid={
+                                      isRecent
+                                        ? `agent-recent-action-rename-${s.id}`
+                                        : `agent-sidebar-action-rename-${s.id}`
+                                    }
+                                    onClick={() => {
+                                      setEditingRowKey(rowKey);
+                                      setRenameDraft(s.title);
+                                      setRenameOrigTitle(s.title);
+                                    }}
+                                  >
+                                    <PencilIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>{t('core.agent.history.rename')}</span>
+                                  </MenuItem>
+                                  <MenuItem
+                                    data-testid={
+                                      isRecent
+                                        ? `agent-recent-action-export-md-${s.id}`
+                                        : `agent-sidebar-action-export-md-${s.id}`
+                                    }
+                                    onClick={() => void onExport(s.id, 'md')}
+                                  >
+                                    <DownloadIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>{t('core.agent.history.exportMd')}</span>
+                                  </MenuItem>
+                                  <MenuItem
+                                    data-testid={
+                                      isRecent
+                                        ? `agent-recent-action-export-json-${s.id}`
+                                        : `agent-sidebar-action-export-json-${s.id}`
+                                    }
+                                    onClick={() => void onExport(s.id, 'json')}
+                                  >
+                                    <DownloadIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>{t('core.agent.history.exportJson')}</span>
+                                  </MenuItem>
+                                  <MenuItem
+                                    data-testid={
+                                      isRecent
+                                        ? `agent-recent-action-archive-${s.id}`
+                                        : `agent-sidebar-action-archive-${s.id}`
+                                    }
+                                    onClick={() => onArchiveToggle(s)}
+                                  >
+                                    <ArchiveIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>
+                                      {s.archived
+                                        ? t('core.agent.history.unarchive')
+                                        : t('core.agent.history.archive')}
+                                    </span>
+                                  </MenuItem>
+                                  <MenuSeparator />
+                                  <MenuItem
+                                    variant="danger"
+                                    data-testid={
+                                      isRecent
+                                        ? `agent-recent-action-delete-${s.id}`
+                                        : `agent-sidebar-action-delete-${s.id}`
+                                    }
+                                    onClick={() => setConfirmDeleteRowKey(rowKey)}
+                                  >
+                                    <Trash2Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>{t('core.agent.history.delete')}</span>
+                                  </MenuItem>
+                                </MenuPopup>
+                              </Menu>
+                            </div>
+                          </div>
 
-                    <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[var(--rh-text-muted)]">
-                      <div className="flex min-w-0 items-center gap-1">
-                        {timeLabel && <span className="mono tnum">{timeLabel}</span>}
-                        {s.parentSessionId && (
-                          <span
-                            data-testid={`agent-sidebar-session-fork-${s.id}`}
-                            title={t('agent.sidebar.forkedBadge')}
-                            className="inline-flex items-center gap-0.5 text-[var(--rh-agent-text)]"
-                          >
-                            <GitForkIcon className="h-2.5 w-2.5" aria-hidden="true" />
-                          </span>
-                        )}
-                        {s.pinned && (
-                          <PinIcon
-                            className="h-2.5 w-2.5 shrink-0 text-[var(--rh-agent-text)]"
-                            aria-hidden="true"
-                          />
-                        )}
-                      </div>
-                      {s.category !== 'manual' && (
-                        <Badge variant="neutral" className="px-1 py-0 text-[9.5px]">
-                          {s.category === 'setup'
-                            ? t('core.agent.history.catSetup')
-                            : s.category === 'cron_report'
-                              ? t('core.agent.history.catCron')
-                              : s.category === 'auto_diag'
-                                ? t('core.agent.history.catDiag')
-                                : t('core.agent.history.catMultihost')}
-                        </Badge>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
+                          <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-[var(--rh-text-muted)]">
+                            <div className="flex min-w-0 items-center gap-1">
+                              {timeLabel && <span className="mono tnum">{timeLabel}</span>}
+                              {s.parentSessionId && (
+                                <span
+                                  data-testid={
+                                    isRecent
+                                      ? `agent-recent-session-fork-${s.id}`
+                                      : `agent-sidebar-session-fork-${s.id}`
+                                  }
+                                  title={t('agent.sidebar.forkedBadge')}
+                                  className="inline-flex items-center gap-0.5 text-[var(--rh-agent-text)]"
+                                >
+                                  <GitForkIcon className="h-2.5 w-2.5" aria-hidden="true" />
+                                </span>
+                              )}
+                            </div>
+                            {s.category !== 'manual' && (
+                              <Badge variant="neutral" className="px-1 py-0 text-[9.5px]">
+                                {s.category === 'setup'
+                                  ? t('core.agent.history.catSetup')
+                                  : s.category === 'cron_report'
+                                    ? t('core.agent.history.catCron')
+                                    : s.category === 'auto_diag'
+                                      ? t('core.agent.history.catDiag')
+                                      : t('core.agent.history.catMultihost')}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  ))}
               </div>
             );
           })
