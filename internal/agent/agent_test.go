@@ -1189,7 +1189,7 @@ func TestRejectHITLTerminalGuard(t *testing.T) {
 					Kind:       "tool_call",
 					ToolCallID: "c_term_1",
 					ToolName:   "ssh_exec",
-					Arguments:  `{"hostId":"jp-tokyo-01","command":"echo terminal-guard"}`,
+					Arguments:  `{"hostId":"jp-tokyo-01","command":"systemctl restart sing-box"}`,
 				},
 			},
 		},

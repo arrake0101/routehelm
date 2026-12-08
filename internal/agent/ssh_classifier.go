@@ -126,9 +126,13 @@ func IsHighRiskL2SSHCommand(raw string) (bool, string) {
 		if hasDestructiveRm(cand) {
 			return true, "destructive_rm"
 		}
-		// Any direct reference to sensitive credential/key/vault files is L2!
-		for _, tok := range looseShellTokens(cand) {
-			if isSensitivePathToken(tok) {
+	}
+	if hasSensitivePathInCommand(cmd, 0) {
+		return true, "sensitive_credential_path"
+	}
+	for _, m := range reShellInlineCmd.FindAllStringSubmatch(cmd, 8) {
+		for _, sub := range m[1:] {
+			if strings.TrimSpace(sub) != "" && hasSensitivePathInCommand(sub, 1) {
 				return true, "sensitive_credential_path"
 			}
 		}
@@ -452,23 +456,24 @@ func hasBundledShortFlag(arg string, target byte) bool {
 }
 
 func isSensitivePathToken(raw string) bool {
+	return isSensitivePathTokenWithGlob(raw, true)
+}
+
+func isSensitivePathTokenWithGlob(raw string, checkGlob bool) bool {
 	tok := strings.Trim(strings.TrimSpace(raw), `"'`)
 	if tok == "" {
 		return false
 	}
-	// Check right-hand side of --flag=value or -f=value as well
 	if eq := strings.IndexByte(tok, '='); eq > 0 && eq < len(tok)-1 {
-		if isSensitivePathToken(tok[eq+1:]) {
+		if isSensitivePathTokenWithGlob(tok[eq+1:], checkGlob) {
 			return true
 		}
 	}
 	low := strings.ToLower(tok)
-	// Strip leading file:// or ~ prefix for path matching
 	low = strings.TrimPrefix(low, "file://")
 	clean := path.Clean(strings.ReplaceAll(low, "\\", "/"))
 	base := path.Base(clean)
 
-	// Hard blacklist of sensitive filenames & suffixes
 	switch base {
 	case "id_rsa", "id_rsa.pub", "id_ed25519", "id_ed25519.pub", "id_ecdsa", "id_dsa",
 		"authorized_keys", "authorized_keys2", "known_hosts",
@@ -491,7 +496,6 @@ func isSensitivePathToken(raw string) bool {
 		}
 	}
 
-	// Hard blacklist of sensitive directories & procfs entries
 	if strings.Contains(clean, "/.ssh") || strings.HasPrefix(clean, ".ssh/") || clean == ".ssh" ||
 		strings.Contains(clean, "/.aws") || strings.HasPrefix(clean, ".aws/") ||
 		strings.Contains(clean, "/.kube") || strings.HasPrefix(clean, ".kube/") ||
@@ -512,10 +516,7 @@ func isSensitivePathToken(raw string) bool {
 		return true
 	}
 
-	// Block wildcard globbing inside directory segments (e.g. /e?c/sh?dow, /r??t/.s?h/*),
-	// hidden files (.*), or sensitive roots (/etc/*, /proc/*, /root/*, /home/*, ~/*, /sys/*).
-	// Exempt pure jq array/index expressions (e.g. .inbounds[].type, .items[0].name) that are not POSIX globs.
-	if hasShellGlobWildcard(low) {
+	if checkGlob && hasShellGlobWildcard(low) {
 		if strings.HasPrefix(base, ".") {
 			return true
 		}
@@ -589,9 +590,24 @@ func isReadOnlySegment(argv []string) bool {
 	}
 	args := argv[1:]
 
-	// First pass: NO token in ANY read-only segment may reference a sensitive path!
-	for _, a := range args {
-		if isSensitivePathToken(a) {
+	var grepPatArgs map[int]string
+	if bin == "grep" || bin == "rg" {
+		var attachedFiles []string
+		grepPatArgs, attachedFiles = extractGrepPatternArgs(bin, args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return false
+			}
+		}
+	}
+	for i, a := range args {
+		if pat, ok := grepPatArgs[i]; ok {
+			if isSensitivePathTokenWithGlob(pat, false) {
+				return false
+			}
+			continue
+		}
+		if hasSensitiveTokenOrSubtokens(a) {
 			return false
 		}
 	}
@@ -602,7 +618,7 @@ func isReadOnlySegment(argv []string) bool {
 
 	case "uname", "df", "free", "uptime", "ps", "ss", "netstat",
 		"ls", "stat", "head", "whoami", "id", "nproc",
-		"lscpu", "lsblk", "nslookup", "cut", "tr", "column":
+		"lscpu", "lsblk", "nslookup", "cut", "tr", "column", "echo":
 		return true
 
 	case "jq":
@@ -785,13 +801,15 @@ func isReadOnlySegment(argv []string) bool {
 			break
 		}
 		switch sub {
-		case "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "list-timers", "list-sockets", "show":
+		case "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "list-timers", "list-sockets", "show", "cat":
 		default:
 			return false
 		}
 		for _, a := range args[subIdx+1:] {
-			if a == "--root" || strings.HasPrefix(a, "--root=") || a == "-H" || strings.HasPrefix(a, "-H") ||
-				a == "--host" || strings.HasPrefix(a, "--host=") || a == "-M" || strings.HasPrefix(a, "-M") ||
+			if a == "--root" || strings.HasPrefix(a, "--root=") ||
+				a == "-H" || strings.HasPrefix(a, "-H") || hasBundledShortFlag(a, 'H') ||
+				a == "--host" || strings.HasPrefix(a, "--host=") ||
+				a == "-M" || strings.HasPrefix(a, "-M") || hasBundledShortFlag(a, 'M') ||
 				a == "--machine" || strings.HasPrefix(a, "--machine=") {
 				return false
 			}
@@ -1194,4 +1212,1029 @@ func looseShellTokens(cmd string) []string {
 			return false
 		}
 	})
+}
+
+type shellL2Token struct {
+	val               string
+	isRedirectTarget  bool
+	cmdSubstFragments []string
+}
+
+func hasSensitiveTokenOrSubtokens(a string) bool {
+	if isSensitivePathToken(a) {
+		return true
+	}
+	for _, sub := range looseShellTokens(a) {
+		if sub != a && isSensitivePathToken(sub) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSensitivePathInCommand(cmd string, depth int) bool {
+	if depth > 4 {
+		return true
+	}
+	if strings.TrimSpace(cmd) == "" {
+		return false
+	}
+	segs, ok := tokenizeShellSegmentsForL2(cmd)
+	if !ok {
+		for _, cand := range deobfuscateShellCommand(cmd) {
+			for _, tok := range looseShellTokens(cand) {
+				if isSensitivePathToken(tok) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, seg := range segs {
+		if hasSensitivePathInSegment(seg, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSensitivePathInSegment(seg []shellL2Token, depth int) bool {
+	if len(seg) == 0 {
+		return false
+	}
+	vals := make([]string, 0, len(seg))
+	for _, tok := range seg {
+		for _, frag := range tok.cmdSubstFragments {
+			if hasSensitivePathInCommand(frag, depth+1) {
+				return true
+			}
+		}
+		if tok.isRedirectTarget {
+			if hasSensitiveTokenOrSubtokens(tok.val) {
+				return true
+			}
+			continue
+		}
+		vals = append(vals, tok.val)
+	}
+	if len(vals) == 0 {
+		return false
+	}
+	idx := skipWrapperTokens(vals)
+	for i := 0; i < idx && i < len(vals); i++ {
+		if hasSensitiveTokenOrSubtokens(vals[i]) {
+			return true
+		}
+	}
+	if idx >= len(vals) {
+		return false
+	}
+	binTok := vals[idx]
+	if hasSensitiveTokenOrSubtokens(binTok) {
+		return true
+	}
+	bin := path.Base(binTok)
+	args := vals[idx+1:]
+
+	switch bin {
+	case "sh", "bash", "dash", "zsh", "ash", "ksh", "su":
+		hasInlineFlag := false
+		afterDashDash := false
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if !afterDashDash {
+				if a == "--" {
+					afterDashDash = true
+					continue
+				}
+				if hasBundledShortFlag(a, 'c') || (bin == "su" && a == "--command") {
+					hasInlineFlag = true
+					continue
+				}
+				if bin == "su" && strings.HasPrefix(a, "--command=") {
+					if hasSensitivePathInCommand(a[len("--command="):], depth+1) {
+						return true
+					}
+					continue
+				}
+				if hasInlineFlag && strings.HasPrefix(a, "-") && a != "-" {
+					if a == "-o" && i+1 < len(args) {
+						i++
+					}
+					continue
+				}
+			}
+			if hasInlineFlag {
+				if hasSensitivePathInCommand(a, depth+1) {
+					return true
+				}
+			}
+		}
+	case "eval":
+		if len(args) > 0 && hasSensitivePathInCommand(strings.Join(args, " "), depth+1) {
+			return true
+		}
+	case "sed":
+		scriptArgs, attachedFiles := extractSedScriptArgs(args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return true
+			}
+		}
+		for i, a := range args {
+			if expr, isScript := scriptArgs[i]; isScript {
+				if isBenignSedSubstitutionExpr(expr) {
+					continue
+				}
+				if hasSensitivePathInNonBenignSedScript(expr) || hasSensitiveTokenOrSubtokens(a) {
+					return true
+				}
+				continue
+			}
+			if hasSensitiveTokenOrSubtokens(a) {
+				return true
+			}
+		}
+		return false
+	case "grep", "egrep", "fgrep", "rg":
+		patArgs, attachedFiles := extractGrepPatternArgs(bin, args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return true
+			}
+		}
+		for i, a := range args {
+			if pat, isPat := patArgs[i]; isPat {
+				if isSensitivePathTokenWithGlob(pat, false) {
+					return true
+				}
+				continue
+			}
+			if hasSensitiveTokenOrSubtokens(a) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, a := range args {
+		if hasSensitiveTokenOrSubtokens(a) {
+			return true
+		}
+	}
+	return false
+}
+
+// tokenizeShellSegmentsForL2 splits a shell command into quote-aware command segments
+// while unwrapping single/double quotes and unquoted backslash escapes (e.g. /et'c'/sha'd'ow
+// -> /etc/shadow). Returns (nil, false) on unbalanced quotes so callers fail closed.
+func tokenizeShellSegmentsForL2(raw string) ([][]shellL2Token, bool) {
+	var segments [][]shellL2Token
+	var curSeg []shellL2Token
+	var curTok strings.Builder
+	var curSubst []string
+	inTok := false
+	nextIsRedirect := false
+
+	flushTok := func() {
+		if inTok {
+			curSeg = append(curSeg, shellL2Token{
+				val:               curTok.String(),
+				isRedirectTarget:  nextIsRedirect,
+				cmdSubstFragments: curSubst,
+			})
+			curTok.Reset()
+			curSubst = nil
+			inTok = false
+			nextIsRedirect = false
+		}
+	}
+	flushSeg := func() {
+		flushTok()
+		nextIsRedirect = false
+		if len(curSeg) > 0 {
+			segments = append(segments, curSeg)
+			curSeg = nil
+		}
+	}
+
+	n := len(raw)
+	i := 0
+	for i < n {
+		ch := raw[i]
+		if ch == ' ' || ch == '\t' || ch == '\r' {
+			flushTok()
+			i++
+			continue
+		}
+		if ch == '\n' || ch == ';' || ch == '|' || ch == '(' || ch == ')' || ch == '`' {
+			flushSeg()
+			i++
+			continue
+		}
+		if ch == '&' {
+			if i+1 < n && raw[i+1] == '>' {
+				flushTok()
+				i += 2
+				if i < n && raw[i] == '>' {
+					i++
+				}
+				nextIsRedirect = true
+				continue
+			}
+			flushSeg()
+			i++
+			continue
+		}
+		if ch == '$' && i+1 < n && raw[i+1] == '(' {
+			flushSeg()
+			i += 2
+			continue
+		}
+		if ch == '$' && i+1 < n && raw[i+1] == '\'' {
+			inTok = true
+			i += 2
+			closed := false
+			for i < n {
+				c := raw[i]
+				if c == '\'' {
+					closed = true
+					i++
+					break
+				}
+				if c == '\\' {
+					if i+1 >= n {
+						return nil, false
+					}
+					decoded, nextIdx, ok := decodeANSICEscape(raw, i)
+					if !ok {
+						return nil, false
+					}
+					curTok.WriteString(decoded)
+					i = nextIdx
+					continue
+				}
+				curTok.WriteByte(c)
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			continue
+		}
+		if ch == '$' && i+1 < n && raw[i+1] == '"' {
+			i++
+			ch = '"'
+		}
+		if !inTok && ch >= '0' && ch <= '9' && i+1 < n && (raw[i+1] == '<' || raw[i+1] == '>') {
+			i++
+			continue
+		}
+		if ch == '<' || ch == '>' {
+			flushTok()
+			if i+1 < n && (raw[i+1] == '(') {
+				i += 2
+				flushSeg()
+				continue
+			}
+			for i < n && (raw[i] == '<' || raw[i] == '>') {
+				i++
+			}
+			if i < n && raw[i] == '&' {
+				i++
+			}
+			nextIsRedirect = true
+			continue
+		}
+		if ch == '\'' {
+			inTok = true
+			i++
+			closed := false
+			for i < n {
+				if raw[i] == '\'' {
+					closed = true
+					i++
+					break
+				}
+				curTok.WriteByte(raw[i])
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			continue
+		}
+		if ch == '"' {
+			inTok = true
+			i++
+			closed := false
+			for i < n {
+				c := raw[i]
+				if c == '\\' {
+					if i+1 >= n {
+						return nil, false
+					}
+					nxt := raw[i+1]
+					if nxt == '\n' {
+						i += 2
+						continue
+					}
+					if nxt == '"' || nxt == '\\' || nxt == '$' || nxt == '`' {
+						curTok.WriteByte(nxt)
+					} else {
+						curTok.WriteByte('\\')
+						curTok.WriteByte(nxt)
+					}
+					i += 2
+					continue
+				}
+				if c == '`' {
+					start := i + 1
+					i++
+					end := -1
+					for i < n {
+						if raw[i] == '\\' && i+1 < n {
+							i += 2
+							continue
+						}
+						if raw[i] == '`' {
+							end = i
+							i++
+							break
+						}
+						i++
+					}
+					if end < 0 {
+						return nil, false
+					}
+					frag := raw[start:end]
+					curSubst = append(curSubst, frag)
+					curTok.WriteByte('`')
+					curTok.WriteString(frag)
+					curTok.WriteByte('`')
+					continue
+				}
+				if c == '$' && i+1 < n && raw[i+1] == '(' {
+					start := i + 2
+					i += 2
+					depth := 1
+					end := -1
+					for i < n {
+						if raw[i] == '\\' && i+1 < n {
+							i += 2
+							continue
+						}
+						if raw[i] == '\'' {
+							i++
+							for i < n && raw[i] != '\'' {
+								i++
+							}
+							if i < n {
+								i++
+							}
+							continue
+						}
+						if raw[i] == '(' {
+							depth++
+						} else if raw[i] == ')' {
+							depth--
+							if depth == 0 {
+								end = i
+								i++
+								break
+							}
+						}
+						i++
+					}
+					if end < 0 {
+						return nil, false
+					}
+					frag := raw[start:end]
+					curSubst = append(curSubst, frag)
+					curTok.WriteString("$(")
+					curTok.WriteString(frag)
+					curTok.WriteByte(')')
+					continue
+				}
+				if c == '"' {
+					closed = true
+					i++
+					break
+				}
+				curTok.WriteByte(c)
+				i++
+			}
+			if !closed {
+				return nil, false
+			}
+			continue
+		}
+		if ch == '\\' {
+			if i+1 >= n {
+				return nil, false
+			}
+			if raw[i+1] == '\n' {
+				i += 2
+				continue
+			}
+			inTok = true
+			curTok.WriteByte(raw[i+1])
+			i += 2
+			continue
+		}
+		inTok = true
+		curTok.WriteByte(ch)
+		i++
+	}
+	flushSeg()
+	return segments, true
+}
+
+func decodeANSICEscape(raw string, i int) (string, int, bool) {
+	n := len(raw)
+	if i+1 >= n {
+		return "", 0, false
+	}
+	esc := raw[i+1]
+	switch esc {
+	case '\'', '"', '\\', '?':
+		return string(esc), i + 2, true
+	case 'a':
+		return "\a", i + 2, true
+	case 'b':
+		return "\b", i + 2, true
+	case 'f':
+		return "\f", i + 2, true
+	case 'n':
+		return "\n", i + 2, true
+	case 'r':
+		return "\r", i + 2, true
+	case 't':
+		return "\t", i + 2, true
+	case 'v':
+		return "\v", i + 2, true
+	case 'e', 'E':
+		return "\x1b", i + 2, true
+	case 'x':
+		j := i + 2
+		for j < n && j < i+4 && isHexDigit(raw[j]) {
+			j++
+		}
+		if j == i+2 {
+			return "", 0, false
+		}
+		val, err := strconv.ParseUint(raw[i+2:j], 16, 8)
+		if err != nil {
+			return "", 0, false
+		}
+		return string(byte(val)), j, true
+	case 'u', 'U':
+		maxHex := 4
+		if esc == 'U' {
+			maxHex = 8
+		}
+		j := i + 2
+		for j < n && j < i+2+maxHex && isHexDigit(raw[j]) {
+			j++
+		}
+		if j == i+2 {
+			return "", 0, false
+		}
+		val, err := strconv.ParseUint(raw[i+2:j], 16, 32)
+		if err != nil {
+			return "", 0, false
+		}
+		return string(rune(val)), j, true
+	case '0', '1', '2', '3', '4', '5', '6', '7':
+		j := i + 1
+		for j < n && j < i+4 && raw[j] >= '0' && raw[j] <= '7' {
+			j++
+		}
+		val, err := strconv.ParseUint(raw[i+1:j], 8, 8)
+		if err != nil {
+			return "", 0, false
+		}
+		return string(byte(val)), j, true
+	case 'c':
+		return "", 0, false
+	default:
+		return "\\" + string(esc), i + 2, true
+	}
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func extractSedScriptArgs(args []string) (map[int]string, []string) {
+	out := make(map[int]string)
+	var attachedFiles []string
+	hasExplicit := false
+	firstPosIdx := -1
+	afterDashDash := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterDashDash {
+			if a == "--" {
+				afterDashDash = true
+				continue
+			}
+			if a == "-e" || a == "--expression" {
+				hasExplicit = true
+				if i+1 < len(args) {
+					out[i+1] = args[i+1]
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--expression=") {
+				hasExplicit = true
+				out[i] = a[len("--expression="):]
+				continue
+			}
+			if a == "-f" || a == "--file" {
+				hasExplicit = true
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--file=") {
+				hasExplicit = true
+				attachedFiles = append(attachedFiles, a[len("--file="):])
+				continue
+			}
+			if a == "-l" || a == "--line-length" {
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--") {
+				continue
+			}
+			if strings.HasPrefix(a, "-") && a != "-" {
+				for k := 1; k < len(a); k++ {
+					switch a[k] {
+					case 'e':
+						hasExplicit = true
+						if k+1 < len(a) {
+							out[i] = a[k+1:]
+						} else if i+1 < len(args) {
+							out[i+1] = args[i+1]
+							i++
+						}
+						k = len(a)
+					case 'f':
+						hasExplicit = true
+						if k+1 < len(a) {
+							attachedFiles = append(attachedFiles, a[k+1:])
+						} else if i+1 < len(args) {
+							i++
+						}
+						k = len(a)
+					case 'l':
+						if k+1 == len(a) && i+1 < len(args) {
+							i++
+						}
+						k = len(a)
+					case 'i':
+						k = len(a)
+					}
+				}
+				continue
+			}
+		}
+		if firstPosIdx < 0 {
+			firstPosIdx = i
+		}
+	}
+	if !hasExplicit && firstPosIdx >= 0 {
+		out[firstPosIdx] = args[firstPosIdx]
+	}
+	return out, attachedFiles
+}
+
+func extractGrepPatternArgs(bin string, args []string) (map[int]string, []string) {
+	out := make(map[int]string)
+	var attachedFiles []string
+	hasExplicit := false
+	firstPosIdx := -1
+	afterDashDash := false
+	isRG := bin == "rg"
+	isValShort := func(ch byte) bool {
+		switch ch {
+		case 'm', 'A', 'B', 'C':
+			return true
+		case 'd', 'D':
+			return !isRG
+		case 'g', 't', 'T', 'j', 'M':
+			return isRG
+		default:
+			return false
+		}
+	}
+	isLongValFlag := func(a string) bool {
+		switch a {
+		case "--max-count", "--after-context", "--before-context", "--context":
+			return true
+		}
+		if isRG {
+			switch a {
+			case "--ignore-file", "--glob", "--iglob", "--type", "--type-not",
+				"--threads", "--max-columns", "--max-depth", "--max-filesize",
+				"--pre", "--pre-glob", "--encoding", "--replace", "--path-separator",
+				"--sort", "--sortr", "--engine":
+				return true
+			}
+			return false
+		}
+		switch a {
+		case "--exclude-from", "--directories", "--devices", "--binary-files",
+			"--label", "--include", "--exclude", "--exclude-dir":
+			return true
+		}
+		return false
+	}
+	isRGColorMode := func(v string) bool {
+		switch strings.ToLower(v) {
+		case "never", "auto", "always", "ansi":
+			return true
+		default:
+			return false
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !afterDashDash {
+			if a == "--" {
+				afterDashDash = true
+				continue
+			}
+			if a == "-e" || a == "--regexp" {
+				hasExplicit = true
+				if i+1 < len(args) {
+					out[i+1] = args[i+1]
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--regexp=") {
+				hasExplicit = true
+				out[i] = a[len("--regexp="):]
+				continue
+			}
+			if a == "-f" || a == "--file" {
+				hasExplicit = true
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--file=") {
+				hasExplicit = true
+				attachedFiles = append(attachedFiles, a[len("--file="):])
+				continue
+			}
+			if isRG && a == "--color" && i+1 < len(args) && isRGColorMode(args[i+1]) {
+				i++
+				continue
+			}
+			if isLongValFlag(a) {
+				if i+1 < len(args) {
+					i++
+				}
+				continue
+			}
+			if strings.HasPrefix(a, "--") {
+				continue
+			}
+			if strings.HasPrefix(a, "-") && a != "-" {
+				for k := 1; k < len(a); k++ {
+					if a[k] == 'e' {
+						hasExplicit = true
+						if k+1 < len(a) {
+							out[i] = a[k+1:]
+						} else if i+1 < len(args) {
+							out[i+1] = args[i+1]
+							i++
+						}
+						break
+					}
+					if a[k] == 'f' {
+						hasExplicit = true
+						if k+1 < len(a) {
+							attachedFiles = append(attachedFiles, a[k+1:])
+						} else if i+1 < len(args) {
+							i++
+						}
+						break
+					}
+					if isValShort(a[k]) {
+						if isRG && a[k] == 'g' && k+1 < len(a) {
+							attachedFiles = append(attachedFiles, a[k+1:])
+						} else if k+1 == len(a) && i+1 < len(args) {
+							i++
+						}
+						break
+					}
+				}
+				continue
+			}
+		}
+		if firstPosIdx < 0 {
+			firstPosIdx = i
+		}
+	}
+	if !hasExplicit && firstPosIdx >= 0 {
+		out[firstPosIdx] = args[firstPosIdx]
+	}
+	return out, attachedFiles
+}
+
+func stripSedLeadingAddress(cl string) string {
+	s := strings.TrimSpace(cl)
+	for pass := 0; pass < 2; pass++ {
+		s = strings.TrimLeft(s, "0123456789$ \t")
+		if len(s) > 1 && s[0] == '/' {
+			j := 1
+			for j < len(s) {
+				if s[j] == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				if s[j] == '/' {
+					s = s[j+1:]
+					break
+				}
+				j++
+			}
+		} else if len(s) > 2 && s[0] == '\\' && s[1] > ' ' {
+			delim := s[1]
+			j := 2
+			for j < len(s) {
+				if s[j] == '\\' && j+1 < len(s) {
+					j += 2
+					continue
+				}
+				if s[j] == delim {
+					s = s[j+1:]
+					break
+				}
+				j++
+			}
+		}
+		s = strings.TrimLeft(s, " \t")
+		if len(s) > 0 && s[0] == ',' {
+			s = s[1:]
+			continue
+		}
+		break
+	}
+	return strings.TrimLeft(s, "! \t")
+}
+
+func hasSensitivePathInNonBenignSedScript(script string) bool {
+	if hasSensitiveTokenOrSubtokens(script) {
+		return true
+	}
+	clauses := strings.FieldsFunc(script, func(r rune) bool {
+		return r == ';' || r == '\n'
+	})
+	for _, rawClause := range clauses {
+		cl := strings.TrimSpace(strings.Trim(rawClause, "{}"))
+		if cl == "" {
+			continue
+		}
+		if hasSensitiveTokenOrSubtokens(cl) {
+			return true
+		}
+		trimmed := stripSedLeadingAddress(cl)
+		if len(trimmed) > 1 {
+			switch trimmed[0] {
+			case 'r', 'R', 'w', 'W':
+				target := strings.TrimSpace(trimmed[1:])
+				if target != "" && hasSensitiveTokenOrSubtokens(target) {
+					return true
+				}
+			case 's':
+				if target := extractSedSubstWriteTarget(trimmed); target != "" && hasSensitiveTokenOrSubtokens(target) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func extractSedSubstWriteTarget(s string) string {
+	if len(s) < 4 || s[0] != 's' {
+		return ""
+	}
+	delim := s[1]
+	if delim <= ' ' || delim == '\\' {
+		return ""
+	}
+	i := 2
+	n := len(s)
+	inBracket := false
+	delims := 0
+	for i < n && delims < 2 {
+		c := s[i]
+		if c == '\\' && !inBracket && i+1 < n {
+			i += 2
+			continue
+		}
+		if delims == 0 {
+			if inBracket {
+				if c == ']' {
+					inBracket = false
+				}
+				i++
+				continue
+			}
+			if c == '[' {
+				inBracket = true
+				i++
+				if i < n && s[i] == '^' {
+					i++
+				}
+				if i < n && s[i] == ']' {
+					i++
+				}
+				continue
+			}
+		}
+		if c == delim {
+			delims++
+		}
+		i++
+	}
+	if delims < 2 || i >= n {
+		return ""
+	}
+	flags := s[i:]
+	for j := 0; j < len(flags); j++ {
+		if flags[j] == 'w' || flags[j] == 'W' {
+			return strings.TrimSpace(flags[j+1:])
+		}
+	}
+	return ""
+}
+
+func isBenignSedSubstitutionExpr(expr string) bool {
+	s := strings.TrimSpace(expr)
+	if s == "" || strings.Contains(s, "..") {
+		return false
+	}
+	low := strings.ToLower(strings.ReplaceAll(s, "\\", "/"))
+	for _, marker := range []string{
+		"/etc/shadow", "/etc/gshadow", "/etc/passwd", "/etc/sudoers",
+		"/etc/pam.d", "/etc/cron", "/var/spool/cron", "sshd_config",
+		"authorized_keys", "/.ssh", "id_rsa", "id_ed25519",
+		"vault.key", "master.key", "private.key", "routehelm.db",
+		"/.routehelm", "/proc/", "/.aws", "/.kube", "/.gnupg", ".env",
+	} {
+		if strings.Contains(low, marker) {
+			return false
+		}
+	}
+	if isSensitivePathTokenWithGlob(s, false) {
+		return false
+	}
+	count := 0
+	for len(s) > 0 {
+		s = strings.TrimLeft(s, " \t")
+		if s == "" {
+			break
+		}
+		next, ok := parseSingleSedSubst(s)
+		if !ok {
+			return false
+		}
+		count++
+		if next >= len(s) {
+			break
+		}
+		if s[next] != ';' {
+			return false
+		}
+		s = s[next+1:]
+	}
+	return count > 0
+}
+
+func parseSingleSedSubst(s string) (int, bool) {
+	if len(s) < 4 || s[0] != 's' {
+		return 0, false
+	}
+	delim := s[1]
+	if delim <= ' ' || delim == '\\' || delim == '\n' || delim == '\r' || delim == '\'' || delim == '"' || delim == ';' || delim == '[' || delim == ']' {
+		return 0, false
+	}
+	i := 2
+	n := len(s)
+	inBracket := false
+	foundPatEnd := false
+	for i < n {
+		c := s[i]
+		if c == '\n' || c == '\r' {
+			return 0, false
+		}
+		if c == '\\' && !inBracket {
+			if i+1 >= n {
+				return 0, false
+			}
+			i += 2
+			continue
+		}
+		if inBracket {
+			if c == '[' && i+1 < n && (s[i+1] == ':' || s[i+1] == '.' || s[i+1] == '=') {
+				closeTag := s[i+1]
+				j := i + 2
+				if closeTag == ':' {
+					for j < n && j < i+2+16 && s[j] >= 'a' && s[j] <= 'z' {
+						j++
+					}
+					if j == i+2 || j+1 >= n || s[j] != ':' || s[j+1] != ']' {
+						return 0, false
+					}
+					i = j + 2
+					continue
+				}
+				for j < n && j < i+2+2 {
+					ch := s[j]
+					if ch <= ' ' || ch == '\n' || ch == '\r' || ch == ';' || ch == ']' || ch == '[' || ch == '\\' || ch == delim || ch == closeTag {
+						break
+					}
+					j++
+				}
+				if j == i+2 || j+1 >= n || s[j] != closeTag || s[j+1] != ']' {
+					return 0, false
+				}
+				i = j + 2
+				continue
+			}
+			if c == ']' {
+				inBracket = false
+			}
+			i++
+			continue
+		}
+		if c == '[' {
+			inBracket = true
+			i++
+			if i < n && s[i] == '^' {
+				i++
+			}
+			if i < n && s[i] == ']' {
+				i++
+			}
+			continue
+		}
+		if c == delim {
+			foundPatEnd = true
+			i++
+			break
+		}
+		i++
+	}
+	if !foundPatEnd || inBracket {
+		return 0, false
+	}
+	foundReplEnd := false
+	for i < n {
+		c := s[i]
+		if c == '\n' || c == '\r' {
+			return 0, false
+		}
+		if c == '\\' {
+			if i+1 >= n {
+				return 0, false
+			}
+			i += 2
+			continue
+		}
+		if c == delim {
+			foundReplEnd = true
+			i++
+			break
+		}
+		i++
+	}
+	if !foundReplEnd {
+		return 0, false
+	}
+	for i < n {
+		c := s[i]
+		if c == ';' {
+			return i, true
+		}
+		if c == 'g' || c == 'i' || c == 'I' || c == 'p' || (c >= '0' && c <= '9') {
+			i++
+			continue
+		}
+		return 0, false
+	}
+	return i, true
 }
