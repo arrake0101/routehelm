@@ -162,6 +162,22 @@ func IsSensitiveRemotePath(remotePath string) bool {
 	return isSensitivePathToken(p)
 }
 
+func shortFlagConsumesNextArg(fl, valChars string) bool {
+	if !strings.HasPrefix(fl, "-") || strings.HasPrefix(fl, "--") || len(fl) < 2 {
+		return false
+	}
+	for k := 1; k < len(fl); k++ {
+		if strings.IndexByte(valChars, fl[k]) >= 0 {
+			return k == len(fl)-1
+		}
+	}
+	return false
+}
+
+func isEnvSplitStringLongFlag(flagName string) bool {
+	return len(flagName) >= 4 && strings.HasPrefix("--split-string", flagName)
+}
+
 func skipWrapperTokens(toks []string) int {
 	idx := 0
 	for idx < len(toks) {
@@ -180,8 +196,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if (fl == "-u" || fl == "-g" || fl == "-h" || fl == "-p" || fl == "-C" || fl == "-T" ||
-					fl == "-D" || fl == "-R" || fl == "-r" || fl == "-t" ||
+				if (shortFlagConsumesNextArg(fl, "ughpCTDRrt") ||
 					fl == "--user" || fl == "--group" || fl == "--host" || fl == "--prompt" ||
 					fl == "--close-from" || fl == "--chdir" || fl == "--chroot") && idx < len(toks) {
 					idx++
@@ -195,7 +210,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if (fl == "-u" || fl == "-C") && idx < len(toks) {
+				if shortFlagConsumesNextArg(fl, "uC") && idx < len(toks) {
 					idx++
 				}
 			}
@@ -215,9 +230,10 @@ func skipWrapperTokens(toks []string) int {
 					break
 				}
 				idx++
-				if (fl == "-u" || fl == "--unset" || fl == "-C" || fl == "--chdir" || fl == "-P" ||
+				if (shortFlagConsumesNextArg(fl, "uCPS") ||
+					fl == "--unset" || fl == "--chdir" ||
 					fl == "--block-signal" || fl == "--default-signal" || fl == "--ignore-signal" ||
-					fl == "-S" || fl == "--split-string") && idx < len(toks) {
+					(!strings.ContainsRune(fl, '=') && isEnvSplitStringLongFlag(fl))) && idx < len(toks) {
 					idx++
 				}
 			}
@@ -238,7 +254,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if fl == "-a" && idx < len(toks) {
+				if shortFlagConsumesNextArg(fl, "a") && idx < len(toks) {
 					idx++
 				}
 			}
@@ -250,7 +266,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if (fl == "-f" || fl == "--format" || fl == "-o" || fl == "--output") && idx < len(toks) {
+				if (shortFlagConsumesNextArg(fl, "fo") || fl == "--format" || fl == "--output") && idx < len(toks) {
 					idx++
 				}
 			}
@@ -262,7 +278,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if (fl == "-i" || fl == "-o" || fl == "-e" ||
+				if (shortFlagConsumesNextArg(fl, "ioe") ||
 					fl == "--input" || fl == "--output" || fl == "--error") && idx < len(toks) {
 					idx++
 				}
@@ -275,7 +291,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if (fl == "-c" || fl == "-n" || fl == "-p" || fl == "-P" || fl == "-u" ||
+				if (shortFlagConsumesNextArg(fl, "cnpPu") ||
 					fl == "--class" || fl == "--classdata") && idx < len(toks) {
 					idx++
 				}
@@ -288,7 +304,7 @@ func skipWrapperTokens(toks []string) int {
 			return idx
 		case "nice":
 			idx++
-			if idx < len(toks) && (toks[idx] == "-n" || toks[idx] == "--adjustment") {
+			if idx < len(toks) && (shortFlagConsumesNextArg(toks[idx], "n") || toks[idx] == "--adjustment") {
 				idx += 2
 			} else if idx < len(toks) && strings.HasPrefix(toks[idx], "-") {
 				idx++
@@ -301,7 +317,7 @@ func skipWrapperTokens(toks []string) int {
 				if fl == "--" {
 					break
 				}
-				if (fl == "-s" || fl == "-k" || fl == "--signal" || fl == "--kill-after") && idx < len(toks) {
+				if (shortFlagConsumesNextArg(fl, "sk") || fl == "--signal" || fl == "--kill-after") && idx < len(toks) {
 					idx++
 				}
 			}
@@ -333,41 +349,47 @@ func extractEnvSplitStringPayloads(vals []string) []string {
 			if !strings.HasPrefix(fl, "-") || fl == "-" {
 				break
 			}
-			if strings.HasPrefix(fl, "--split-string=") {
-				out = append(out, fl[len("--split-string="):])
-				continue
-			}
-			if fl == "--split-string" {
-				if j+1 < len(vals) {
-					out = append(out, vals[j+1])
-					j++
+			if strings.HasPrefix(fl, "--") {
+				flagName := fl
+				flagVal := ""
+				hasEq := false
+				if eq := strings.IndexByte(fl, '='); eq > 0 {
+					flagName = fl[:eq]
+					flagVal = fl[eq+1:]
+					hasEq = true
 				}
-				continue
-			}
-			if fl == "-u" || fl == "--unset" || fl == "-C" || fl == "--chdir" || fl == "-P" ||
-				fl == "--block-signal" || fl == "--default-signal" || fl == "--ignore-signal" {
-				if j+1 < len(vals) {
-					j++
-				}
-				continue
-			}
-			if !strings.HasPrefix(fl, "--") {
-				for k := 1; k < len(fl); k++ {
-					switch fl[k] {
-					case 'S':
-						if k+1 < len(fl) {
-							out = append(out, fl[k+1:])
-						} else if j+1 < len(vals) {
-							out = append(out, vals[j+1])
-							j++
-						}
-						k = len(fl)
-					case 'u', 'C', 'P':
-						if k+1 == len(fl) && j+1 < len(vals) {
-							j++
-						}
-						k = len(fl)
+				if isEnvSplitStringLongFlag(flagName) {
+					if hasEq {
+						out = append(out, flagVal)
+					} else if j+1 < len(vals) {
+						out = append(out, vals[j+1])
+						j++
 					}
+					continue
+				}
+				if !hasEq && (flagName == "--unset" || flagName == "--chdir" ||
+					flagName == "--block-signal" || flagName == "--default-signal" || flagName == "--ignore-signal") {
+					if j+1 < len(vals) {
+						j++
+					}
+				}
+				continue
+			}
+			for k := 1; k < len(fl); k++ {
+				switch fl[k] {
+				case 'S':
+					if k+1 < len(fl) {
+						out = append(out, fl[k+1:])
+					} else if j+1 < len(vals) {
+						out = append(out, vals[j+1])
+						j++
+					}
+					k = len(fl)
+				case 'u', 'C', 'P':
+					if k+1 == len(fl) && j+1 < len(vals) {
+						j++
+					}
+					k = len(fl)
 				}
 			}
 		}
