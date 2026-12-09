@@ -479,6 +479,9 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 				serveIndexWithBridge(w)
 				return
 			}
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			fileServer.ServeHTTP(w, r)
 		})
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -674,6 +675,18 @@ func buildTrayTooltipWithSnapshot(deps *Deps, snap trayProxySnapshot) string {
 	return clampTrayTooltip(tip, 120)
 }
 
+func withImmutableAssetCache(next http.Handler) http.Handler {
+	if next == nil {
+		return nil
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 	webView2Path := strings.TrimSpace(deps.Paths.WebView2Dir)
 	if webView2Path == "" && strings.TrimSpace(deps.Paths.CacheDir) != "" {
@@ -700,7 +713,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			application.NewService(deps.UpdaterSvc),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler: withImmutableAssetCache(application.AssetFileServerFS(assets)),
 		},
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
