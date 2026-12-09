@@ -8,6 +8,7 @@ require (
 	github.com/coder/websocket v1.8.14
 	github.com/google/uuid v1.6.0
 	github.com/pkg/sftp v1.13.1
+	github.com/ulikunitz/xz v0.5.15
 	github.com/wailsapp/wails/v3 v3.1.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/sys v0.50.0

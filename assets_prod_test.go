@@ -13,8 +13,10 @@ import (
 )
 
 func TestProductionFrontendAssets_AssetFileServerFS(t *testing.T) {
-	if _, err := prodFrontendPack.Open("frontend/dist-embed/assets.rhpack.gz"); err != nil {
-		t.Skip("frontend/dist-embed/assets.rhpack.gz not built yet")
+	_, errBin := prodFrontendPack.Open("frontend/dist-embed/assets.rhpack.bin")
+	_, errGz := prodFrontendPack.Open("frontend/dist-embed/assets.rhpack.gz")
+	if errBin != nil && errGz != nil {
+		t.Skip("frontend/dist-embed/assets.rhpack.{bin,gz} not built yet")
 	}
 
 	handler := application.AssetFileServerFS(FrontendAssets)

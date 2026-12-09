@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -720,6 +721,51 @@ function cfsmPreviewPlugin(): Plugin {
 }
 
 function emitPackedEmbedBundlePlugin(): Plugin {
+  const LZMA1_DICT_BYTES = 3 * 1024 * 1024;
+  const compressPackedBundle = (raw: Buffer): Buffer => {
+    const maxBuffer = 64 * 1024 * 1024;
+    const dictBytes = Math.max(4096, Math.min(LZMA1_DICT_BYTES, raw.length));
+    const rhlzHeader = Buffer.allocUnsafe(8);
+    rhlzHeader.write('RHLZ', 0, 'ascii');
+    rhlzHeader.writeUInt32BE(raw.length, 4);
+
+    const xzBins =
+      process.platform === 'win32'
+        ? ['xz', 'C:\\Program Files\\Git\\usr\\bin\\xz.exe']
+        : ['xz'];
+    for (const bin of xzBins) {
+      const res = spawnSync(
+        bin,
+        ['--format=lzma', `--lzma1=preset=9e,dict=${dictBytes}`, '-c'],
+        { input: raw, maxBuffer },
+      );
+      if (
+        res.status === 0 &&
+        Buffer.isBuffer(res.stdout) &&
+        res.stdout.length >= 13 &&
+        res.stdout[0] < 225
+      ) {
+        return Buffer.concat([rhlzHeader, res.stdout]);
+      }
+    }
+
+    const pyCode =
+      `import lzma,sys;sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read(),format=lzma.FORMAT_ALONE,filters=[{"id":lzma.FILTER_LZMA1,"preset":9|lzma.PRESET_EXTREME,"dict_size":${dictBytes}}]))`;
+    for (const py of ['python3', 'python']) {
+      const res = spawnSync(py, ['-c', pyCode], { input: raw, maxBuffer });
+      if (
+        res.status === 0 &&
+        Buffer.isBuffer(res.stdout) &&
+        res.stdout.length >= 13 &&
+        res.stdout[0] < 225
+      ) {
+        return Buffer.concat([rhlzHeader, res.stdout]);
+      }
+    }
+
+    return zlib.gzipSync(raw, { level: 9 });
+  };
+
   let isProd = false;
   return {
     name: 'routehelm-pack-embed-bundle',
@@ -753,10 +799,11 @@ function emitPackedEmbedBundlePlugin(): Plugin {
         dataLen.writeUInt32BE(e.data.length, 0);
         parts.push(nameLen, nameBuf, dataLen, e.data);
       }
-      const gz = zlib.gzipSync(Buffer.concat(parts), { level: 9 });
+      const packed = compressPackedBundle(Buffer.concat(parts));
       const outDir = path.resolve(__dirname, 'dist-embed');
       fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(path.join(outDir, 'assets.rhpack.gz'), gz);
+      fs.rmSync(path.join(outDir, 'assets.rhpack.gz'), { force: true });
+      fs.writeFileSync(path.join(outDir, 'assets.rhpack.bin'), packed);
     },
   };
 }
