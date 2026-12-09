@@ -117,28 +117,31 @@ func decompressAssetStream(r io.Reader) ([]byte, error) {
 	}
 
 	// Format 3: raw classic LZMA1 stream (with optional uncompressed size in header bytes 5..12).
-	if n == lzma.HeaderLen && lzma.ValidHeader(hdr[:]) {
-		lr, err := (lzma.ReaderConfig{DictCap: maxPackedLZMA1DictCap}).NewReader(bufio.NewReaderSize(stream, 32*1024))
-		if err != nil {
-			return nil, err
-		}
-		uncompressedSize := binary.LittleEndian.Uint64(hdr[5:13])
-		if uncompressedSize > 0 && uncompressedSize <= maxPackedUncompressedSize {
-			data := make([]byte, int(uncompressedSize))
-			if _, err := io.ReadFull(lr, data); err != nil {
+	if n == lzma.HeaderLen && hdr[0] < 225 {
+		dictSize := binary.LittleEndian.Uint32(hdr[1:5])
+		if dictSize >= lzma.MinDictCap && dictSize <= maxPackedLZMA1DictCap {
+			lr, err := (lzma.ReaderConfig{DictCap: maxPackedLZMA1DictCap}).NewReader(bufio.NewReaderSize(stream, 32*1024))
+			if err != nil {
 				return nil, err
 			}
-			var extra [1]byte
-			nExtra, err := lr.Read(extra[:])
-			if nExtra > 0 {
-				return nil, errors.New("packed asset stream exceeds header uncompressed size")
+			uncompressedSize := binary.LittleEndian.Uint64(hdr[5:13])
+			if uncompressedSize > 0 && uncompressedSize <= maxPackedUncompressedSize {
+				data := make([]byte, int(uncompressedSize))
+				if _, err := io.ReadFull(lr, data); err != nil {
+					return nil, err
+				}
+				var extra [1]byte
+				nExtra, err := lr.Read(extra[:])
+				if nExtra > 0 {
+					return nil, errors.New("packed asset stream exceeds header uncompressed size")
+				}
+				if err != nil && !errors.Is(err, io.EOF) {
+					return nil, err
+				}
+				return data, nil
 			}
-			if err != nil && !errors.Is(err, io.EOF) {
-				return nil, err
-			}
-			return data, nil
+			return io.ReadAll(lr)
 		}
-		return io.ReadAll(lr)
 	}
 
 	return nil, errors.New("unsupported packed asset compression header")

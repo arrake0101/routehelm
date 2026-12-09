@@ -7,7 +7,10 @@ import (
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -208,6 +211,157 @@ func TestLazyPackedFS_InvalidHeadersRejected(t *testing.T) {
 		pfs := newLazyPackedFS(src, "pack.bin")
 		if _, err := pfs.Open("frontend/dist/index.html"); err == nil {
 			t.Fatalf("case %d: expected error for malformed payload, got nil", i)
+		}
+	}
+}
+
+func TestLazyPackedFS_ByteIdenticalRoundTrip(t *testing.T) {
+	// 1. Deterministic multi-type source tree round-trip through RHLZ+LZMA1, raw LZMA1, and gzip.
+	pseudoRand := make([]byte, 4096)
+	var x uint32 = 0x12345678
+	for i := range pseudoRand {
+		x ^= x << 13
+		x ^= x >> 17
+		x ^= x << 5
+		pseudoRand[i] = byte(x)
+	}
+	source := map[string][]byte{
+		"frontend/dist/index.html":           []byte("<!doctype html><html><head><meta charset=\"utf-8\"></head><body><div id=\"root\"></div></body></html>"),
+		"frontend/dist/assets/index-001.js":  bytes.Repeat([]byte("export function boot(x){return x*2+1;}\n"), 1024),
+		"frontend/dist/assets/style-002.css": bytes.Repeat([]byte(".rh-card{display:flex;gap:8px;padding:12px}\n"), 512),
+		"frontend/dist/assets/bin-003.wasm":  pseudoRand,
+		"frontend/dist/assets/empty.txt":     {},
+		"frontend/dist/nested/deep/data.json": []byte(`{"ok":true,"items":[1,2,3]}`),
+	}
+
+	packs := []struct {
+		name string
+		path string
+		data []byte
+	}{
+		{"rhlz-lzma1", "frontend/dist-embed/assets.rhpack.bin", buildTestLZMA1Pack(t, source, true)},
+		{"raw-lzma1", "frontend/dist-embed/assets.rhpack.bin", buildTestLZMA1Pack(t, source, false)},
+		{"gzip-fallback", "frontend/dist-embed/assets.rhpack.gz", buildTestPack(t, source)},
+	}
+	for _, tc := range packs {
+		t.Run(tc.name, func(t *testing.T) {
+			pfs := newLazyPackedFS(fstest.MapFS{tc.path: &fstest.MapFile{Data: tc.data}}, tc.path)
+			if err := pfs.load(); err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if len(pfs.files) != len(source) {
+				t.Fatalf("file count mismatch: got %d want %d", len(pfs.files), len(source))
+			}
+			for name, want := range source {
+				got, err := fs.ReadFile(pfs, name)
+				if err != nil {
+					t.Fatalf("ReadFile(%s): %v", name, err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("byte mismatch for %s: got %d B want %d B", name, len(got), len(want))
+				}
+			}
+		})
+	}
+
+	// 2. When a built frontend/dist and embedded pack both exist on disk, verify every single file
+	// in frontend/dist matches the unpacked bundle byte-for-byte.
+	var packFile string
+	for _, cand := range []string{"frontend/dist-embed/assets.rhpack.bin", "frontend/dist-embed/assets.rhpack.gz"} {
+		if _, err := os.Stat(cand); err == nil {
+			packFile = cand
+			break
+		}
+	}
+	if packFile == "" {
+		return
+	}
+	distFiles := map[string][]byte{}
+	_ = filepath.WalkDir("frontend/dist", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if d.Name() == ".gitkeep" {
+			return nil
+		}
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		distFiles[filepath.ToSlash(p)] = data
+		return nil
+	})
+	if len(distFiles) == 0 {
+		return
+	}
+	rawPack, err := os.ReadFile(packFile)
+	if err != nil {
+		t.Fatalf("read %s: %v", packFile, err)
+	}
+	pfs := newLazyPackedFS(fstest.MapFS{packFile: &fstest.MapFile{Data: rawPack}}, packFile)
+	if err := pfs.load(); err != nil {
+		t.Fatalf("load %s: %v", packFile, err)
+	}
+	if len(pfs.files) != len(distFiles) {
+		t.Fatalf("disk pack file count %d != frontend/dist count %d", len(pfs.files), len(distFiles))
+	}
+	for rel, want := range distFiles {
+		got, err := fs.ReadFile(pfs, rel)
+		if err != nil {
+			t.Fatalf("ReadFile(%s): %v", rel, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("byte mismatch against frontend/dist for %s", rel)
+		}
+	}
+}
+
+func BenchmarkLazyPackedFS_Unpack(b *testing.B) {
+	var packPath string
+	var packData []byte
+	for _, cand := range []string{"frontend/dist-embed/assets.rhpack.bin", "frontend/dist-embed/assets.rhpack.gz"} {
+		if raw, err := os.ReadFile(cand); err == nil && len(raw) > 0 {
+			packPath = cand
+			packData = raw
+			break
+		}
+	}
+	if len(packData) == 0 {
+		packPath = "frontend/dist-embed/assets.rhpack.bin"
+		entries := map[string][]byte{
+			"frontend/dist/index.html":          []byte("<!doctype html><html><body><div id=\"root\"></div></body></html>"),
+			"frontend/dist/assets/index-app.js": []byte(strings.Repeat("export function render(n){return n+1;}\n", 12000)),
+			"frontend/dist/assets/vendor-ui.js": []byte(strings.Repeat("const btn=(p)=>`<button>${p}</button>`;\n", 12000)),
+			"frontend/dist/assets/index.css":    []byte(strings.Repeat(".rh-box{display:grid;gap:8px;margin:0}\n", 4000)),
+		}
+		raw := buildRawRHPK(entries)
+		var out bytes.Buffer
+		out.WriteString(packedLZMAHeaderMagic)
+		var sz [4]byte
+		binary.BigEndian.PutUint32(sz[:], uint32(len(raw)))
+		out.Write(sz[:])
+		lw, err := (lzma.WriterConfig{DictCap: 3 << 20}).NewWriter(&out)
+		if err != nil {
+			b.Fatalf("lzma writer: %v", err)
+		}
+		if _, err := lw.Write(raw); err != nil {
+			b.Fatalf("lzma write: %v", err)
+		}
+		if err := lw.Close(); err != nil {
+			b.Fatalf("lzma close: %v", err)
+		}
+		packData = out.Bytes()
+	}
+
+	src := fstest.MapFS{
+		packPath: &fstest.MapFile{Data: packData},
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		pfs := newLazyPackedFS(src, packPath)
+		if err := pfs.load(); err != nil {
+			b.Fatalf("load: %v", err)
 		}
 	}
 }
