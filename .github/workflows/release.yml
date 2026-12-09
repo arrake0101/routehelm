@@ -316,7 +316,7 @@ jobs:
           $prevCgo = $env:CGO_ENABLED
           try {
             $env:CGO_ENABLED = "0"
-            go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s ${env:EXTRA_LDFLAGS}" -o bin/bin/routehelm-service.exe ./cmd/routehelm-service
+            go build -tags "production,release" -trimpath -buildvcs=false -gcflags="all=-l" -ldflags="-w -s ${env:EXTRA_LDFLAGS}" -o bin/bin/routehelm-service.exe ./cmd/routehelm-service
             if ($LASTEXITCODE -ne 0) { throw "go build routehelm-service.exe failed!" }
           } finally {
             $env:CGO_ENABLED = $prevCgo
@@ -428,6 +428,7 @@ jobs:
               -o "${OUT_DIR}/routehelm" ./cmd/routehelm
 
             CGO_ENABLED=0 go build -tags "production,release" -trimpath -buildvcs=false \
+              -gcflags="all=-l" \
               -ldflags="-w -s ${EXTRA_LDFLAGS}" \
               -o "${OUT_DIR}/bin/routehelm-service" ./cmd/routehelm-service
 
@@ -537,6 +538,7 @@ jobs:
             -o bin/routehelm ./cmd/routehelm
 
           CGO_ENABLED=0 go build -tags "production,release" -trimpath -buildvcs=false \
+            -gcflags="all=-l" \
             -ldflags="-w -s ${EXTRA_LDFLAGS}" \
             -o bin/bin/routehelm-service ./cmd/routehelm-service
 

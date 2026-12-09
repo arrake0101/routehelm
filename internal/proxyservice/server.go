@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-
-	"routehelm/internal/lazyre"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"routehelm/internal/lazyre"
 )
 
 const (
@@ -115,9 +114,15 @@ type Server struct {
 	verifyBinaryFn   func(ctx context.Context, path string) error
 	isOwnerAliveFn   func(pid int) bool
 
-	httpSrv *http.Server
-	ln      net.Listener
-	logs    *logRing
+	srvMu       sync.Mutex
+	ln          net.Listener
+	conns       map[net.Conn]struct{}
+	connWG      sync.WaitGroup
+	closing     bool
+	shutdownCtx context.Context
+	shutdownFn  context.CancelFunc
+
+	logs *logRing
 
 	opMu          sync.Mutex
 	mu            sync.RWMutex
@@ -153,6 +158,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		aliveFn = isProcessAlive
 	}
 
+	shutdownCtx, shutdownFn := context.WithCancel(context.Background())
 	s := &Server{
 		ipcAddr:          ipcAddr,
 		tokenPath:        tokenPath,
@@ -160,18 +166,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		watchdogInterval: interval,
 		verifyBinaryFn:   cfg.VerifyBinaryFn,
 		isOwnerAliveFn:   aliveFn,
+		conns:            make(map[net.Conn]struct{}),
+		shutdownCtx:      shutdownCtx,
+		shutdownFn:       shutdownFn,
 		logs:             newLogRing(defaultLogRingCap),
-	}
-
-	mux := http.NewServeMux()
-	mux.HandleFunc("/v1/health", s.withAuth(s.handleHealth))
-	mux.HandleFunc("/v1/start", s.withAuth(s.handleStart))
-	mux.HandleFunc("/v1/stop", s.withAuth(s.handleStop))
-	mux.HandleFunc("/v1/logs", s.withAuth(s.handleLogs))
-
-	s.httpSrv = &http.Server{
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
 	}
 	return s, nil
 }
@@ -187,15 +185,12 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
+	s.srvMu.Lock()
 	s.ln = ln
-	s.mu.Unlock()
+	s.closing = false
+	s.srvMu.Unlock()
 
-	err = s.httpSrv.Serve(ln)
-	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
-		return nil
-	}
-	return err
+	return s.serve(ln)
 }
 
 // StartAsync binds the IPC listener and serves in a background goroutine.
@@ -204,14 +199,65 @@ func (s *Server) StartAsync() error {
 	if err != nil {
 		return err
 	}
-	s.mu.Lock()
+	s.srvMu.Lock()
 	s.ln = ln
-	s.mu.Unlock()
+	s.closing = false
+	s.srvMu.Unlock()
 
 	go func() {
-		_ = s.httpSrv.Serve(ln)
+		_ = s.serve(ln)
 	}()
 	return nil
+}
+
+func (s *Server) serve(ln net.Listener) error {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			s.srvMu.Lock()
+			closing := s.closing
+			s.srvMu.Unlock()
+			if closing || errors.Is(err, net.ErrClosed) {
+				return nil
+			}
+			return err
+		}
+
+		s.srvMu.Lock()
+		if s.closing {
+			s.srvMu.Unlock()
+			_ = conn.Close()
+			return nil
+		}
+		s.conns[conn] = struct{}{}
+		s.connWG.Add(1)
+		s.srvMu.Unlock()
+
+		go func(c net.Conn) {
+			defer s.connWG.Done()
+			defer s.untrackAndCloseConn(c)
+			s.serveConn(c)
+		}(conn)
+	}
+}
+
+func (s *Server) untrackAndCloseConn(conn net.Conn) {
+	s.srvMu.Lock()
+	delete(s.conns, conn)
+	s.srvMu.Unlock()
+	_ = conn.Close()
+}
+
+func (s *Server) closeActiveConns() {
+	s.srvMu.Lock()
+	active := make([]net.Conn, 0, len(s.conns))
+	for c := range s.conns {
+		active = append(active, c)
+	}
+	s.srvMu.Unlock()
+	for _, c := range active {
+		_ = c.Close()
+	}
 }
 
 // Shutdown gracefully stops any running sing-box child and closes the IPC HTTP server.
@@ -221,30 +267,75 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		ctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 	}
+	s.shutdownFn()
 	s.stopCurrentChild(defaultGraceMs)
-	s.mu.RLock()
+
+	s.srvMu.Lock()
+	s.closing = true
 	ln := s.ln
-	s.mu.RUnlock()
+	s.ln = nil
+	s.srvMu.Unlock()
+
 	if ln != nil {
 		_ = ln.Close()
 	}
-	return s.httpSrv.Shutdown(ctx)
-}
 
-func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimSpace(r.Header.Get(HeaderToken))
-		if !constantTimeTokenMatch(got, s.token) {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized", "invalid or missing service token")
-			return
-		}
-		next(w, r)
+	done := make(chan struct{})
+	go func() {
+		s.connWG.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		s.closeActiveConns()
+		return ctx.Err()
 	}
 }
 
-func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
+func (s *Server) serveConn(conn net.Conn) {
+	br := bufio.NewReaderSize(conn, 4096)
+	req, err := readIPCRequest(conn, br, ipcMaxRequestBody)
+	if err != nil {
+		if errors.Is(err, io.EOF) || errors.Is(err, net.ErrClosed) {
+			return
+		}
+		if errors.Is(err, errBodyTooLarge) {
+			writeIPCJSONError(conn, statusPayloadTooLarge, "payload_too_large", err.Error())
+			return
+		}
+		writeIPCJSONError(conn, statusBadRequest, "bad_request", err.Error())
+		return
+	}
+
+	var handler func(net.Conn, *ipcHTTPRequest)
+	switch req.Path {
+	case "/v1/health":
+		handler = s.handleHealth
+	case "/v1/start":
+		handler = s.handleStart
+	case "/v1/stop":
+		handler = s.handleStop
+	case "/v1/logs":
+		handler = s.handleLogs
+	default:
+		writeIPCJSONError(conn, statusNotFound, "not_found", "not found")
+		return
+	}
+
+	got := strings.TrimSpace(req.Header(HeaderToken))
+	if !constantTimeTokenMatch(got, s.token) {
+		writeIPCJSONError(conn, statusUnauthorized, "unauthorized", "invalid or missing service token")
+		return
+	}
+	handler(conn, req)
+}
+
+func (s *Server) handleHealth(conn net.Conn, r *ipcHTTPRequest) {
+	if r.Method != httpMethodGet {
+		writeIPCJSONError(conn, statusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
 	}
 	s.mu.RLock()
@@ -266,33 +357,28 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		resp.OwnerPID = ch.ownerPID
 		resp.StartedAt = ch.startedAt.Format(time.RFC3339)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeIPCJSON(conn, statusOK, resp)
 }
 
-func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
-	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad_request", err.Error())
+func (s *Server) handleStart(conn net.Conn, r *ipcHTTPRequest) {
+	if r.Method != httpMethodPost {
+		writeIPCJSONError(conn, statusMethodNotAllowed, "method_not_allowed", "use POST")
 		return
 	}
 	var req StartRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "bad_json", err.Error())
+	if err := json.Unmarshal(r.Body, &req); err != nil {
+		writeIPCJSONError(conn, statusBadRequest, "bad_json", err.Error())
 		return
 	}
 
-	resolvedBin, err := ValidateSingBoxBinary(r.Context(), req.BinaryPath, s.verifyBinaryFn)
+	resolvedBin, err := ValidateSingBoxBinary(s.shutdownCtx, req.BinaryPath, s.verifyBinaryFn)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_binary", err.Error())
+		writeIPCJSONError(conn, statusBadRequest, "invalid_binary", err.Error())
 		return
 	}
 	resolvedCfg, err := ValidateRuntimeConfig(req.ConfigPath)
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid_config", err.Error())
+		writeIPCJSONError(conn, statusBadRequest, "invalid_config", err.Error())
 		return
 	}
 
@@ -307,16 +393,16 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "pipe_error", err.Error())
+		writeIPCJSONError(conn, statusInternalServerError, "pipe_error", err.Error())
 		return
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "pipe_error", err.Error())
+		writeIPCJSONError(conn, statusInternalServerError, "pipe_error", err.Error())
 		return
 	}
 	if err := cmd.Start(); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "start_failed", err.Error())
+		writeIPCJSONError(conn, statusInternalServerError, "start_failed", err.Error())
 		return
 	}
 
@@ -372,38 +458,42 @@ func (s *Server) handleStart(w http.ResponseWriter, r *http.Request) {
 		go s.runOwnerWatchdog(watchCtx, ch)
 	}
 
-	writeJSON(w, http.StatusOK, StartResponse{
+	writeIPCJSON(conn, statusOK, StartResponse{
 		OK:       true,
 		ChildPID: ch.pid,
 	})
 }
 
-func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use POST")
+func (s *Server) handleStop(conn net.Conn, r *ipcHTTPRequest) {
+	if r.Method != httpMethodPost {
+		writeIPCJSONError(conn, statusMethodNotAllowed, "method_not_allowed", "use POST")
+		return
+	}
+	if len(r.Body) > ipcMaxStopBody {
+		writeIPCJSONError(conn, statusPayloadTooLarge, "payload_too_large", "stop request body exceeds limit")
 		return
 	}
 	var req StopRequest
-	if body, err := io.ReadAll(io.LimitReader(r.Body, 16*1024)); err == nil && len(strings.TrimSpace(string(body))) > 0 {
-		_ = json.Unmarshal(body, &req)
+	if len(strings.TrimSpace(string(r.Body))) > 0 {
+		_ = json.Unmarshal(r.Body, &req)
 	}
 	s.stopCurrentChild(clampGraceMs(req.GraceMs))
-	writeJSON(w, http.StatusOK, StopResponse{OK: true})
+	writeIPCJSON(conn, statusOK, StopResponse{OK: true})
 }
 
-func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed", "use GET")
+func (s *Server) handleLogs(conn net.Conn, r *ipcHTTPRequest) {
+	if r.Method != httpMethodGet {
+		writeIPCJSONError(conn, statusMethodNotAllowed, "method_not_allowed", "use GET")
 		return
 	}
 	var since uint64
-	if raw := strings.TrimSpace(r.URL.Query().Get("since")); raw != "" {
+	if raw := strings.TrimSpace(r.QueryParam("since")); raw != "" {
 		if parsed, err := strconv.ParseUint(raw, 10, 64); err == nil {
 			since = parsed
 		}
 	}
 	entries, lastSeq := s.logs.Since(since)
-	writeJSON(w, http.StatusOK, LogsResponse{
+	writeIPCJSON(conn, statusOK, LogsResponse{
 		Entries: entries,
 		LastSeq: lastSeq,
 	})
@@ -523,18 +613,4 @@ func detectLogLevel(line, fallback string) string {
 		}
 	}
 	return normalizeLogLevel(fallback)
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeJSONError(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, map[string]any{
-		"ok":    false,
-		"code":  code,
-		"error": msg,
-	})
 }
