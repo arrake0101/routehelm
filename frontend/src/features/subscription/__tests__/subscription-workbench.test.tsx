@@ -679,6 +679,152 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     remounted.unmount();
   });
 
+  it('PublishTab: profile card ContextMenu supports Copy Link, Rename focus, Duplicate draft, Republish, Revoke confirm, and Delete with ConfirmDialog down to empty state', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const deleteSpy = vi.spyOn(SubscriptionsApi, 'deleteSubscriptionProfile');
+    const publishSpy = vi.spyOn(SubscriptionsApi, 'publishSubscription');
+    const revealSpy = vi.spyOn(SubscriptionsApi, 'revealPublishURL');
+    revealSpy.mockResolvedValue({
+      subscribeUrl: 'https://sub.example.com/s/bare_tok_ctx_01/mobile-main.json',
+      singboxImportUrl: 'sing-box://import-remote-profile?url=https%3A%2F%2Fsub.example.com%2Fs%2Fbare_tok_ctx_01%2Fmobile-main.json',
+      deployMode: 'sftp_static',
+      targetFormat: 'singbox_mobile',
+      profileName: '手机主力',
+      fileName: 'mobile-main.json',
+    });
+
+    const view = render(
+      <div style={{ width: 1200, height: 760, display: 'flex' }}>
+        <SubscriptionWorkbench locale="zh-CN" hosts={MOCK_HOSTS} initialTab="publish" />
+      </div>,
+    );
+
+    const mobileCard = await screen.findByTestId('sub-profile-item-sp-mobile-main');
+    const desktopCard = await screen.findByTestId('sub-profile-item-sp-desktop-win');
+
+    fireEvent.contextMenu(mobileCard);
+    const mobileMenu = await screen.findByTestId('publish-profile-ctx-menu-sp-mobile-main');
+    expect(mobileMenu).toBeInTheDocument();
+    const copyItem = screen.getByTestId('publish-profile-ctx-copy-sp-mobile-main');
+    const renameItem = screen.getByTestId('publish-profile-ctx-rename-sp-mobile-main');
+    const duplicateItem = screen.getByTestId('publish-profile-ctx-duplicate-sp-mobile-main');
+    const publishItem = screen.getByTestId('publish-profile-ctx-publish-sp-mobile-main');
+    const revokeItem = screen.getByTestId('publish-profile-ctx-revoke-sp-mobile-main');
+    const deleteItem = screen.getByTestId('publish-profile-ctx-delete-sp-mobile-main');
+
+    expect(copyItem).not.toHaveAttribute('aria-disabled', 'true');
+    expect(renameItem).toBeInTheDocument();
+    expect(duplicateItem).toBeInTheDocument();
+    expect(publishItem.textContent).toContain('重新发布');
+    expect(revokeItem).not.toHaveAttribute('aria-disabled', 'true');
+    expect(deleteItem.className).toContain('text-[var(--rh-danger)]');
+
+    fireEvent.click(copyItem);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        'https://sub.example.com/s/bare_tok_ctx_01/mobile-main.json',
+      );
+      expect(screen.getByTestId('sub-publish-status').textContent).toContain('手机主力');
+    });
+
+    fireEvent.contextMenu(desktopCard);
+    await screen.findByTestId('publish-profile-ctx-menu-sp-desktop-win');
+    expect(screen.getByTestId('publish-profile-ctx-copy-sp-desktop-win')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    expect(screen.getByTestId('publish-profile-ctx-revoke-sp-desktop-win')).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    );
+    fireEvent.click(screen.getByTestId('publish-profile-ctx-rename-sp-desktop-win'));
+    await waitFor(() => {
+      const nameInput = screen.getByTestId('sub-profile-name-input') as HTMLInputElement;
+      expect(nameInput.value).toBe('Windows 桌面');
+      expect(document.activeElement).toBe(nameInput);
+    });
+
+    fireEvent.contextMenu(screen.getByTestId('sub-profile-item-sp-mobile-main'));
+    fireEvent.click(await screen.findByTestId('publish-profile-ctx-duplicate-sp-mobile-main'));
+    await waitFor(() => {
+      const nameInput = screen.getByTestId('sub-profile-name-input') as HTMLInputElement;
+      expect(nameInput.value).toBe('手机主力 副本');
+      expect(screen.getByTestId('sub-profile-unsaved-badge')).toBeInTheDocument();
+      expect(screen.getByTestId('sub-delivery-unpublished')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByTestId('sub-profile-save-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('sub-profile-unsaved-badge')).toBeNull();
+      expect(view.container.querySelectorAll('[data-testid^="sub-profile-item-"]').length).toBe(3);
+    });
+
+    fireEvent.contextMenu(screen.getByTestId('sub-profile-item-sp-desktop-win'));
+    fireEvent.click(await screen.findByTestId('publish-profile-ctx-publish-sp-desktop-win'));
+    await waitFor(() => {
+      expect(publishSpy).toHaveBeenCalledWith('sp-desktop-win');
+    });
+
+    fireEvent.contextMenu(screen.getByTestId('sub-profile-item-sp-mobile-main'));
+    fireEvent.click(await screen.findByTestId('publish-profile-ctx-revoke-sp-mobile-main'));
+    const revokeDialog = await screen.findByTestId('sub-revoke-dialog');
+    expect(revokeDialog.textContent).toContain('手机主力');
+    fireEvent.click(screen.getByTestId('sub-revoke-dialog-cancel'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('sub-revoke-dialog')).toBeNull();
+    });
+
+    fireEvent.contextMenu(screen.getByTestId('sub-profile-item-sp-mobile-main'));
+    fireEvent.click(await screen.findByTestId('publish-profile-ctx-delete-sp-mobile-main'));
+    const deleteDialog = await screen.findByTestId('sub-delete-profile-dialog');
+    expect(deleteDialog.textContent).toContain('手机主力');
+    expect(screen.getByTestId('sub-delete-profile-live-warning')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('sub-delete-profile-dialog-confirm'));
+    await waitFor(() => {
+      expect(deleteSpy).toHaveBeenCalledWith('sp-mobile-main');
+      expect(screen.queryByTestId('sub-profile-item-sp-mobile-main')).toBeNull();
+    });
+
+    while (view.container.querySelectorAll('[data-testid^="sub-profile-item-"]').length > 0) {
+      const remainingCard = view.container.querySelector(
+        '[data-testid^="sub-profile-item-"]',
+      ) as HTMLElement;
+      const pid = remainingCard.getAttribute('data-testid')!.replace('sub-profile-item-', '');
+      fireEvent.contextMenu(remainingCard);
+      fireEvent.click(await screen.findByTestId(`publish-profile-ctx-delete-${pid}`));
+      await screen.findByTestId('sub-delete-profile-dialog');
+      fireEvent.click(screen.getByTestId('sub-delete-profile-dialog-confirm'));
+      await waitFor(() => {
+        expect(screen.queryByTestId(`sub-profile-item-${pid}`)).toBeNull();
+      });
+    }
+
+    expect(await screen.findByTestId('sub-profiles-empty')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-publish-empty-state')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-publish-empty-new-btn')).toBeInTheDocument();
+    assertNoCjkInMono(view.baseElement);
+    view.unmount();
+
+    resetStandaloneSubscriptionState();
+    const enView = render(
+      <div style={{ width: 1200, height: 760, display: 'flex' }}>
+        <SubscriptionWorkbench locale="en-US" hosts={MOCK_HOSTS} initialTab="publish" />
+      </div>,
+    );
+    fireEvent.contextMenu(await screen.findByTestId('sub-profile-item-sp-mobile-main'));
+    const enMenu = await screen.findByTestId('publish-profile-ctx-menu-sp-mobile-main');
+    expect(hasCjk(enMenu.textContent ?? '')).toBe(false);
+    expect(enMenu.textContent).toContain('Copy Subscription Link');
+    expect(enMenu.textContent).toContain('Duplicate Profile');
+    expect(enMenu.textContent).toContain('Delete Profile');
+    assertNoCjkInMono(enView.baseElement);
+    enView.unmount();
+  });
+
   it('App Integration, Quiet Sidebar AI Entry, en-US Zero-CJK & Copy Hygiene: opens real AgentDrawer with @发布方案 context and keeps all 4 tabs & locale keys clean', async () => {
     vi.spyOn(HostsApi, 'list').mockResolvedValue(MOCK_HOSTS);
 

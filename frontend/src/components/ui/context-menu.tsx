@@ -38,7 +38,7 @@ export function ContextMenuItem({
     <ContextMenuPrimitive.Item
       data-slot="context-menu-item"
       className={cn(
-        'flex cursor-pointer items-center gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-[12px] outline-none select-none data-[highlighted]:bg-[var(--rh-bg-muted)]',
+        'flex cursor-pointer items-center gap-2 rounded-[var(--rh-radius-sm)] px-2.5 py-1.5 text-[12px] outline-none select-none data-[highlighted]:bg-[var(--rh-bg-muted)] data-[disabled]:cursor-not-allowed data-[disabled]:text-[var(--rh-text-muted)] data-[disabled]:opacity-55 data-[disabled]:data-[highlighted]:bg-transparent',
         variant === 'danger' && 'text-[var(--rh-danger)]',
         className,
       )}

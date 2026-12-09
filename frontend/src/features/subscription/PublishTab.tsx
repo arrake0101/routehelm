@@ -6,8 +6,10 @@ import {
   CopyIcon,
   DownloadIcon,
   EyeIcon,
+  FilesIcon,
   LayersIcon,
   Loader2,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   RefreshCwIcon,
@@ -33,6 +35,11 @@ import {
   CardTitle,
   CodeBlock,
   ConfirmDialog,
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuPopup,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
   Input,
   ScrollArea,
   Select,
@@ -197,6 +204,14 @@ function buildMaskedUrlPreview(draft: SubscriptionProfile): string {
   return `${(draft.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/********/${draft.fileSlug}.${fileExtensionForFormat(draft.targetFormat)}`;
 }
 
+function isProfilePublished(p: SubscriptionProfile): boolean {
+  return Boolean(
+    p.id &&
+      p.lastPublishedAt &&
+      (p.publishMode === 'cloudflare_worker' || p.publishMode === 'sftp_static'),
+  );
+}
+
 function profileSyncSig(p: SubscriptionProfile): string {
   return [
     p.id,
@@ -244,7 +259,7 @@ export function PublishTab({
   );
   const activeSourceProfile = profiles.find((p) => p.id === selectedId) ?? profiles[0] ?? null;
   const draft =
-    draftState && profiles.some((p) => p.id === draftState.id)
+    draftState && (draftState.id === '' || profiles.some((p) => p.id === draftState.id))
       ? draftState
       : activeSourceProfile
         ? cloneSubProfile(activeSourceProfile)
@@ -274,11 +289,14 @@ export function PublishTab({
   const [rotateConfirmOpen, setRotateConfirmOpen] = useState(false);
   const [rotateError, setRotateError] = useState('');
 
-  const [revokeConfirmOpen, setRevokeConfirmOpen] = useState(false);
+  const [pendingRevoke, setPendingRevoke] = useState<SubscriptionProfile | null>(null);
   const [revokeError, setRevokeError] = useState('');
 
   const [pendingDelete, setPendingDelete] = useState<SubscriptionProfile | null>(null);
   const [deleteError, setDeleteError] = useState('');
+
+  const profileNameInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingRenameFocusRef = useRef(false);
 
   const onRevealRef = useRef(onRevealPublishURL);
   onRevealRef.current = onRevealPublishURL;
@@ -296,6 +314,9 @@ export function PublishTab({
   }, []);
 
   useEffect(() => {
+    if (draftState && draftState.id === '') {
+      return;
+    }
     if (profiles.length === 0) {
       lastSyncedSigRef.current = '';
       setSelectedId('');
@@ -334,12 +355,7 @@ export function PublishTab({
     }
   }, [profiles, selectedId, draftState]);
 
-  const isPublishedDeliverable = Boolean(
-    draft &&
-      draft.id &&
-      draft.lastPublishedAt &&
-      (draft.publishMode === 'cloudflare_worker' || draft.publishMode === 'sftp_static'),
-  );
+  const isPublishedDeliverable = Boolean(draft && isProfilePublished(draft));
 
   useEffect(() => {
     if (!isPublishedDeliverable || !draft) {
@@ -482,7 +498,9 @@ export function PublishTab({
   };
 
   const selectProfile = (p: SubscriptionProfile) => {
+    actionSeqRef.current += 1;
     lastSyncedSigRef.current = profileSyncSig(p);
+    activeProfileIdRef.current = p.id;
     setSelectedId(p.id);
     setDraft(cloneSubProfile(p));
     setPreview(null);
@@ -576,6 +594,10 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
       }
+      if (!reqProfileId) {
+        activeProfileIdRef.current = saved.id;
+        setSelectedId(saved.id);
+      }
       lastSyncedSigRef.current = profileSyncSig(saved);
       setDraft(cloneSubProfile(saved));
       const res = await onPreviewCompile(saved.id);
@@ -606,6 +628,10 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
       }
+      if (!reqProfileId) {
+        activeProfileIdRef.current = saved.id;
+        setSelectedId(saved.id);
+      }
       lastSyncedSigRef.current = profileSyncSig(saved);
       setDraft(cloneSubProfile(saved));
       const runner =
@@ -626,17 +652,20 @@ export function PublishTab({
     }
   };
 
-  const handlePublishNow = async () => {
-    if (!draft) return;
-    const reqProfileId = draft.id;
+  const publishTarget = async (target: SubscriptionProfile) => {
+    const reqProfileId = target.id;
     const seq = ++actionSeqRef.current;
     setBusyAction('publish');
     setErrorMsg('');
     setStatusMsg('');
     try {
-      const saved = await onSaveProfile(draft);
+      const saved = await onSaveProfile(target);
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
+      }
+      if (!reqProfileId) {
+        activeProfileIdRef.current = saved.id;
+        setSelectedId(saved.id);
       }
       lastSyncedSigRef.current = profileSyncSig(saved);
       const res = await onPublishSubscription(saved.id);
@@ -658,6 +687,11 @@ export function PublishTab({
     }
   };
 
+  const handlePublishNow = async () => {
+    if (!draft) return;
+    await publishTarget(draft);
+  };
+
   const handleExportLocal = async () => {
     if (!draft) return;
     const reqProfileId = draft.id;
@@ -669,6 +703,10 @@ export function PublishTab({
       const saved = await onSaveProfile(draft);
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
+      }
+      if (!reqProfileId) {
+        activeProfileIdRef.current = saved.id;
+        setSelectedId(saved.id);
       }
       lastSyncedSigRef.current = profileSyncSig(saved);
       const res = await onExportLocal(saved.id);
@@ -792,16 +830,19 @@ export function PublishTab({
   };
 
   const confirmRevoke = async () => {
-    if (!draft) return;
+    const target = pendingRevoke;
+    if (!target) return;
     setRevokeError('');
     try {
-      const res = await onRevokeSubscription(draft.id);
-      lastSyncedSigRef.current = profileSyncSig(res.profile);
-      setDraft(cloneSubProfile(res.profile));
-      setRevealed(null);
-      setQrSvgDataUri('');
+      const res = await onRevokeSubscription(target.id);
+      if (draft?.id === target.id) {
+        lastSyncedSigRef.current = profileSyncSig(res.profile);
+        setDraft(cloneSubProfile(res.profile));
+        setRevealed(null);
+        setQrSvgDataUri('');
+      }
       setStatusMsg(res.verifyMessage || t('sub.publish.revokedNotice'));
-      setRevokeConfirmOpen(false);
+      setPendingRevoke(null);
     } catch (err) {
       setRevokeError(err instanceof Error ? err.message : String(err));
     }
@@ -809,13 +850,116 @@ export function PublishTab({
 
   const confirmDeleteProfile = async () => {
     if (!pendingDelete) return;
+    const target = pendingDelete;
+    const wasSelected = draft?.id === target.id || selectedId === target.id;
+    const remaining = profiles.filter((item) => item.id !== target.id);
+    const prevIdx = profiles.findIndex((item) => item.id === target.id);
+    const nextProfile =
+      remaining.length > 0
+        ? (remaining[Math.min(Math.max(prevIdx, 0), remaining.length - 1)] ?? remaining[0])
+        : null;
     setDeleteError('');
     try {
-      await onDeleteProfile(pendingDelete.id);
+      await onDeleteProfile(target.id);
       setPendingDelete(null);
+      if (wasSelected) {
+        if (nextProfile) {
+          selectProfile(nextProfile);
+        } else {
+          actionSeqRef.current += 1;
+          lastSyncedSigRef.current = '';
+          activeProfileIdRef.current = '';
+          setSelectedId('');
+          setDraft(null);
+          setPreview(null);
+          setConnectivity(null);
+          setRevealed(null);
+          setQrSvgDataUri('');
+          setErrorMsg('');
+        }
+      }
+      setStatusMsg(t('sub.publish.deletedNotice', { name: target.name }));
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : String(err));
     }
+  };
+
+  const handleCtxCopyLink = async (p: SubscriptionProfile) => {
+    if (!isProfilePublished(p)) return;
+    setErrorMsg('');
+    try {
+      const data =
+        draft?.id === p.id && revealed ? revealed : await onRevealPublishURL(p.id);
+      if (!data?.subscribeUrl) return;
+      await copyTextSafe(data.subscribeUrl);
+      setStatusMsg(t('sub.publish.ctxCopiedNotice', { name: p.name }));
+      if (draft?.id === p.id) {
+        setCopiedWhich('url');
+        window.setTimeout(() => setCopiedWhich(null), 1600);
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCtxRename = (p: SubscriptionProfile) => {
+    pendingRenameFocusRef.current = true;
+    if (draft?.id !== p.id) {
+      selectProfile(p);
+    }
+    window.setTimeout(() => {
+      const input = profileNameInputRef.current;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      pendingRenameFocusRef.current = false;
+    }, 0);
+  };
+
+  const handleCtxDuplicate = (p: SubscriptionProfile) => {
+    const suffix = t('sub.publish.duplicateNameSuffix');
+    const slugBase = (p.fileSlug || 'profile').replace(/-copy(?:-[a-z0-9]+)?$/, '');
+    const dupSlug = `${slugBase}-copy-${Date.now().toString(36).slice(-4)}`;
+    const duplicated: SubscriptionProfile = {
+      ...cloneSubProfile(p),
+      id: '',
+      name: `${p.name} ${suffix}`.trim(),
+      fileSlug: dupSlug,
+      publishVersion: 0,
+      tokenSecretRef: '',
+      lastPublishedAt: '',
+      lastSha256: '',
+      lastError: '',
+      createdAt: '',
+      updatedAt: '',
+    };
+    actionSeqRef.current += 1;
+    lastSyncedSigRef.current = '';
+    activeProfileIdRef.current = '';
+    setSelectedId('');
+    setDraft(duplicated);
+    setPreview(null);
+    setConnectivity(null);
+    setRevealed(null);
+    setQrSvgDataUri('');
+    setErrorMsg('');
+    setStatusMsg(t('sub.publish.duplicatedDraftNotice'));
+  };
+
+  const handleCtxPublish = async (p: SubscriptionProfile) => {
+    if (busyAction || p.publishMode === 'local_export') return;
+    const target = draft && draft.id === p.id ? draft : cloneSubProfile(p);
+    if (draft?.id !== p.id) {
+      selectProfile(p);
+    }
+    await publishTarget(target);
+  };
+
+  const handleCtxRevoke = (p: SubscriptionProfile) => {
+    if (!isProfilePublished(p) || busyAction) return;
+    setRevokeError('');
+    setPendingRevoke(p);
   };
 
   const handleOpenCloudflareConfig = () => {
@@ -1008,63 +1152,146 @@ export function PublishTab({
             <div className="flex items-center justify-center py-8 text-[11.5px] text-[var(--rh-text-muted)]">
               <Loader2 className="h-4 w-4 animate-spin" />
             </div>
+          ) : profiles.length === 0 ? (
+            <div
+              className="px-2 py-6 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+              data-testid="sub-profiles-empty"
+            >
+              {t('sub.publish.profilesEmpty')}
+            </div>
           ) : (
             <div className="flex flex-col gap-1">
               {profiles.map((p) => {
                 const active = p.id === draft?.id;
+                const published = isProfilePublished(p);
                 return (
-                  <div
-                    key={p.id}
-                    data-testid={`sub-profile-item-${p.id}`}
-                    className={`flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border px-2.5 py-2 transition-colors ${
-                      active
-                        ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)]'
-                        : 'border-transparent hover:bg-[var(--rh-bg-subtle)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => selectProfile(p)}
-                      className="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-0.5 text-left"
-                    >
-                      <span className="w-full truncate text-[12px] font-medium text-[var(--rh-text-primary)]">
-                        {p.name}
-                      </span>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant="neutral" className="px-1.5 py-0 text-[9.5px]">
-                          {publishModeShortLabel(locale, p.publishMode)}
-                        </Badge>
-                        {typeof p.publishVersion === 'number' && p.publishVersion > 0 && (
-                          <span className="mono text-[9.5px] text-[var(--rh-text-muted)]">
-                            v{p.publishVersion}
-                          </span>
-                        )}
-                        {p.lastPublishedAt && (
-                          <span
-                            className="h-1.5 w-1.5 rounded-full bg-[var(--rh-success)]"
-                            title={t('sub.publish.liveBadge')}
-                          />
-                        )}
-                      </div>
-                    </button>
+                  <ContextMenu key={p.id}>
+                    <ContextMenuTrigger
+                      render={
+                        <div
+                          data-testid={`sub-profile-item-${p.id}`}
+                          className={`flex items-center justify-between gap-1.5 rounded-[var(--rh-radius-sm)] border px-2.5 py-2 transition-colors ${
+                            active
+                              ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)]'
+                              : 'border-transparent hover:bg-[var(--rh-bg-subtle)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => selectProfile(p)}
+                            className="flex min-w-0 flex-1 cursor-pointer flex-col items-start gap-0.5 text-left"
+                          >
+                            <span className="w-full truncate text-[12px] font-medium text-[var(--rh-text-primary)]">
+                              {p.name}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Badge variant="neutral" className="px-1.5 py-0 text-[9.5px]">
+                                {publishModeShortLabel(locale, p.publishMode)}
+                              </Badge>
+                              {typeof p.publishVersion === 'number' && p.publishVersion > 0 && (
+                                <span className="mono text-[9.5px] text-[var(--rh-text-muted)]">
+                                  v{p.publishVersion}
+                                </span>
+                              )}
+                              {p.lastPublishedAt && (
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full bg-[var(--rh-success)]"
+                                  title={t('sub.publish.liveBadge')}
+                                />
+                              )}
+                            </div>
+                          </button>
 
-                    {profiles.length > 1 && (
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="ghost"
-                        aria-label={t('sub.publish.deleteProfileBtn')}
-                        data-testid={`sub-profile-delete-${p.id}`}
-                        className="h-6 w-6 shrink-0 text-[var(--rh-text-muted)] hover:text-[var(--rh-danger)]"
+                          {profiles.length > 1 && (
+                            <Button
+                              type="button"
+                              size="icon"
+                              variant="ghost"
+                              aria-label={t('sub.publish.deleteProfileBtn')}
+                              data-testid={`sub-profile-delete-${p.id}`}
+                              className="h-6 w-6 shrink-0 text-[var(--rh-text-muted)] hover:text-[var(--rh-danger)]"
+                              onClick={() => {
+                                setDeleteError('');
+                                setPendingDelete(p);
+                              }}
+                            >
+                              <Trash2Icon className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </div>
+                      }
+                    />
+                    <ContextMenuPopup
+                      data-testid={`publish-profile-ctx-menu-${p.id}`}
+                      finalFocus={() => {
+                        if (!pendingRenameFocusRef.current) return true;
+                        pendingRenameFocusRef.current = false;
+                        return profileNameInputRef.current ?? false;
+                      }}
+                    >
+                      <ContextMenuItem
+                        disabled={!published}
+                        data-testid={`publish-profile-ctx-copy-${p.id}`}
+                        onClick={() => void handleCtxCopyLink(p)}
+                      >
+                        <CopyIcon className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                        <span>{t('sub.publish.ctxCopyLink')}</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        data-testid={`publish-profile-ctx-rename-${p.id}`}
+                        onClick={() => handleCtxRename(p)}
+                      >
+                        <PencilIcon className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                        <span>{t('sub.publish.ctxRename')}</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        data-testid={`publish-profile-ctx-duplicate-${p.id}`}
+                        onClick={() => handleCtxDuplicate(p)}
+                      >
+                        <FilesIcon className="h-3.5 w-3.5 shrink-0 opacity-80" aria-hidden="true" />
+                        <span>{t('sub.publish.ctxDuplicate')}</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        disabled={Boolean(busyAction) || p.publishMode === 'local_export'}
+                        data-testid={`publish-profile-ctx-publish-${p.id}`}
+                        onClick={() => void handleCtxPublish(p)}
+                      >
+                        <UploadCloudIcon
+                          className="h-3.5 w-3.5 shrink-0 opacity-80"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {p.lastPublishedAt
+                            ? t('sub.publish.ctxRepublish')
+                            : t('sub.publish.ctxPublishNow')}
+                        </span>
+                      </ContextMenuItem>
+                      <ContextMenuSeparator />
+                      <ContextMenuItem
+                        disabled={!published || Boolean(busyAction)}
+                        data-testid={`publish-profile-ctx-revoke-${p.id}`}
+                        onClick={() => handleCtxRevoke(p)}
+                      >
+                        <XCircleIcon
+                          className="h-3.5 w-3.5 shrink-0 opacity-80"
+                          aria-hidden="true"
+                        />
+                        <span>{t('sub.publish.ctxRevokeLink')}</span>
+                      </ContextMenuItem>
+                      <ContextMenuItem
+                        variant="danger"
+                        disabled={Boolean(busyAction)}
+                        data-testid={`publish-profile-ctx-delete-${p.id}`}
                         onClick={() => {
                           setDeleteError('');
                           setPendingDelete(p);
                         }}
                       >
-                        <Trash2Icon className="h-3 w-3" />
-                      </Button>
-                    )}
-                  </div>
+                        <Trash2Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>{t('sub.publish.deleteProfileBtn')}</span>
+                      </ContextMenuItem>
+                    </ContextMenuPopup>
+                  </ContextMenu>
                 );
               })}
             </div>
@@ -1091,8 +1318,27 @@ export function PublishTab({
       {/* Right Workbench: Card 1 Assembly -> Card 2 Target -> Card 3 Delivery -> Connectivity/Preview/History */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]">
         {!draft ? (
-          <div className="flex flex-1 items-center justify-center text-[12px] text-[var(--rh-text-muted)]">
-            {t('sub.publish.selectPrompt')}
+          <div
+            className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-[12px] text-[var(--rh-text-muted)]"
+            data-testid="sub-publish-empty-state"
+          >
+            {statusMsg && (
+              <Alert variant="success" className="max-w-[380px]" data-testid="sub-publish-status">
+                <AlertDescription>{statusMsg}</AlertDescription>
+              </Alert>
+            )}
+            <span>{t('sub.publish.selectPrompt')}</span>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              disabled={Boolean(busyAction)}
+              data-testid="sub-publish-empty-new-btn"
+              onClick={() => void handleNewProfile()}
+            >
+              <PlusIcon className="h-3 w-3" />
+              {t('sub.publish.newProfileBtn')}
+            </Button>
           </div>
         ) : (
           <>
@@ -1102,6 +1348,11 @@ export function PublishTab({
                 <span className="truncate text-[13px] font-semibold text-[var(--rh-text-primary)]">
                   {draft.name}
                 </span>
+                {!draft.id && (
+                  <Badge variant="warning" data-testid="sub-profile-unsaved-badge">
+                    {t('sub.publish.unsavedDraftBadge')}
+                  </Badge>
+                )}
                 {typeof draft.publishVersion === 'number' && draft.publishVersion > 0 && (
                   <Badge variant="neutral" className="mono px-1.5 py-0 text-[10px]">
                     v{draft.publishVersion}
@@ -1456,6 +1707,7 @@ export function PublishTab({
                       <label className="flex flex-col gap-1 text-[11px] text-[var(--rh-text-secondary)]">
                         <span>{t('sub.publish.profileNameLabel')}</span>
                         <Input
+                          ref={profileNameInputRef}
                           aria-label={t('sub.publish.profileNameLabel')}
                           data-testid="sub-profile-name-input"
                           value={draft.name}
@@ -1881,7 +2133,7 @@ export function PublishTab({
                           type="button"
                           size="xs"
                           variant="outline"
-                          disabled={Boolean(busyAction)}
+                          disabled={Boolean(busyAction) || !draft.id}
                           data-testid="sub-rotate-token-btn"
                           onClick={() => {
                             setRotateError('');
@@ -1899,7 +2151,7 @@ export function PublishTab({
                           data-testid="sub-revoke-btn"
                           onClick={() => {
                             setRevokeError('');
-                            setRevokeConfirmOpen(true);
+                            setPendingRevoke(draft);
                           }}
                         >
                           <XCircleIcon className="h-3 w-3" />
@@ -2352,15 +2604,24 @@ export function PublishTab({
 
       {/* Confirm Revoke Subscription Dialog */}
       <ConfirmDialog
-        open={revokeConfirmOpen}
+        open={Boolean(pendingRevoke)}
         onOpenChange={(open) => {
-          setRevokeConfirmOpen(open);
-          if (!open) setRevokeError('');
+          if (!open) {
+            setPendingRevoke(null);
+            setRevokeError('');
+          }
         }}
         testId="sub-revoke-dialog"
         confirmVariant="danger"
         title={t('sub.publish.revokeConfirmTitle')}
         description={t('sub.publish.revokeConfirmDesc')}
+        detail={
+          pendingRevoke ? (
+            <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--rh-text-primary)]">
+              {pendingRevoke.name}
+            </div>
+          ) : null
+        }
         confirmLabel={t('sub.publish.revokeBtn')}
         cancelLabel={t('host.add.cancel')}
         error={revokeError || null}
@@ -2380,6 +2641,22 @@ export function PublishTab({
         confirmVariant="danger"
         title={t('sub.publish.deleteConfirmTitle')}
         description={t('sub.publish.deleteConfirmDesc')}
+        detail={
+          pendingDelete ? (
+            <div className="flex flex-col gap-2">
+              <div className="rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--rh-text-primary)]">
+                {pendingDelete.name}
+              </div>
+              {isProfilePublished(pendingDelete) && (
+                <Alert variant="warning" data-testid="sub-delete-profile-live-warning">
+                  <AlertDescription>
+                    {t('sub.publish.deleteConfirmLiveWarning')}
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
+          ) : null
+        }
         confirmLabel={t('sub.publish.deleteProfileBtn')}
         cancelLabel={t('host.add.cancel')}
         error={deleteError || null}
