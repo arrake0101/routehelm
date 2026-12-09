@@ -988,6 +988,20 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		}
 		res, err := deps.HostSvc.UpdateHost(in)
 		return wrapRes(res, err)
+	case "HostService.ResetHostKey":
+		var in struct {
+			ID     string `json:"id"`
+			HostID string `json:"hostId"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		targetID := strings.TrimSpace(in.ID)
+		if targetID == "" {
+			targetID = strings.TrimSpace(in.HostID)
+		}
+		res, err := deps.HostSvc.ResetHostKey(targetID)
+		return wrapRes(res, err)
 	case "HostService.DeleteHost":
 		var in struct {
 			ID string `json:"id"`

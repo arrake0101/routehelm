@@ -11,6 +11,7 @@ import {
   PowerOffIcon,
   RadioIcon,
   RefreshCwIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
   Trash2Icon,
@@ -36,8 +37,8 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
-import { SettingsApi, SshApi, type HostRecord } from '@/lib/bridge';
-import { formatHostPort, formatUserHostPort } from '@/lib/host-format';
+import { HostsApi, SettingsApi, SshApi, type HostRecord } from '@/lib/bridge';
+import { formatHostPort, formatUserHostPort, isHostKeyMismatchError } from '@/lib/host-format';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import { DEFAULT_TERMINAL_SNIPPETS, type TerminalSnippet } from '@/lib/settings-schema';
 import {
@@ -144,6 +145,7 @@ function SshSecondaryPane({
     poolSnap.hasActiveSession ? poolSnap.error : undefined,
   );
   const [engineLoading, setEngineLoading] = useState(false);
+  const [resettingHostKey, setResettingHostKey] = useState(false);
   const [connectRequest, setConnectRequest] = useState<{
     hostId: string;
     nonce: number;
@@ -226,6 +228,19 @@ function SshSecondaryPane({
       nonce: prev.nonce + 1,
       force: true,
     }));
+  };
+
+  const handleTrustNewHostKey = async () => {
+    if (resettingHostKey) return;
+    setResettingHostKey(true);
+    try {
+      await HostsApi.resetHostKey(host.id);
+      handleConnectClick();
+    } catch (e) {
+      setPtyError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setResettingHostKey(false);
+    }
   };
 
   const handleDisconnectClick = () => {
@@ -374,15 +389,34 @@ function SshSecondaryPane({
                 <span>
                   {t('host.ssh.authFailed')} {ptyError ? `(${ptyError})` : ''}
                 </span>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  aria-label={t('host.ssh.editCredential')}
-                  onClick={onOpenVaultSettings}
-                >
-                  <KeyRoundIcon className="h-3 w-3" />
-                  <span>{t('host.ssh.editCredential')}</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isHostKeyMismatchError(ptyError) && (
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      disabled={resettingHostKey}
+                      aria-label={t('host.hostKey.trustAndRetry')}
+                      data-testid="ssh-split-trust-new-key-btn"
+                      onClick={() => void handleTrustNewHostKey()}
+                    >
+                      {resettingHostKey ? (
+                        <Loader2Icon className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ShieldCheckIcon className="h-3 w-3" />
+                      )}
+                      <span>{t('host.hostKey.trustAndRetry')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    aria-label={t('host.ssh.editCredential')}
+                    onClick={onOpenVaultSettings}
+                  >
+                    <KeyRoundIcon className="h-3 w-3" />
+                    <span>{t('host.ssh.editCredential')}</span>
+                  </Button>
+                </div>
               </div>
             </Alert>
           )}
@@ -392,14 +426,33 @@ function SshSecondaryPane({
                 <span>
                   {t('host.ssh.disconnectedBanner')} {ptyError ? `(${ptyError})` : ''}
                 </span>
-                <Button
-                  size="xs"
-                  variant="primary"
-                  aria-label={t('host.header.reconnect')}
-                  onClick={handleConnectClick}
-                >
-                  {t('host.header.reconnect')}
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {isHostKeyMismatchError(ptyError) && (
+                    <Button
+                      size="xs"
+                      variant="primary"
+                      disabled={resettingHostKey}
+                      aria-label={t('host.hostKey.trustAndRetry')}
+                      data-testid="ssh-split-trust-new-key-btn"
+                      onClick={() => void handleTrustNewHostKey()}
+                    >
+                      {resettingHostKey ? (
+                        <Loader2Icon className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <ShieldCheckIcon className="h-3 w-3" />
+                      )}
+                      <span>{t('host.hostKey.trustAndRetry')}</span>
+                    </Button>
+                  )}
+                  <Button
+                    size="xs"
+                    variant={isHostKeyMismatchError(ptyError) ? 'outline' : 'primary'}
+                    aria-label={t('host.header.reconnect')}
+                    onClick={handleConnectClick}
+                  >
+                    {t('host.header.reconnect')}
+                  </Button>
+                </div>
               </div>
             </Alert>
           )}
@@ -455,6 +508,7 @@ export function SshTerminalTab({
     poolSnap.hasActiveSession ? poolSnap.error : undefined,
   );
   const [engineLoading, setEngineLoading] = useState(false);
+  const [resettingHostKey, setResettingHostKey] = useState(false);
   const [connectRequest, setConnectRequest] = useState<{
     hostId: string;
     nonce: number;
@@ -622,6 +676,19 @@ export function SshTerminalTab({
       nonce: prev.nonce + 1,
       force: true,
     }));
+  };
+
+  const handleTrustNewHostKey = async () => {
+    if (resettingHostKey) return;
+    setResettingHostKey(true);
+    try {
+      await HostsApi.resetHostKey(host.id);
+      handleConnectClick();
+    } catch (e) {
+      setPtyError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setResettingHostKey(false);
+    }
   };
 
   const handleDisconnectClick = () => {
@@ -1254,15 +1321,34 @@ export function SshTerminalTab({
             <span>
               {t('host.ssh.authFailed')} {ptyError ? `(${ptyError})` : ''}
             </span>
-            <Button
-              size="xs"
-              variant="outline"
-              aria-label={t('host.ssh.editCredential')}
-              onClick={onOpenVaultSettings}
-            >
-              <KeyRoundIcon className="h-3 w-3" />
-              <span>{t('host.ssh.editCredential')}</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isHostKeyMismatchError(ptyError) && (
+                <Button
+                  size="xs"
+                  variant="primary"
+                  disabled={resettingHostKey}
+                  aria-label={t('host.hostKey.trustAndRetry')}
+                  data-testid="ssh-trust-new-key-btn"
+                  onClick={() => void handleTrustNewHostKey()}
+                >
+                  {resettingHostKey ? (
+                    <Loader2Icon className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <ShieldCheckIcon className="h-3 w-3" />
+                  )}
+                  <span>{t('host.hostKey.trustAndRetry')}</span>
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="outline"
+                aria-label={t('host.ssh.editCredential')}
+                onClick={onOpenVaultSettings}
+              >
+                <KeyRoundIcon className="h-3 w-3" />
+                <span>{t('host.ssh.editCredential')}</span>
+              </Button>
+            </div>
           </div>
         </Alert>
       )}
@@ -1273,14 +1359,33 @@ export function SshTerminalTab({
             <span>
               {t('host.ssh.disconnectedBanner')} {ptyError ? `(${ptyError})` : ''}
             </span>
-            <Button
-              size="xs"
-              variant="primary"
-              aria-label={t('host.header.reconnect')}
-              onClick={handleConnectClick}
-            >
-              {t('host.header.reconnect')}
-            </Button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isHostKeyMismatchError(ptyError) && (
+                <Button
+                  size="xs"
+                  variant="primary"
+                  disabled={resettingHostKey}
+                  aria-label={t('host.hostKey.trustAndRetry')}
+                  data-testid="ssh-trust-new-key-btn"
+                  onClick={() => void handleTrustNewHostKey()}
+                >
+                  {resettingHostKey ? (
+                    <Loader2Icon className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <ShieldCheckIcon className="h-3 w-3" />
+                  )}
+                  <span>{t('host.hostKey.trustAndRetry')}</span>
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant={isHostKeyMismatchError(ptyError) ? 'outline' : 'primary'}
+                aria-label={t('host.header.reconnect')}
+                onClick={handleConnectClick}
+              >
+                {t('host.header.reconnect')}
+              </Button>
+            </div>
           </div>
         </Alert>
       )}

@@ -14,6 +14,7 @@ import {
   MoreVerticalIcon,
   RefreshCwIcon,
   SaveIcon,
+  ShieldCheckIcon,
   ShieldIcon,
   UploadIcon,
   XIcon,
@@ -49,12 +50,14 @@ import {
   TreeItem,
 } from '@/components/ui';
 import {
+  HostsApi,
   LogsApi,
   SftpApi,
   type HostRecord,
   type RemoteFileEntry,
   type SftpProgressEvent,
 } from '@/lib/bridge';
+import { isHostKeyMismatchError } from '@/lib/host-format';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 
 export interface SftpFilesTabProps {
@@ -429,6 +432,7 @@ export function SftpFilesTab({
   const [deleting, setDeleting] = useState(false);
   const [creatingDir, setCreatingDir] = useState(false);
   const [chmodBusy, setChmodBusy] = useState(false);
+  const [resettingHostKey, setResettingHostKey] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -861,6 +865,24 @@ export function SftpFilesTab({
     });
   };
 
+  const handleTrustNewHostKey = async () => {
+    if (resettingHostKey) return;
+    setResettingHostKey(true);
+    try {
+      await HostsApi.resetHostKey(host.id);
+      if (!mountedRef.current || activeHostIdRef.current !== host.id) return;
+      setErrorMsg('');
+      onHostMutated();
+      await loadDir(pathInput || cwd || '/');
+    } catch (err) {
+      if (mountedRef.current) {
+        setErrorMsg(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      if (mountedRef.current) setResettingHostKey(false);
+    }
+  };
+
   const dirEntries = entries.filter((e) => e.isDir);
   const isActionBusy = loading || saving || uploading || deleting || creatingDir || chmodBusy;
 
@@ -941,8 +963,25 @@ export function SftpFilesTab({
       </div>
 
       {errorMsg && (
-        <Alert variant="danger" data-testid="sftp-error-alert">
-          <span className="min-w-0 flex-1">{errorMsg}</span>
+        <Alert variant="danger" className="items-center" data-testid="sftp-error-alert">
+          <span className="min-w-0 flex-1 break-words">{errorMsg}</span>
+          {isHostKeyMismatchError(errorMsg) && (
+            <Button
+              size="xs"
+              variant="primary"
+              disabled={resettingHostKey || loading}
+              aria-label={t('host.hostKey.trustAndRetry')}
+              data-testid="sftp-trust-new-key-btn"
+              onClick={() => void handleTrustNewHostKey()}
+            >
+              {resettingHostKey ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ShieldCheckIcon className="h-3 w-3" />
+              )}
+              <span>{t('host.hostKey.trustAndRetry')}</span>
+            </Button>
+          )}
           <Button
             size="xs"
             variant="ghost"

@@ -135,6 +135,7 @@ export function EditHostModal({
   const [tagsInput, setTagsInput] = useState('');
   const [mutedDimsDraft, setMutedDimsDraft] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
+  const [resetHostKey, setResetHostKey] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -147,6 +148,7 @@ export function EditHostModal({
   useEffect(() => {
     if (!host) {
       wipeTransientSecrets();
+      setResetHostKey(false);
       return;
     }
     setName(host.name || '');
@@ -174,6 +176,7 @@ export function EditHostModal({
     setTagsInput(parseTagsJson(host.tagsJson));
     setMutedDimsDraft(parseHostAutoTags(host.autoTagsJson).muted);
     setNotes(host.notes || '');
+    setResetHostKey(false);
     setErrorMsg('');
     let cancelled = false;
     void HostsApi.listPhysicalNICs()
@@ -289,6 +292,7 @@ export function EditHostModal({
         consoleUrl: consoleUrl.trim(),
         consoleNote: consoleNote.trim(),
         replaceOptional: true,
+        ...(resetHostKey ? { resetHostKey: true } : {}),
         credMode: effectiveCredMode,
         secret:
           effectiveCredMode === 'ssh_password' || effectiveCredMode === 'ssh_private_key'
@@ -438,6 +442,62 @@ export function EditHostModal({
                   <span>{stripCjkInMono(host?.credRef || 'unbound')}</span>
                 </Badge>
               </div>
+
+              {host?.hostKeyFp?.trim() && (
+                <div
+                  className="flex flex-col gap-1 border-t border-[var(--rh-border-subtle)] pt-2 text-[11.5px]"
+                  data-testid="edit-host-hostkey-row"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <ShieldCheckIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
+                      <span className="shrink-0 text-[var(--rh-text-secondary)]">
+                        {t('host.edit.hostKeyLabel')}
+                      </span>
+                      <code
+                        className={`mono truncate rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-1.5 py-0.5 text-[10.5px] ${
+                          resetHostKey
+                            ? 'text-[var(--rh-warning)] line-through opacity-75'
+                            : 'text-[var(--rh-text-primary)]'
+                        }`}
+                        title={stripCjkInMono(host.hostKeyFp.trim())}
+                        data-testid="edit-host-hostkey-fp"
+                      >
+                        {stripCjkInMono(host.hostKeyFp.trim())}
+                      </code>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={resetHostKey ? 'danger' : 'outline'}
+                      disabled={submitting}
+                      aria-pressed={resetHostKey}
+                      aria-label={
+                        resetHostKey
+                          ? t('host.edit.resetHostKeyPending')
+                          : t('host.edit.resetHostKey')
+                      }
+                      data-testid="edit-host-reset-key-btn"
+                      onClick={() => setResetHostKey((prev) => !prev)}
+                    >
+                      <RotateCcwIcon className="h-3 w-3" />
+                      <span>
+                        {resetHostKey
+                          ? t('host.edit.resetHostKeyPending')
+                          : t('host.edit.resetHostKey')}
+                      </span>
+                    </Button>
+                  </div>
+                  {resetHostKey && (
+                    <span
+                      className="text-[10.5px] text-[var(--rh-warning)]"
+                      data-testid="edit-host-reset-key-hint"
+                    >
+                      {t('host.edit.resetHostKeyHint')}
+                    </span>
+                  )}
+                </div>
+              )}
 
               <div className="flex flex-col gap-1 text-[11.5px]">
                 <span className="text-[var(--rh-text-secondary)]">{t('host.add.credBind')}</span>

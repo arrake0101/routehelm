@@ -81,6 +81,10 @@ export function ProbePhysicalDirect(hostID: string, preferredNIC: string): $Canc
     return $Call.ByID(2108120197, hostID, preferredNIC);
 }
 
+export function ResetHostKey(id: string): $CancellablePromise<store$0.HostRecord> {
+    return $Call.ByID(2932028337, id);
+}
+
 /**
  * RunProtocolQuickSpeedtest executes Wave 17 Step ⑤ local physical-NIC isolated lightweight protocol speedtest
  * and incrementally merges ONLY the speedtest dimension into hosts.probe_json when hostId exists.

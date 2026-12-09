@@ -380,6 +380,7 @@ export interface UpdateHostInput {
   consoleUrl?: string;
   consoleNote?: string;
   replaceOptional?: boolean;
+  resetHostKey?: boolean;
   credMode?: 'keep' | 'ssh_password' | 'ssh_private_key' | 'existing';
   secret?: string;
   passphrase?: string;

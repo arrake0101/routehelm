@@ -1,7 +1,12 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { HostsApi } from '@/lib/bridge';
+import { EditHostModal } from '@/features/host/EditHostModal';
+import { HostOverviewTab } from '@/features/host/HostOverviewTab';
+import { SftpFilesTab } from '@/features/host/SftpFilesTab';
+import { SshTerminalTab } from '@/features/host/SshTerminalTab';
+import { resetHostTerminal } from '@/features/host/sshSessionPool';
+import { HostsApi, SftpApi, SshApi, type HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 
 describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
@@ -299,5 +304,278 @@ describe('Wave 2 Host Workbench, Email Import, SSH PTY & SFTP', () => {
     fireEvent.click(ctxEdit);
     await screen.findByTestId('edit-host-modal');
     expect((screen.getByTestId('edit-host-name-input') as HTMLInputElement).value).toBe('US-LAX-03');
+  });
+
+  it('renders 1-click Trust New Fingerprint & Retry in HostOverviewTab on host key mismatch and re-triggers probe', async () => {
+    const mismatchMsg =
+      'ssh host key fingerprint mismatch: expected SHA256:OldKey123, got SHA256:NewKey456';
+    const baseHost: HostRecord = {
+      id: 'hk-overview-01',
+      name: 'HK-Overview-01',
+      host: '203.0.113.88',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/hk01',
+      hostKeyFp: 'SHA256:OldKey123',
+      tagsJson: '[]',
+      role: 'direct',
+      provider: 'Vultr',
+      region: 'Tokyo',
+      expireDate: '',
+      monthlyBwGb: 1000,
+      usedBwGb: 0,
+      status: 'error',
+      lastRttMs: 28,
+      factsJson: '{}',
+      probeJson: JSON.stringify({
+        hostId: 'hk-overview-01',
+        stale: true,
+        error: mismatchMsg,
+        probedAt: '2026-12-09T06:00:00Z',
+      }),
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: '',
+      createdAt: '2026-12-09T00:00:00Z',
+      updatedAt: '2026-12-09T00:00:00Z',
+    };
+
+    const clearedHost: HostRecord = { ...baseHost, hostKeyFp: '' };
+    const resetSpy = vi.spyOn(HostsApi, 'resetHostKey').mockResolvedValue(clearedHost);
+    const onProbe = vi.fn();
+    const onHostUpdated = vi.fn();
+
+    const { rerender } = render(
+      <HostOverviewTab
+        host={baseHost}
+        locale="zh-CN"
+        probing={false}
+        onProbe={onProbe}
+        onManageVault={vi.fn()}
+        onHostUpdated={onHostUpdated}
+      />,
+    );
+
+    const staleAlert = screen.getByTestId('host-probe-stale-alert');
+    expect(staleAlert.textContent).toContain('host key fingerprint mismatch');
+    const trustBtn = screen.getByTestId('host-trust-new-key-btn');
+    expect(trustBtn.textContent).toContain('信任新指纹并重试');
+
+    fireEvent.click(trustBtn);
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledWith('hk-overview-01');
+      expect(onHostUpdated).toHaveBeenCalledWith(clearedHost);
+      expect(onProbe).toHaveBeenCalledTimes(1);
+    });
+
+    // Non-mismatch stale error must not show the host-key re-trust button.
+    rerender(
+      <HostOverviewTab
+        host={{
+          ...baseHost,
+          probeJson: JSON.stringify({
+            hostId: 'hk-overview-01',
+            stale: true,
+            error: 'dial tcp: connection refused',
+            probedAt: '2026-12-09T06:00:00Z',
+          }),
+        }}
+        locale="en-US"
+        probing={false}
+        onProbe={onProbe}
+        onManageVault={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId('host-probe-stale-alert')).toBeInTheDocument();
+    expect(screen.queryByTestId('host-trust-new-key-btn')).not.toBeInTheDocument();
+  });
+
+  it('displays existing hostKeyFp in EditHostModal and sends resetHostKey=true when toggled', async () => {
+    const sampleHost: HostRecord = {
+      id: 'hk-edit-01',
+      name: 'HK-Edit-01',
+      host: '203.0.113.99',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/hkedit',
+      hostKeyFp: 'SHA256:ExistingFp987654321',
+      tagsJson: '[]',
+      role: 'direct',
+      provider: '',
+      region: '',
+      expireDate: '',
+      monthlyBwGb: 1000,
+      usedBwGb: 0,
+      status: 'online',
+      lastRttMs: 20,
+      factsJson: '{}',
+      probeJson: '{}',
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: '',
+      createdAt: '2026-12-09T00:00:00Z',
+      updatedAt: '2026-12-09T00:00:00Z',
+    };
+    const updateSpy = vi
+      .spyOn(HostsApi, 'update')
+      .mockResolvedValue({ ...sampleHost, hostKeyFp: '' });
+    const onClose = vi.fn();
+    const onHostUpdated = vi.fn();
+
+    render(
+      <EditHostModal
+        host={sampleHost}
+        locale="zh-CN"
+        credentials={[]}
+        onClose={onClose}
+        onHostUpdated={onHostUpdated}
+      />,
+    );
+
+    const fpEl = await screen.findByTestId('edit-host-hostkey-fp');
+    expect(fpEl.textContent).toBe('SHA256:ExistingFp987654321');
+    expect(hasCjk(fpEl.textContent || '')).toBe(false);
+
+    const resetBtn = screen.getByTestId('edit-host-reset-key-btn');
+    expect(resetBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(resetBtn);
+    expect(resetBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('edit-host-reset-key-hint')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('edit-host-save-btn'));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(updateSpy.mock.calls[0][0]).toMatchObject({
+      id: 'hk-edit-01',
+      host: '203.0.113.99',
+      port: 22,
+      resetHostKey: true,
+    });
+  });
+
+  it('offers 1-click Trust New Fingerprint & Retry on host key mismatch in SshTerminalTab and SftpFilesTab', async () => {
+    const mismatchMsg =
+      'ssh host key fingerprint mismatch: expected SHA256:OldFp, got SHA256:NewFp';
+    const sampleHost: HostRecord = {
+      id: 'hk-tabs-01',
+      name: 'HK-Tabs-01',
+      host: '203.0.113.55',
+      port: 22,
+      username: 'root',
+      credRef: 'vault://ssh/hktabs',
+      hostKeyFp: 'SHA256:OldFp',
+      tagsJson: '[]',
+      role: 'direct',
+      provider: '',
+      region: '',
+      expireDate: '',
+      monthlyBwGb: 500,
+      usedBwGb: 0,
+      status: 'error',
+      lastRttMs: 30,
+      factsJson: '{}',
+      probeJson: '{}',
+      zeroWrite: true,
+      mutatingOps: 0,
+      lastMutatedAt: '',
+      networkMode: 'public_ip',
+      portRange: '',
+      internalIp: '',
+      notes: '',
+      createdAt: '2026-12-09T00:00:00Z',
+      updatedAt: '2026-12-09T00:00:00Z',
+    };
+
+    resetHostTerminal(sampleHost.id);
+    const resetSpy = vi
+      .spyOn(HostsApi, 'resetHostKey')
+      .mockResolvedValue({ ...sampleHost, hostKeyFp: '' });
+
+    // SFTP mismatch -> click Trust New Fingerprint & Retry -> resets key and reloads dir.
+    const listDirSpy = vi
+      .spyOn(SftpApi, 'listDir')
+      .mockRejectedValueOnce(new Error(mismatchMsg))
+      .mockResolvedValueOnce([
+        {
+          name: 'etc',
+          path: '/etc',
+          isDir: true,
+          size: 4096,
+          mode: 'drwxr-xr-x',
+          modTime: '2026-12-09T00:00:00Z',
+        },
+      ]);
+    const onHostMutated = vi.fn();
+
+    const { unmount } = render(
+      <SftpFilesTab
+        host={sampleHost}
+        locale="en-US"
+        onHostMutated={onHostMutated}
+        onAttachToAgent={vi.fn()}
+      />,
+    );
+
+    const sftpTrustBtn = await screen.findByTestId('sftp-trust-new-key-btn');
+    expect(sftpTrustBtn.textContent).toContain('Trust New Fingerprint & Retry');
+    fireEvent.click(sftpTrustBtn);
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledWith(sampleHost.id);
+      expect(listDirSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('sftp-error-alert')).not.toBeInTheDocument();
+    });
+    unmount();
+
+    // SSH mismatch -> click Trust New Fingerprint & Retry -> resets key and reconnects PTY.
+    const openPtySpy = vi
+      .spyOn(SshApi, 'openOrAttach')
+      .mockRejectedValueOnce(new Error(mismatchMsg))
+      .mockResolvedValueOnce({
+        sessionId: 'pty_recovered_01',
+        hostId: sampleHost.id,
+        hostName: sampleHost.name,
+        state: 'connected',
+        reused: false,
+        scrollback: 'root@hk-tabs-01:~# ',
+        seq: 1,
+        cols: 100,
+        rows: 30,
+      });
+
+    render(
+      <SshTerminalTab
+        host={sampleHost}
+        locale="zh-CN"
+        mode="dark"
+        fontSize={12}
+        scrollback={5000}
+        onSessionStateChanged={vi.fn()}
+        onOpenVaultSettings={vi.fn()}
+        onAskAgent={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId('ssh-connect-btn'));
+    const sshTrustBtn = await screen.findByTestId('ssh-trust-new-key-btn');
+    expect(sshTrustBtn.textContent).toContain('信任新指纹并重试');
+    fireEvent.click(sshTrustBtn);
+    await waitFor(() => {
+      expect(resetSpy).toHaveBeenCalledTimes(2);
+      expect(openPtySpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('ssh-pty-state-badge')).toHaveAttribute(
+        'data-pty-state',
+        'connected',
+      );
+    });
+    resetHostTerminal(sampleHost.id);
   });
 });

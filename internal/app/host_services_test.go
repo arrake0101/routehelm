@@ -584,3 +584,155 @@ doneDrain:
 		t.Fatalf("unexpected snap hostId: %+v", snap)
 	}
 }
+
+func TestHostServiceResetHostKeyRPCAndUpdateHostFlag(t *testing.T) {
+	ctx := context.Background()
+	deps, srv := newTestAppDeps(t)
+
+	httpProbeSrv := httptest.NewServer(srv.ProbeHTTPHandler())
+	defer httpProbeSrv.Close()
+	t.Setenv("ROUTEHELM_SCAMALYTICS_URL", httpProbeSrv.URL+"/ip/{ip}")
+
+	addRes, err := deps.HostSvc.AddHost(AddHostInput{
+		ID:        "hk-reset-01",
+		Name:      "HK-Reset-01",
+		Host:      "127.0.0.1",
+		Port:      srv.Port("jp-tokyo-01"),
+		Username:  "root",
+		Secret:    sshserver.DefaultTestPassword,
+		SkipProbe: true,
+	})
+	if err != nil {
+		t.Fatalf("AddHost: %v", err)
+	}
+
+	// Establish a real PTY session so TOFU records HostKeyFP and pool holds a live client.
+	ptySnap, err := deps.SSHSvc.OpenOrAttachPTY(addRes.Host.ID, 80, 24)
+	if err != nil {
+		t.Fatalf("OpenOrAttachPTY initial: %v", err)
+	}
+	if ptySnap.SessionID == "" {
+		t.Fatalf("expected active PTY sessionId")
+	}
+	beforeHost, err := deps.HostSvc.GetHost(addRes.Host.ID)
+	if err != nil || !strings.HasPrefix(beforeHost.HostKeyFP, "SHA256:") {
+		t.Fatalf("expected recorded SHA256 TOFU fingerprint, got %q (%v)", beforeHost.HostKeyFP, err)
+	}
+
+	// UpdateHost with ResetHostKey=false keeps existing fingerprint when host:port is unchanged.
+	kept, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:       addRes.Host.ID,
+		Name:     "HK-Reset-01",
+		Host:     "127.0.0.1",
+		Port:     srv.Port("jp-tokyo-01"),
+		Username: "root",
+		CredMode: "keep",
+		Notes:    "preserve-fp",
+	})
+	if err != nil {
+		t.Fatalf("UpdateHost preserve fp: %v", err)
+	}
+	if kept.HostKeyFP != beforeHost.HostKeyFP {
+		t.Fatalf("expected fingerprint preserved without ResetHostKey, got %q want %q", kept.HostKeyFP, beforeHost.HostKeyFP)
+	}
+
+	// UpdateHost with ResetHostKey=true clears TOFU fingerprint even without changing IP/port.
+	updReset, err := deps.HostSvc.UpdateHost(UpdateHostInput{
+		ID:           addRes.Host.ID,
+		Name:         "HK-Reset-01",
+		Host:         "127.0.0.1",
+		Port:         srv.Port("jp-tokyo-01"),
+		Username:     "root",
+		CredMode:     "keep",
+		ResetHostKey: true,
+	})
+	if err != nil {
+		t.Fatalf("UpdateHost ResetHostKey=true: %v", err)
+	}
+	if updReset.HostKeyFP != "" {
+		t.Fatalf("expected empty HostKeyFP after UpdateHost ResetHostKey=true, got %q", updReset.HostKeyFP)
+	}
+	if persisted, gerr := deps.HostSvc.GetHost(addRes.Host.ID); gerr != nil || persisted.HostKeyFP != "" {
+		t.Fatalf("expected persisted empty HostKeyFP, got %q (%v)", persisted.HostKeyFP, gerr)
+	}
+
+	// Simulate mismatched stored fingerprint -> probe reports stale mismatch & SSH PTY returns 403 host_key_mismatch.
+	if err := deps.Store.UpdateHostKeyFP(ctx, addRes.Host.ID, "SHA256:stale-mismatched-fingerprint"); err != nil {
+		t.Fatalf("UpdateHostKeyFP mismatch seed: %v", err)
+	}
+	ts, _ := newTestBridgeServer(t, deps, nil)
+	mismatchRes := callRPC(t, ts.URL, "SSHService.OpenOrAttachPTY", map[string]any{
+		"hostId": addRes.Host.ID,
+		"cols":   80,
+		"rows":   24,
+	}, http.StatusForbidden)
+	if errObj := mismatchRes["error"].(map[string]any); errObj["code"] != "host_key_mismatch" {
+		t.Fatalf("expected error code host_key_mismatch, got %+v", errObj)
+	}
+	staleSnap, err := deps.HostSvc.ProbeHost(addRes.Host.ID)
+	if err != nil {
+		t.Fatalf("ProbeHost stale mismatch should resolve with stale snapshot: %v", err)
+	}
+	if !staleSnap.Stale || !strings.Contains(strings.ToLower(staleSnap.Error), "host key fingerprint mismatch") {
+		t.Fatalf("expected stale mismatch probe error, got %+v", staleSnap)
+	}
+
+	// Open a valid session on a second host or verify eviction + vps:updated emission via HTTP RPC HostService.ResetHostKey.
+	evCh, unsub := deps.SubscribeEvents()
+	defer unsub()
+
+	rpcRes := callRPC(t, ts.URL, "HostService.ResetHostKey", map[string]any{
+		"id": addRes.Host.ID,
+	}, http.StatusOK)
+	resObj, ok := rpcRes["result"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected HostRecord result object, got %+v", rpcRes)
+	}
+	if fp, _ := resObj["hostKeyFp"].(string); fp != "" {
+		t.Fatalf("expected empty hostKeyFp from ResetHostKey RPC, got %q", fp)
+	}
+	if len(deps.SSHSvc.ListActiveSessions()) != 0 {
+		t.Fatalf("expected pooled SSH/PTY sessions evicted after ResetHostKey")
+	}
+
+	sawUpdated := false
+	drainDeadline := time.After(500 * time.Millisecond)
+drainLoop:
+	for {
+		select {
+		case ev := <-evCh:
+			if ev.Event == "vps:updated" {
+				raw, _ := json.Marshal(ev.Data)
+				if strings.Contains(string(raw), addRes.Host.ID) {
+					sawUpdated = true
+					break drainLoop
+				}
+			}
+		case <-drainDeadline:
+			break drainLoop
+		}
+	}
+	if !sawUpdated {
+		t.Fatalf("expected vps:updated event after HostService.ResetHostKey")
+	}
+
+	// Re-probing after ResetHostKey succeeds and re-records fresh TOFU SHA256 fingerprint.
+	recoveredSnap, err := deps.HostSvc.ProbeHost(addRes.Host.ID)
+	if err != nil || recoveredSnap.Stale {
+		t.Fatalf("expected ProbeHost to succeed after ResetHostKey, snap=%+v err=%v", recoveredSnap, err)
+	}
+	afterHost, err := deps.HostSvc.GetHost(addRes.Host.ID)
+	if err != nil || !strings.HasPrefix(afterHost.HostKeyFP, "SHA256:") || afterHost.HostKeyFP == "SHA256:stale-mismatched-fingerprint" {
+		t.Fatalf("expected fresh SHA256 fingerprint after re-trust probe, got %q (%v)", afterHost.HostKeyFP, err)
+	}
+
+	// Error cases: empty id -> 400 invalid_request, missing host -> 404 not_found.
+	emptyRes := callRPC(t, ts.URL, "HostService.ResetHostKey", map[string]any{"id": ""}, http.StatusBadRequest)
+	if errObj := emptyRes["error"].(map[string]any); errObj["code"] != "invalid_request" {
+		t.Fatalf("expected invalid_request for empty id, got %+v", errObj)
+	}
+	missingRes := callRPC(t, ts.URL, "HostService.ResetHostKey", map[string]any{"id": "nonexistent-host-id"}, http.StatusNotFound)
+	if errObj := missingRes["error"].(map[string]any); errObj["code"] != "not_found" {
+		t.Fatalf("expected not_found for missing id, got %+v", errObj)
+	}
+}

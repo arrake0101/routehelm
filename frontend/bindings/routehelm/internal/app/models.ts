@@ -779,6 +779,7 @@ export interface UpdateHostInput {
     "consoleNote"?: string;
     "notes"?: string;
     "replaceOptional"?: boolean;
+    "resetHostKey"?: boolean;
 }
 
 /**

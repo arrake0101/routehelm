@@ -184,7 +184,7 @@ export const HostsApi = {
       port: input.port,
       username: targetUsername,
       credRef: nextCredRef,
-      hostKeyFp: targetEndpointChanged ? '' : cur.hostKeyFp,
+      hostKeyFp: targetEndpointChanged || input.resetHostKey ? '' : cur.hostKeyFp,
       status: authOrTargetChanged ? 'unknown' : cur.status,
       lastRttMs: authOrTargetChanged ? -1 : cur.lastRttMs,
       factsJson: authOrTargetChanged ? '{}' : cur.factsJson,
@@ -223,6 +223,36 @@ export const HostsApi = {
     if (credChanged) {
       emitStandalone('vault:updated', { hostId: updated.id, credRef: nextCredRef });
     }
+    return { ...updated };
+  },
+
+  async resetHostKey(id: string): Promise<HostRecord> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<HostRecord>('HostService.ResetHostKey', { id }, [id]);
+    }
+    const idx = standalone.hosts.findIndex((h) => h.id === id);
+    if (idx < 0) throw new Error(`Host not found: ${id}`);
+    const cur = standalone.hosts[idx];
+    const now = new Date().toISOString();
+    const updated: HostRecord = {
+      ...cur,
+      hostKeyFp: '',
+      updatedAt: now,
+    };
+    standalone.hosts[idx] = updated;
+    standalone.sshSessions.delete(id);
+    standalone.hostLogs.unshift({
+      id: `hlog-${Date.now()}`,
+      hostId: id,
+      category: 'system',
+      level: 'info',
+      source: 'host.reset_key',
+      message: `Reset SSH host key fingerprint for ${cur.name}`,
+      metaJson: '{}',
+      createdAt: now,
+    });
+    LogsApi.publishLocal('system', 'info', 'host.reset_key', `Reset SSH host key fingerprint for ${cur.name}`);
+    emitStandalone('vps:updated', updated);
     return { ...updated };
   },
 

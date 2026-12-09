@@ -42,3 +42,11 @@ export function formatUserHostPort(
   const user = (username || '').trim();
   return user && target ? `${user}@${target}` : target;
 }
+
+const HOST_KEY_MISMATCH_RE =
+  /host key fingerprint mismatch|ErrHostKeyMismatch|host_key_mismatch/i;
+
+export function isHostKeyMismatchError(msg?: string | null): boolean {
+  if (!msg) return false;
+  return HOST_KEY_MISMATCH_RE.test(msg);
+}

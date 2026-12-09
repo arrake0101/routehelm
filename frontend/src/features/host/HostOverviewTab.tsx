@@ -22,7 +22,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -51,7 +51,7 @@ import {
   type ProbeSnapshot,
   type UnlockStatus,
 } from '@/lib/bridge';
-import { formatHostAddress, formatHostPort } from '@/lib/host-format';
+import { formatHostAddress, formatHostPort, isHostKeyMismatchError } from '@/lib/host-format';
 import {
   hasCjk,
   isAsciiOnly,
@@ -221,6 +221,7 @@ function HostOverviewTabImpl({
   telemetry: telemetryProp,
   probeHubStatus: probeHubStatusProp,
   monthlyQuotaWarnPct = DEFAULT_MONTHLY_QUOTA_WARN_PCT,
+  onProbe,
   onRunReadOnlyAudit,
   onProbeDirect,
   onLaunchFiveStepProvision,
@@ -236,6 +237,27 @@ function HostOverviewTabImpl({
   const [tagBusy, setTagBusy] = useState(false);
   const [tagError, setTagError] = useState('');
   const [copiedEgress, setCopiedEgress] = useState(false);
+  const [resettingHostKey, setResettingHostKey] = useState(false);
+  const [hostKeyResetError, setHostKeyResetError] = useState('');
+
+  useEffect(() => {
+    setHostKeyResetError('');
+  }, [host.id]);
+
+  const handleTrustNewHostKey = async () => {
+    if (resettingHostKey) return;
+    setResettingHostKey(true);
+    setHostKeyResetError('');
+    try {
+      const updated = await HostsApi.resetHostKey(host.id);
+      onHostUpdated?.(updated);
+      onProbe();
+    } catch (e) {
+      setHostKeyResetError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setResettingHostKey(false);
+    }
+  };
 
   const isStageProbing = Boolean(probing || auditing || probeStage?.probing);
 
@@ -573,9 +595,37 @@ function HostOverviewTabImpl({
   return (
     <div className="flex flex-col gap-2.5 p-3" data-testid="host-overview-tab">
       {snap.stale && (
-        <Alert variant="warning" className="py-1.5 text-[11.5px]" data-testid="host-probe-stale-alert">
-          {t('host.overview.probeStale')}
-          {snap.error ? ` (${snap.error})` : ''}
+        <Alert
+          variant="warning"
+          className="items-center py-1.5 text-[11.5px]"
+          data-testid="host-probe-stale-alert"
+        >
+          <span className="min-w-0 flex-1 break-words">
+            {t('host.overview.probeStale')}
+            {snap.error ? ` (${snap.error})` : ''}
+          </span>
+          {isHostKeyMismatchError(snap.error) && (
+            <Button
+              size="xs"
+              variant="primary"
+              disabled={resettingHostKey || isStageProbing}
+              aria-label={t('host.hostKey.trustAndRetry')}
+              data-testid="host-trust-new-key-btn"
+              onClick={() => void handleTrustNewHostKey()}
+            >
+              {resettingHostKey ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ShieldCheckIcon className="h-3 w-3" />
+              )}
+              <span>{t('host.hostKey.trustAndRetry')}</span>
+            </Button>
+          )}
+        </Alert>
+      )}
+      {hostKeyResetError && (
+        <Alert variant="danger" className="py-1.5 text-[11.5px]" data-testid="host-reset-key-error">
+          {hostKeyResetError}
         </Alert>
       )}
 

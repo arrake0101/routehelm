@@ -141,6 +141,7 @@ type UpdateHostInput struct {
 	ConsoleNote     string   `json:"consoleNote,omitempty"`
 	Notes           string   `json:"notes,omitempty"`
 	ReplaceOptional bool     `json:"replaceOptional,omitempty"`
+	ResetHostKey    bool     `json:"resetHostKey,omitempty"`
 	replaceSSHRoute bool
 }
 
@@ -714,7 +715,7 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 		strings.TrimSpace(origCur.SSHProxyURL) != nextProxyURL ||
 		strings.TrimSpace(origCur.SSHJumpHostID) != nextJumpHostID ||
 		strings.TrimSpace(origCur.SSHBindNIC) != nextBindNIC
-	if targetChanged || authChanged || routeChanged {
+	if targetChanged || authChanged || routeChanged || input.ResetHostKey {
 		// Cancel any in-flight async probe before mutating target/auth/route so it cannot overwrite the reset state.
 		h.cancelAsyncProbe(cur.ID)
 	}
@@ -813,7 +814,20 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 	}
 	if targetChanged || authChanged {
 		// Explicitly reset stale TOFU fingerprint (when host/port changed) and cached probe/facts/bandwidth.
-		_ = h.deps.Store.ResetHostProbeState(ctx, cur.ID, targetChanged)
+		_ = h.deps.Store.ResetHostProbeState(ctx, cur.ID, targetChanged || input.ResetHostKey)
+	} else if input.ResetHostKey {
+		if kerr := h.deps.Store.UpdateHostKeyFP(ctx, cur.ID, ""); kerr != nil {
+			return store.HostRecord{}, h.deps.scrubErr(kerr)
+		}
+	}
+	if input.ResetHostKey {
+		_, _ = h.deps.Store.AppendHostLog(ctx, h.deps.Vault, store.HostLogRecord{
+			HostID:   cur.ID,
+			Category: "system",
+			Level:    "info",
+			Source:   "host.reset_key",
+			Message:  fmt.Sprintf("Reset SSH host key fingerprint for %s", cur.Name),
+		})
 	}
 	h.deps.SSH.CloseHostClient(cur.ID)
 	updated, _ := h.deps.Store.GetHost(ctx, cur.ID)
@@ -824,6 +838,43 @@ func (h *HostService) UpdateHost(input UpdateHostInput) (store.HostRecord, error
 	if targetChanged || authChanged || routeChanged {
 		h.startAsyncProbe(cur.ID)
 	}
+	return updated, nil
+}
+
+func (h *HostService) ResetHostKey(id string) (store.HostRecord, error) {
+	ctx := context.Background()
+	hostID := strings.TrimSpace(id)
+	if hostID == "" {
+		return store.HostRecord{}, fmt.Errorf("%w: host id is required", ErrInvalidHost)
+	}
+	cur, err := h.deps.Store.GetHost(ctx, hostID)
+	if err != nil {
+		return store.HostRecord{}, h.deps.scrubErr(err)
+	}
+	h.cancelAsyncProbe(cur.ID)
+	if err := h.deps.Store.UpdateHostKeyFP(ctx, cur.ID, ""); err != nil {
+		return store.HostRecord{}, h.deps.scrubErr(err)
+	}
+	if h.deps.SSH != nil {
+		h.deps.SSH.CloseHostClient(cur.ID)
+	}
+	updated, err := h.deps.Store.GetHost(ctx, cur.ID)
+	if err != nil {
+		return store.HostRecord{}, h.deps.scrubErr(err)
+	}
+	_, _ = h.deps.Store.AppendHostLog(ctx, h.deps.Vault, store.HostLogRecord{
+		HostID:   cur.ID,
+		Category: "system",
+		Level:    "info",
+		Source:   "host.reset_key",
+		Message:  fmt.Sprintf("Reset SSH host key fingerprint for %s", cur.Name),
+	})
+	if h.deps.Logs != nil {
+		h.deps.Logs.Publish(CategorySystem, "info", "host.reset_key", fmt.Sprintf("Reset SSH host key fingerprint for %s", cur.Name), map[string]any{
+			"hostId": cur.ID,
+		})
+	}
+	h.deps.Emit("vps:updated", updated)
 	return updated, nil
 }
 
