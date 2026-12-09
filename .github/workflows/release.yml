@@ -61,7 +61,23 @@ jobs:
             cat > release-notes.md <<EOF
           ## RouteHelm v${VERSION}
 
-          ### 声明式安装（推荐）
+          ### 如何选择版本（Slim 轻装版 vs Full 离线全量版）
+
+          | 版本 | 约体积（Win x64） | 包含组件 | 适用场景 |
+          | --- | --- | --- | --- |
+          | **Slim 轻装版（推荐，默认）** | ~9.2–9.8 MiB（\`.7z\` / \`setup.exe\`） | \`routehelm\` + \`routehelm-service\`（不内置 \`sing-box\`） | 日常首选；SSH / SFTP / 监控 / 流程（Flow）/ AI 助手全部离线即用。首次使用本机代理或本机测速时自动按需下载上游官方 \`sing-box\`（支持镜像/代理加速并校验官方 SHA-256）。 |
+          | **Full 离线全量版（\`-full\`）** | ~26.4–27.4 MiB（\`.7z\` / \`setup.exe\`） | 轻装版全部 + 上游官方完整版 \`sing-box\`（GPL-3.0）+ Windows \`wintun.dll\` | 纯内网、无前置网络，或希望双击即开本机代理 / TUN 模式的用户。 |
+
+          > 两种版本功能完全一致，均包含跨平台 \`routehelm-service\` 核心服务；版本间可直接覆盖升级，不会删除用户数据目录或缓存目录。
+
+          ### 安装版（Installer）vs 便携版（Portable）
+          - **安装版**：Windows \`setup.exe\`（NSIS 安装向导，卸载默认保留用户 \`data/\` 目录）· macOS \`.dmg\`（深度 Ad-hoc 签名，拖入 \`/Applications\`）· Linux \`.deb\`（Debian 13+ / Ubuntu 24.04+，GTK4 + WebKitGTK 6.0）
+          - **便携版**：
+            - Windows \`.7z\` — BCJ2+LZMA 超紧凑格式，**体积最小，Scoop 默认**（内置 \`portable.flag\`，需 7-Zip / Scoop 解压）
+            - Windows \`.zip\` — **Windows 原生免装解压软件**，资源管理器直接解压即用（内置 \`portable.flag\`，Slim 约 12.1 MiB）
+            - Linux \`.AppImage\` — 通用免安装包
+
+          ### 声明式安装（推荐，默认安装 Slim 轻装版）
 
           **Windows (Scoop)**
           \`\`\`powershell
@@ -75,20 +91,21 @@ jobs:
           brew install --cask routehelm
           \`\`\`
 
-          ### 预编译安装包说明
-          - **Windows (x64)**：
-            - \`RouteHelm_${VERSION}_x64-setup.exe\` — NSIS 标准安装向导（卸载默认保留用户 \`data/\` 目录）
-            - \`RouteHelm_${VERSION}_x64-portable.zip\` — 免安装绿色便携包（内置 \`portable.flag\`，Windows 资源管理器直接解压）
-            - \`RouteHelm_${VERSION}_x64-portable.7z\` — 超紧凑 BCJ2+LZMA 便携包（内置 \`portable.flag\`，供 Scoop 与 7-Zip 使用）
-          - **macOS（已完成深度 Ad-hoc 签名密封）**：
-            - \`RouteHelm_${VERSION}_aarch64.dmg\` — Apple Silicon (M1 ~ M4)
-            - \`RouteHelm_${VERSION}_x64.dmg\` — Intel Mac
-            - *(若直接通过浏览器下载 DMG 而非 Homebrew 安装，首次拖入 \`/Applications\` 后如遇系统拦截，执行 \`xattr -cr /Applications/RouteHelm.app\` 即可打开)*
-          - **Linux (x64)**：
-            - \`RouteHelm_${VERSION}_amd64.deb\` — Debian 13+ / Ubuntu 24.04+ 安装包（GTK4 + WebKitGTK 6.0）
-            - \`RouteHelm_${VERSION}_amd64.AppImage\` — 通用免安装包
-          - **内置侧车与跨平台 TUN 核心服务**：各平台安装包均独立打包外部 \`sing-box\` 侧车（GPL-3.0，附 \`THIRD_PARTY_SINGBOX_LICENSE.txt\`）与 \`routehelm-service\` 跨平台核心服务（Windows 另内置官方签名 \`wintun.dll\`），支持开箱即用的本地代理与 TUN 模式。
-          - **更新清单与校验文件**：\`latest.json\`（Ed25519 签名更新清单）· \`SHA256SUMS.txt\`
+          ### 预编译安装包清单
+
+          | 平台 | Slim 轻装版（默认） | Full 离线全量版（\`-full\`） | 说明 |
+          | --- | --- | --- | --- |
+          | **Windows (x64) 安装版** | \`RouteHelm_${VERSION}_x64-setup.exe\` | \`RouteHelm_${VERSION}_x64-full-setup.exe\` | NSIS 安装向导（卸载保留用户 \`data/\`） |
+          | **Windows (x64) 便携 \`.7z\`** | \`RouteHelm_${VERSION}_x64-portable.7z\` | \`RouteHelm_${VERSION}_x64-full-portable.7z\` | BCJ2+LZMA 最小体积（Scoop 默认） |
+          | **Windows (x64) 便携 \`.zip\`** | \`RouteHelm_${VERSION}_x64-portable.zip\` | — | Windows 原生免装解压软件直接解压 |
+          | **macOS (Apple Silicon)** | \`RouteHelm_${VERSION}_aarch64.dmg\` | \`RouteHelm_${VERSION}_aarch64-full.dmg\` | M1–M4 原生构建，深度 Ad-hoc 签名 |
+          | **macOS (Intel)** | \`RouteHelm_${VERSION}_x64.dmg\` | \`RouteHelm_${VERSION}_x64-full.dmg\` | Intel Mac 构建，深度 Ad-hoc 签名 |
+          | **Linux (x64) DEB** | \`RouteHelm_${VERSION}_amd64.deb\` | \`RouteHelm_${VERSION}_amd64-full.deb\` | Debian 13+ / Ubuntu 24.04+（GTK4 + WebKitGTK 6.0） |
+          | **Linux (x64) AppImage** | \`RouteHelm_${VERSION}_amd64.AppImage\` | \`RouteHelm_${VERSION}_amd64-full.AppImage\` | 通用免安装包 |
+
+          - **macOS 手动下载 DMG 提示**：若直接通过浏览器下载 \`.dmg\` 而非 Homebrew 安装，首次拖入 \`/Applications\` 后如遇系统拦截，执行 \`xattr -cr /Applications/RouteHelm.app\` 即可打开。
+          - **应用内更新与校验**：\`latest.json\`（Ed25519 签名更新清单，指向默认轻装版，macOS 对应 \`RouteHelm_${VERSION}_{aarch64,x64}.app.tar.gz\`）· \`SHA256SUMS.txt\`（覆盖全部轻装版与离线全量版产物）。
+          - **第三方侧车许可**：离线全量版独立打包上游官方 \`sing-box\`（GPL-3.0，附 \`THIRD_PARTY_SINGBOX_LICENSE.txt\`）与 Windows 签名 \`wintun.dll\`，未静态链接入 RouteHelm 主程序。
           EOF
             PRE_FLAG=()
             if [ "$IS_PRE" = "true" ]; then
