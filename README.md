@@ -166,6 +166,8 @@ Download the build for your platform from [Releases](https://github.com/arrake01
 | **Linux (x64) AppImage** | `RouteHelm_<ver>_amd64.AppImage` | `RouteHelm_<ver>_amd64-full.AppImage` | Portable Linux AppImage |
 | **Checksums & Manifest** | `SHA256SUMS.txt` · `latest.json` | *(covered in `SHA256SUMS.txt`)* | SHA-256 for all Slim + Full assets & Ed25519-signed Slim update manifest |
 
+- **In-app updates (`latest.json`)**: Auto-updates deliver the default **Slim** package, so air-gapped **Offline Full (`-full`)** users on macOS/Linux (and `.deb` users) should update by downloading the new `-full` package manually.
+
 > **macOS manual DMG note**: If you download `.dmg` directly via browser (instead of Homebrew) and macOS flags the app on first launch, run once in Terminal:
 > ```bash
 > xattr -cr /Applications/RouteHelm.app

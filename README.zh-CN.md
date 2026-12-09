@@ -166,6 +166,8 @@ brew install --cask routehelm
 | **Linux (x64) AppImage** | `RouteHelm_<ver>_amd64.AppImage` | `RouteHelm_<ver>_amd64-full.AppImage` | 通用免安装包 |
 | **校验与更新清单** | `SHA256SUMS.txt` · `latest.json` | *（已全部纳入 `SHA256SUMS.txt`）* | 全量 SHA-256 校验与 Ed25519 签名轻装版更新清单 |
 
+- **应用内更新说明（`latest.json`）**：应用内自动更新默认推送 **Slim 轻装版**，因此纯内网 **Full 离线全量版（`-full`）** 的 macOS / Linux 用户（以及 `.deb` 安装包用户）请手动下载新版本 `-full` 安装包完成升级。
+
 > **macOS 手动下载 DMG 提示**：若通过浏览器直接下载 `.dmg`（而非 Homebrew Tap），首次拖入 `/Applications` 后如遇系统拦截，在终端执行一次：
 > ```bash
 > xattr -cr /Applications/RouteHelm.app

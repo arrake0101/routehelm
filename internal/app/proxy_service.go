@@ -2573,9 +2573,13 @@ func (s *ProxyService) downloadKernelInternal(parentCtx context.Context, version
 		parentCtx = context.Background()
 	}
 	ver := strings.TrimSpace(version)
+	savedMirror := strings.TrimSpace(s.localProxySettings().MirrorURL)
 	mirror := strings.TrimSpace(mirrorURL)
+	var fallbackMirrors []string
 	if mirror == "" {
-		mirror = strings.TrimSpace(s.localProxySettings().MirrorURL)
+		mirror = savedMirror
+	} else if savedMirror != "" && !strings.EqualFold(savedMirror, mirror) {
+		fallbackMirrors = []string{savedMirror}
 	}
 
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -2655,9 +2659,10 @@ func (s *ProxyService) downloadKernelInternal(parentCtx context.Context, version
 
 	var lastEmit time.Time
 	info, err := probe.DownloadManagedSingBoxWithOptions(ctx, probe.DownloadManagedSingBoxOptions{
-		DataDir:   stageDir,
-		Version:   ver,
-		MirrorURL: mirror,
+		DataDir:            stageDir,
+		Version:            ver,
+		MirrorURL:          mirror,
+		FallbackMirrorURLs: fallbackMirrors,
 		ProgressFn: func(downloaded, total int64) {
 			now := time.Now()
 			pct := 0

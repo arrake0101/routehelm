@@ -1151,9 +1151,12 @@ func TestEnsureManagedSingBoxPathVersionCompatibility(t *testing.T) {
 		ver: {assetName: validArchiveSHA},
 	})
 
-	// 1. Incompatible PATH sing-box (1.10.7 < 1.12.0) MUST be reported missing by status and replaced by managed download.
+	// 1. Incompatible PATH sing-box (1.10.7 < 1.12.0) MUST be reported missing by status and ResolveSingBoxBinary, and replaced by managed download.
 	t.Setenv("PATH", filepath.Dir(oldBin))
 	dataDir1 := t.TempDir()
+	if p, src := ResolveSingBoxBinary(dataDir1, ""); p != "" || src != "missing" {
+		t.Fatalf("expected ResolveSingBoxBinary to reject incompatible PATH 1.10.7 as missing, got (%q, %q)", p, src)
+	}
 	if st := ManagedSingBoxStatus(dataDir1); st.Installed || st.Source != "missing" {
 		t.Fatalf("expected incompatible PATH 1.10.7 to report missing, got %+v", st)
 	}
@@ -1177,6 +1180,9 @@ func TestEnsureManagedSingBoxPathVersionCompatibility(t *testing.T) {
 	// 2. Compatible PATH sing-box (1.14.3 >= 1.12.0) MUST be reused with ZERO downloads.
 	t.Setenv("PATH", filepath.Dir(compatBin))
 	dataDir2 := t.TempDir()
+	if p, src := ResolveSingBoxBinary(dataDir2, ""); src != "path" || p == "" {
+		t.Fatalf("expected ResolveSingBoxBinary to accept compatible PATH 1.14.3, got (%q, %q)", p, src)
+	}
 	st2 := ManagedSingBoxStatus(dataDir2)
 	if !st2.Installed || st2.Source != "path" || st2.Version != "1.14.3" {
 		t.Fatalf("expected compatible PATH 1.14.3 to resolve as source=path, got %+v", st2)

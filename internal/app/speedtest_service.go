@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -717,9 +718,44 @@ func (s *SpeedtestService) workerLoop(bgCtx context.Context) {
 			s.emitQueueState()
 
 			if job.adHocReq != nil {
-				runCtx, runCancel := context.WithTimeout(jobCtx, 55*time.Second)
-				res, err := probe.RunIsolatedNodeSpeedtestV2(runCtx, s.deps.Vault, *job.adHocReq)
-				runCancel()
+				var res probe.SpeedtestV2Result
+				var err error
+				if !probe.HasSpeedtestV2RunnerForTest() {
+					err = s.deps.ensureManagedSingBoxForSpeedtest(jobCtx, job.adHocReq.DataDir, job.adHocReq.CustomSingBoxPath)
+				}
+				if err == nil {
+					runCtx, runCancel := context.WithTimeout(jobCtx, 55*time.Second)
+					res, err = probe.RunIsolatedNodeSpeedtestV2(runCtx, s.deps.Vault, *job.adHocReq)
+					runCancel()
+				} else {
+					res = probe.SpeedtestV2Result{
+						Mode:          job.adHocReq.Mode,
+						TargetGroup:   job.adHocReq.TargetGroup,
+						UploadEnabled: job.adHocReq.UploadEnabled,
+						Error:         s.deps.scrubErr(err).Error(),
+					}
+					if job.adHocReq.OnProgress != nil {
+						phase := "error"
+						if errors.Is(err, context.Canceled) && jobCtx.Err() != nil {
+							phase = "cancelled"
+						}
+						job.adHocReq.OnProgress(probe.SpeedtestV2Progress{
+							JobID:         job.adHocReq.JobID,
+							ToolCallID:    job.adHocReq.ToolCallID,
+							NodeID:        job.adHocReq.NodeID,
+							NodeName:      job.adHocReq.NodeName,
+							HostID:        job.adHocReq.HostID,
+							Protocol:      job.adHocReq.Protocol,
+							ChainSummary:  job.adHocReq.ChainSummary,
+							TriggerSource: job.adHocReq.TriggerSource,
+							Mode:          job.adHocReq.Mode,
+							TargetGroup:   job.adHocReq.TargetGroup,
+							UploadEnabled: job.adHocReq.UploadEnabled,
+							Phase:         phase,
+							Error:         res.Error,
+						})
+					}
+				}
 				jobCancel()
 
 				s.mu.Lock()
@@ -876,6 +912,50 @@ func (s *SpeedtestService) executeSingleJob(ctx context.Context, job *speedtestJ
 		chainSummary = preComp.ChainSummary
 	}
 
+	// On Slim installs (no custom/bundled/managed/compatible-PATH sing-box and no test stub),
+	// seamlessly download and SHA-256 verify the official sing-box release before starting the
+	// 55s benchmark timer so Speedtest works out of the box just like Local Proxy.
+	if !probe.HasSpeedtestV2RunnerForTest() {
+		if dlErr := d.ensureManagedSingBoxForSpeedtest(ctx, dataDir, customSingBox); dlErr != nil {
+			if errors.Is(dlErr, context.Canceled) && ctx.Err() != nil {
+				return SpeedtestRunDTO{JobID: job.item.JobID, NodeID: nodeRec.ID, NodeName: nodeRec.Name, Error: "cancelled"}, context.Canceled
+			}
+			errStr := d.scrubErr(dlErr).Error()
+			saved, _ := d.Store.InsertSpeedtestRun(context.Background(), d.Vault, store.SpeedtestRunRecord{
+				NodeID:        nodeRec.ID,
+				NodeName:      nodeRec.Name,
+				HostID:        nodeRec.HostID,
+				SourceType:    nodeRec.SourceType,
+				Protocol:      nodeRec.Protocol,
+				ChainSummary:  chainSummary,
+				TriggerSource: job.item.TriggerSource,
+				Mode:          job.item.Mode,
+				TargetGroup:   job.item.TargetGroup,
+				UploadEnabled: job.item.UploadEnabled,
+				Reachable:     false,
+				Error:         errStr,
+			})
+			d.Emit("speedtest:progress", probe.SpeedtestV2Progress{
+				JobID:         job.item.JobID,
+				ToolCallID:    job.item.ToolCallID,
+				NodeID:        nodeRec.ID,
+				NodeName:      nodeRec.Name,
+				HostID:        nodeRec.HostID,
+				Protocol:      nodeRec.Protocol,
+				ChainSummary:  chainSummary,
+				TriggerSource: job.item.TriggerSource,
+				Mode:          job.item.Mode,
+				TargetGroup:   job.item.TargetGroup,
+				UploadEnabled: job.item.UploadEnabled,
+				Phase:         "error",
+				Error:         errStr,
+			})
+			dto := speedtestRecordToDTO(saved)
+			dto.JobID = job.item.JobID
+			return dto, dlErr
+		}
+	}
+
 	runCtx, runCancel := context.WithTimeout(ctx, 55*time.Second)
 	defer runCancel()
 
@@ -995,6 +1075,66 @@ func (s *SpeedtestService) executeSingleJob(ctx context.Context, job *speedtestJ
 	dto := speedtestRecordToDTO(saved)
 	dto.JobID = job.item.JobID
 	return dto, runErr
+}
+
+func (d *Deps) ensureManagedSingBoxForSpeedtest(ctx context.Context, dataDir, customBinPath string) error {
+	if d == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	customBin := strings.TrimSpace(customBinPath)
+	if customBin == "" && d.Config != nil {
+		customBin = strings.TrimSpace(d.Config.Get().LocalProxy.CustomBinPath)
+	}
+	if customBin != "" {
+		return nil
+	}
+
+	effDataDir := strings.TrimSpace(dataDir)
+	if effDataDir == "" {
+		effDataDir = strings.TrimSpace(d.Paths.DataDir)
+		if effDataDir == "" {
+			effDataDir = strings.TrimSpace(d.Paths.HomeDir)
+		}
+	}
+	if binPath, _ := probe.ResolveSingBoxBinary(effDataDir, ""); binPath != "" {
+		return nil
+	}
+
+	mirrorURL := ""
+	if d.Config != nil {
+		mirrorURL = strings.TrimSpace(d.Config.Get().LocalProxy.MirrorURL)
+	}
+	if d.Logs != nil {
+		d.Logs.Publish(CategorySystem, "info", "speedtest.kernel", "Managed sing-box binary not found; downloading official SHA-256 verified release on demand for speedtest", nil)
+	}
+
+	dlCtx, dlCancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer dlCancel()
+
+	if d.ProxySvc != nil && d.Proxy != nil && filepath.Clean(effDataDir) == filepath.Clean(d.ProxySvc.effectiveDataDir()) {
+		_, dlErr := d.ProxySvc.downloadKernelInternal(dlCtx, "", mirrorURL, true)
+		if dlErr != nil {
+			if errors.Is(dlErr, context.Canceled) && ctx.Err() != nil {
+				return context.Canceled
+			}
+			return fmt.Errorf("%w: automatic official sing-box download failed (%v)", probe.ErrManagedSingBoxMissing, dlErr)
+		}
+		return nil
+	}
+
+	if _, dlErr := probe.EnsureManagedSingBox(dlCtx, probe.EnsureManagedSingBoxOptions{
+		DataDir:   effDataDir,
+		MirrorURL: mirrorURL,
+	}); dlErr != nil {
+		if errors.Is(dlErr, context.Canceled) && ctx.Err() != nil {
+			return context.Canceled
+		}
+		return fmt.Errorf("%w: automatic official sing-box download failed (%v)", probe.ErrManagedSingBoxMissing, dlErr)
+	}
+	return nil
 }
 
 func nonNilFloats(in []float64) []float64 {

@@ -103,10 +103,7 @@ func EnsureWintunDLL(ctx context.Context, targetDir, mirrorURL string) error {
 	wintunTestMu.RUnlock()
 
 	if dlURL == "" {
-		dlURL = DefaultWintunURL
-		if m := strings.TrimSpace(mirrorURL); m != "" && strings.Contains(m, "{url}") && !strings.ContainsAny(m, " \t\r\n\x00") {
-			dlURL = strings.ReplaceAll(strings.TrimRight(m, "/"), "{url}", dlURL)
-		}
+		dlURL = buildWintunDownloadURL(DefaultWintunURL, mirrorURL)
 	}
 	if expectedSHA == "" {
 		expectedSHA = DefaultWintunSHA256
@@ -166,6 +163,24 @@ func EnsureWintunDLL(ctx context.Context, targetDir, mirrorURL string) error {
 	}
 
 	return extractWintunDLLAtomic(ctx, tmpZipPath, archDir, dstPath)
+}
+
+func buildWintunDownloadURL(canonicalURL, mirrorURL string) string {
+	m := strings.TrimSpace(mirrorURL)
+	if m == "" || strings.ContainsAny(m, " \t\r\n\x00") {
+		return canonicalURL
+	}
+	trimmed := strings.TrimRight(m, "/")
+	switch {
+	case strings.Contains(trimmed, "{url}"):
+		return strings.ReplaceAll(trimmed, "{url}", canonicalURL)
+	case strings.HasSuffix(strings.ToLower(trimmed), "/releases/download"):
+		// GitHub-release-assets-only mirror cannot proxy wintun.net; keep canonical URL.
+		return canonicalURL
+	default:
+		// Plain URL mirror prefix (e.g. https://mirror.example/https://www.wintun.net/...)
+		return trimmed + "/" + canonicalURL
+	}
 }
 
 func wintunArchDir(goarch string) (string, error) {

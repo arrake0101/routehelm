@@ -36,6 +36,7 @@ const (
 	maxManagedSingBoxArchiveBytes      = 80 << 20  // 80 MiB safety cap
 	maxManagedSingBoxBinaryBytes       = 128 << 20 // 128 MiB safety cap
 	maxGitHubReleaseAPIBytes           = 4 << 20   // 4 MiB safety cap for GitHub release JSON
+	defaultOpportunisticWintunTimeout  = 8 * time.Second
 	MinCompatibleSingBoxMajor          = 1
 	MinCompatibleSingBoxMinor          = 12
 )
@@ -86,6 +87,7 @@ var (
 	managedSingBoxHTTPClient     *http.Client
 	managedSingBoxExecPathFn     = os.Executable
 	pinnedSingBoxDigestOverride  map[string]map[string]string
+	opportunisticWintunTimeout   = defaultOpportunisticWintunTimeout
 
 	singBoxMetaCacheMu     sync.RWMutex
 	singBoxMetaCache       = make(map[singBoxMetaCacheKey]singBoxMetaCacheEntry)
@@ -119,6 +121,16 @@ func setSingBoxExecutablePathFnForTest(fn func() (string, error)) {
 func setPinnedSingBoxDigestOverrideForTest(table map[string]map[string]string) {
 	managedSingBoxReleaseMu.Lock()
 	pinnedSingBoxDigestOverride = table
+	managedSingBoxReleaseMu.Unlock()
+}
+
+func setOpportunisticWintunTimeoutForTest(d time.Duration) {
+	managedSingBoxReleaseMu.Lock()
+	if d <= 0 {
+		opportunisticWintunTimeout = defaultOpportunisticWintunTimeout
+	} else {
+		opportunisticWintunTimeout = d
+	}
 	managedSingBoxReleaseMu.Unlock()
 }
 
@@ -349,14 +361,7 @@ func isSafeExistingLocalBinary(p string) bool {
 	return err == nil && !st.IsDir()
 }
 
-// ResolveSingBoxBinary resolves the active sing-box executable with strict priority:
-//  1. ROUTEHELM_SINGBOX_BIN environment variable (source="env")
-//  2. customPath user setting (source="custom")
-//  3. <DataDir>/workspace/bin/sing-box(.exe) (source="managed")
-//     and <exeDir>/bin/sing-box(.exe) (source="bundled")
-//  4. exec.LookPath("sing-box") (source="path")
-//  5. missing ("", "missing")
-func ResolveSingBoxBinary(dataDir, customPath string) (binPath, source string) {
+func resolveSingBoxBinaryRaw(dataDir, customPath string) (binPath, source string) {
 	if envPath := strings.TrimSpace(os.Getenv("ROUTEHELM_SINGBOX_BIN")); envPath != "" {
 		if isSafeExistingLocalBinary(envPath) {
 			return envPath, "env"
@@ -400,6 +405,24 @@ func ResolveSingBoxBinary(dataDir, customPath string) (binPath, source string) {
 	return "", "missing"
 }
 
+// ResolveSingBoxBinary resolves the active sing-box executable with strict priority:
+//  1. ROUTEHELM_SINGBOX_BIN environment variable (source="env")
+//  2. customPath user setting (source="custom")
+//  3. <DataDir>/workspace/bin/sing-box(.exe) (source="managed")
+//     and <exeDir>/bin/sing-box(.exe) (source="bundled")
+//  4. exec.LookPath("sing-box") (source="path", rejected if reported version < 1.12.0)
+//  5. missing ("", "missing")
+func ResolveSingBoxBinary(dataDir, customPath string) (binPath, source string) {
+	binPath, source = resolveSingBoxBinaryRaw(dataDir, customPath)
+	if source == "path" && binPath != "" {
+		ver, _ := cachedSingBoxBinaryMetadataOpts(binPath, true, false)
+		if ver != "" && !IsCompatibleSingBoxVersion(ver) {
+			return "", "missing"
+		}
+	}
+	return binPath, source
+}
+
 // ManagedSingBoxStatusWithCustom resolves sing-box status honoring an optional user-configured custom binary path.
 func ManagedSingBoxStatusWithCustom(dataDir, customPath string) ManagedSingBoxInfo {
 	return managedSingBoxStatusOpts(dataDir, customPath, true, true)
@@ -420,7 +443,7 @@ func ManagedSingBoxVersionStatusWithCustom(dataDir, customPath string) ManagedSi
 
 func managedSingBoxStatusOpts(dataDir, customPath string, needVersion, needSHA bool) ManagedSingBoxInfo {
 	expected := ManagedSingBoxPath(dataDir)
-	binPath, src := ResolveSingBoxBinary(dataDir, customPath)
+	binPath, src := resolveSingBoxBinaryRaw(dataDir, customPath)
 	if binPath == "" {
 		return ManagedSingBoxInfo{
 			Installed:    false,
@@ -429,7 +452,7 @@ func managedSingBoxStatusOpts(dataDir, customPath string, needVersion, needSHA b
 		}
 	}
 	ver, sum := cachedSingBoxBinaryMetadataOpts(binPath, needVersion, needSHA)
-	if src == "path" && needVersion && ver != "" && !IsCompatibleSingBoxVersion(ver) {
+	if src == "path" && ver != "" && !IsCompatibleSingBoxVersion(ver) {
 		return ManagedSingBoxInfo{
 			Installed:    false,
 			ExpectedPath: expected,
@@ -768,7 +791,15 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 	keepTmp = true
 	storeSingBoxBinaryMetadataCache(dstPath, ver, binSHA)
 	if runtime.GOOS == "windows" && (baseURL == "" || hasWintunOverrideForTest()) {
-		_ = EnsureWintunDLL(ctx, filepath.Dir(dstPath), usedMirror)
+		managedSingBoxReleaseMu.RLock()
+		wintunTimeout := opportunisticWintunTimeout
+		managedSingBoxReleaseMu.RUnlock()
+		if wintunTimeout <= 0 {
+			wintunTimeout = defaultOpportunisticWintunTimeout
+		}
+		wintunCtx, wintunCancel := context.WithTimeout(ctx, wintunTimeout)
+		_ = EnsureWintunDLL(wintunCtx, filepath.Dir(dstPath), usedMirror)
+		wintunCancel()
 	}
 
 	return ManagedSingBoxInfo{
@@ -1084,14 +1115,6 @@ func singBoxPlatformAssetSpec(goos, goarch string) (osName, archName, ext string
 		return "", "", "", fmt.Errorf("unsupported architecture %q for managed sing-box", goarch)
 	}
 	return osName, archName, ext, nil
-}
-
-func buildSingBoxReleaseAPIURL(overrideAPIBase, ver string) string {
-	base := strings.TrimRight(strings.TrimSpace(overrideAPIBase), "/")
-	if base == "" {
-		base = defaultManagedSingBoxReleaseAPIURL
-	}
-	return fmt.Sprintf("%s/v%s", base, ver)
 }
 
 func buildSingBoxReleaseAPIURLWithMirror(overrideAPIBase, mirrorURL, ver string, allowLoop bool) (string, error) {

@@ -1844,6 +1844,12 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 		return a.runManagedSpeedtestViaV2Service(ctx, v, req, targets, dataDir, customBin)
 	}
 
+	if a.deps != nil && !probe.HasSpeedtestRunnerForTest() {
+		if dlErr := a.deps.ensureManagedSingBoxForSpeedtest(ctx, dataDir, customBin); dlErr != nil {
+			return flow.ManagedSpeedtestResult{}, dlErr
+		}
+	}
+
 	rep, err := probe.RunManagedSingBoxSpeedtest(ctx, v, probe.ManagedSpeedtestRequest{
 		HostID:            req.HostID,
 		HostName:          req.HostName,
