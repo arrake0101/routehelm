@@ -633,14 +633,15 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 			}
 		} else {
 			// Clone shallowly and merge any top-level override fields when omitted in nested profile
-			cloned := make(map[string]any, len(profObj)+8)
+			cloned := make(map[string]any, len(profObj)+10)
 			for k, v := range profObj {
 				cloned[k] = v
 			}
 			for _, key := range []string{
-				"targetFormat", "nodeFilter", "regionAutoGroups", "remoteQuotaHeaderMode",
-				"injectRemoteQuotaNodes", "publishMode", "cloudflareConnectorId",
-				"cloudflareWorkerName", "cloudflareCustomDomain",
+				"name", "targetFormat", "routingProfileId", "nodeFilter", "strictGuard",
+				"regionAutoGroups", "remoteQuotaHeaderMode", "injectRemoteQuotaNodes",
+				"publishMode", "publishHostId", "publicBaseUrl", "remoteDir", "fileSlug",
+				"cloudflareConnectorId", "cloudflareWorkerName", "cloudflareCustomDomain",
 			} {
 				if _, exists := cloned[key]; !exists {
 					if v, ok := args[key]; ok {
@@ -650,6 +651,11 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 			}
 			profObj = cloned
 		}
+		// Always honor top-level profileId/id when nested profile omits id so saves update in place instead of duplicating!
+		if stringArg(profObj, "id") == "" && profileID != "" {
+			profObj["id"] = profileID
+		}
+		explicitCustomDomain := normalizeCloudflareSubFields(profObj, args)
 		if stringArg(profObj, "name") == "" && stringArg(profObj, "id") == "" {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New("INVALID_ARGS: save requires profile.name")
 		}
@@ -674,6 +680,13 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 			default:
 				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 					fmt.Errorf("INVALID_ARGS: unsupported publishMode %q (must be cloudflare_worker|sftp_static|local_export)", pm)
+			}
+		}
+		// In cloudflare_worker mode, if the caller passed a custom publicBaseUrl (not *.workers.dev / placeholder)
+		// without explicitly supplying cloudflareCustomDomain, promote it so custom domains never revert to workers.dev.
+		if strings.EqualFold(stringArg(profObj, "publishMode"), "cloudflare_worker") && !explicitCustomDomain {
+			if pubURL := stringArg(profObj, "publicBaseUrl"); isPromotableCloudflareCustomDomain(pubURL) {
+				profObj["cloudflareCustomDomain"] = pubURL
 			}
 		}
 		// Never allow plaintext token injection
@@ -736,13 +749,58 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 		if profileID == "" {
 			return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, fmt.Errorf("INVALID_ARGS: profileId is required for %s", action)
 		}
+		var publishOverrides map[string]any
+		if action == "publish" {
+			ovMap := map[string]any{}
+			explicitCD := normalizeCloudflareSubFields(ovMap, args)
+			if pm := strings.ToLower(strings.TrimSpace(stringArg(args, "publishMode"))); pm != "" {
+				switch pm {
+				case "cloudflare_worker", "sftp_static", "local_export":
+					ovMap["publishMode"] = pm
+				default:
+					return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+						fmt.Errorf("INVALID_ARGS: unsupported publishMode %q (must be cloudflare_worker|sftp_static|local_export)", pm)
+				}
+			}
+			if tf := strings.ToLower(strings.TrimSpace(stringArg(args, "targetFormat"))); tf != "" {
+				switch tf {
+				case "singbox_mobile", "singbox_desktop", "clash_mihomo", "uri_list":
+					ovMap["targetFormat"] = tf
+				default:
+					return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
+						fmt.Errorf("INVALID_ARGS: unsupported targetFormat %q (must be singbox_mobile|singbox_desktop|clash_mihomo|uri_list)", tf)
+				}
+			}
+			if pubURL := strings.TrimSpace(stringArg(args, "publicBaseUrl")); pubURL != "" {
+				ovMap["publicBaseUrl"] = pubURL
+				if !explicitCD && isPromotableCloudflareCustomDomain(pubURL) {
+					effMode := strings.ToLower(strings.TrimSpace(stringArg(ovMap, "publishMode")))
+					if effMode == "" {
+						if overview, oerr := r.subscriptionPort.GetOverview(ctx); oerr == nil && overview != nil {
+							for _, cand := range extractMapSlice(overview, "subscriptionProfiles") {
+								if strings.EqualFold(stringArg(cand, "id"), profileID) {
+									effMode = strings.ToLower(strings.TrimSpace(stringArg(cand, "publishMode")))
+									break
+								}
+							}
+						}
+					}
+					if effMode == "cloudflare_worker" {
+						ovMap["cloudflareCustomDomain"] = pubURL
+					}
+				}
+			}
+			if len(ovMap) > 0 {
+				publishOverrides = ovMap
+			}
+		}
 		var preflight map[string]any
 		if action == "publish" || action == "rotate_token" {
 			if prev, perr := r.subscriptionPort.PreviewCompile(ctx, profileID); perr == nil {
 				preflight = prev
 			}
 		}
-		subPreview := r.buildSubscriptionHITLPreview(ctx, action, profileID, nil, preflight)
+		subPreview := r.buildSubscriptionHITLPreview(ctx, action, profileID, publishOverrides, preflight)
 		displayTarget := profileID
 		if subPreview != nil && subPreview.ProfileName != "" {
 			displayTarget = subPreview.ProfileName
@@ -757,9 +815,15 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 			summary = fmt.Sprintf("%s (%s)", summary, strings.Join(subPreview.SummaryLines, " · "))
 		}
 		cmd := fmt.Sprintf("sub_profile_publish %s profileId=%s", action, profileID)
+		if cd := stringArg(publishOverrides, "cloudflareCustomDomain"); cd != "" {
+			cmd = fmt.Sprintf("sub_profile_publish %s profileId=%s customDomain=%q", action, profileID, cd)
+		}
 		payload := map[string]any{
 			"action":    action,
 			"profileId": profileID,
+		}
+		if len(publishOverrides) > 0 {
+			payload["profileOverrides"] = publishOverrides
 		}
 		extra := map[string]any{"action": action, "profileId": profileID}
 		if subPreview != nil {
@@ -813,6 +877,74 @@ func (r *CapabilityRegistry) execSubProfilePublish(
 		return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()},
 			fmt.Errorf("INVALID_ARGS: unsupported sub_profile_publish action %q", action)
 	}
+}
+
+// normalizeCloudflareSubFields canonicalizes Cloudflare profile field aliases (customDomain,
+// custom_domain, cloudflare_custom_domain, workerName, cloudflare_worker_name, etc.) into dst
+// and returns true if a custom domain key was explicitly supplied in dst or src.
+func normalizeCloudflareSubFields(dst, src map[string]any) (explicitCustomDomain bool) {
+	pickAlias := func(canonical string, aliases ...string) (hasKey bool) {
+		if _, ok := dst[canonical]; ok {
+			hasKey = true
+		}
+		for _, a := range aliases {
+			if v, ok := dst[a]; ok {
+				if !hasKey {
+					dst[canonical] = v
+					hasKey = true
+				}
+				delete(dst, a)
+			}
+		}
+		if !hasKey && src != nil {
+			if v, ok := src[canonical]; ok {
+				dst[canonical] = v
+				hasKey = true
+			} else {
+				for _, a := range aliases {
+					if v, ok := src[a]; ok {
+						dst[canonical] = v
+						hasKey = true
+						break
+					}
+				}
+			}
+		}
+		return hasKey
+	}
+
+	explicitCustomDomain = pickAlias(
+		"cloudflareCustomDomain",
+		"customDomain", "custom_domain", "cloudflare_custom_domain", "customHostname", "custom_hostname",
+	)
+	_ = pickAlias("cloudflareWorkerName", "workerName", "worker_name", "cloudflare_worker_name")
+	_ = pickAlias("cloudflareConnectorId", "connectorId", "cloudflare_connector_id")
+	return explicitCustomDomain
+}
+
+func isPromotableCloudflareCustomDomain(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "https://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if host == "" || host == "localhost" || host == "sub.example.com" || host == "example.com" || strings.HasSuffix(host, ".example.com") {
+		return false
+	}
+	if host == "workers.dev" || strings.HasSuffix(host, ".workers.dev") {
+		return false
+	}
+	if !strings.Contains(host, ".") {
+		return false
+	}
+	return true
 }
 
 func isPlaintextResidentialProto(proto string) bool {

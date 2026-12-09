@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -568,4 +569,192 @@ func BuildRemoteQuotaStatusLabels(selected []ProxyNode, sources []SubscriptionSo
 		labels = append(labels, fmt.Sprintf("📊 %s · %s", name, strings.Join(parts, " · ")))
 	}
 	return labels
+}
+
+// isAnyTLSRealityNode returns true when an AnyTLS node requires sing-box's REALITY TLS layer
+// (unsupported by Mihomo/Clash Meta and standard Base64 URI clients such as v2rayN/Shadowrocket).
+func isAnyTLSRealityNode(n ProxyNode) bool {
+	if !strings.EqualFold(strings.TrimSpace(n.Protocol), "anytls") {
+		return false
+	}
+	if strings.TrimSpace(n.ConfigJSON) == "" {
+		return false
+	}
+	var pub map[string]any
+	if json.Unmarshal([]byte(n.ConfigJSON), &pub) != nil {
+		return false
+	}
+	return strings.EqualFold(strFromAny(pub["security"]), "reality") || strings.TrimSpace(strFromAny(pub["pbk"])) != ""
+}
+
+func nonRealityAnyTLSProtoRank(proto string) int {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "vless":
+		return 1
+	case "hysteria2":
+		return 2
+	case "trojan":
+		return 3
+	case "tuic":
+		return 4
+	case "anytls":
+		return 5
+	case "shadowsocks":
+		return 6
+	case "vmess":
+		return 7
+	default:
+		return 99
+	}
+}
+
+// adaptNodesForNonRealityAnyTLSClient adapts AnyTLS+Reality nodes for clients that do not support
+// AnyTLS over REALITY (Clash/Mihomo and Base64 URI clients). For self-hosted VPS nodes it substitutes
+// an active compatible sibling protocol (preferring VLESS/Hysteria2) on the exact same host & server IP
+// while preserving the node's tier assignment; standalone AnyTLS+Reality nodes without a sibling are
+// skipped with a warning whenever other compatible nodes exist.
+func adaptNodesForNonRealityAnyTLSClient(selected, allNodes []ProxyNode, formatLabel string) ([]ProxyNode, map[string]string, []string) {
+	hasAnyTLSReality := false
+	for _, n := range selected {
+		if isAnyTLSRealityNode(n) {
+			hasAnyTLSReality = true
+			break
+		}
+	}
+	if !hasAnyTLSReality {
+		return selected, nil, nil
+	}
+
+	findSameHostSibling := func(orig ProxyNode) (ProxyNode, bool) {
+		if strings.TrimSpace(orig.HostID) == "" || !strings.EqualFold(strings.TrimSpace(orig.SourceType), "self_hosted") {
+			return ProxyNode{}, false
+		}
+		var best ProxyNode
+		found := false
+		for _, cand := range allNodes {
+			if cand.ID == orig.ID {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(cand.SourceType), "self_hosted") {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(cand.HostID), strings.TrimSpace(orig.HostID)) {
+				continue
+			}
+			if !strings.EqualFold(strings.TrimSpace(cand.Server), strings.TrimSpace(orig.Server)) {
+				continue
+			}
+			if cand.Status == "disabled" || cand.Status == "dead" || cand.Tier == "disabled" {
+				continue
+			}
+			if isAnyTLSRealityNode(cand) || IsPlaintextResidentialProtocol(cand.Protocol) {
+				continue
+			}
+			if !found {
+				best = cand
+				found = true
+				continue
+			}
+			rCand := nonRealityAnyTLSProtoRank(cand.Protocol)
+			rBest := nonRealityAnyTLSProtoRank(best.Protocol)
+			if rCand < rBest {
+				best = cand
+				continue
+			}
+			if rCand == rBest {
+				if cand.RTTMs > 0 && (best.RTTMs <= 0 || cand.RTTMs < best.RTTMs) {
+					best = cand
+					continue
+				}
+				if cand.RTTMs == best.RTTMs && cand.ID < best.ID {
+					best = cand
+				}
+			}
+		}
+		return best, found
+	}
+
+	adapted := make([]ProxyNode, 0, len(selected))
+	idxByID := make(map[string]int, len(selected))
+	idRemap := make(map[string]string)
+	var warnings []string
+
+	// First pass: index already-selected compatible nodes so substitutions can deduplicate cleanly.
+	preSelectedCompat := make(map[string]bool, len(selected))
+	for _, n := range selected {
+		if !isAnyTLSRealityNode(n) {
+			preSelectedCompat[n.ID] = true
+		}
+	}
+
+	for _, n := range selected {
+		if !isAnyTLSRealityNode(n) {
+			if idx, exists := idxByID[n.ID]; exists {
+				if n.Tier == "strict" && adapted[idx].Tier != "strict" {
+					adapted[idx].Tier = "strict"
+					adapted[idx].TierLocked = adapted[idx].TierLocked || n.TierLocked
+				}
+				continue
+			}
+			idxByID[n.ID] = len(adapted)
+			adapted = append(adapted, n)
+			continue
+		}
+
+		if sib, ok := findSameHostSibling(n); ok {
+			idRemap[n.ID] = sib.ID
+			if idx, exists := idxByID[sib.ID]; exists {
+				if n.Tier == "strict" && adapted[idx].Tier != "strict" {
+					adapted[idx].Tier = "strict"
+					adapted[idx].TierLocked = adapted[idx].TierLocked || n.TierLocked
+				}
+				warnings = append(warnings, fmt.Sprintf("%s: skipped AnyTLS+Reality node %q (unsupported by %s; same-host sibling %q already included)", formatLabel, n.Name, formatLabel, sib.Name))
+				continue
+			}
+			sibCopy := sib
+			sibCopy.DetourNodeID = NormalizeDetourNodeID(sibCopy.DetourNodeID)
+			if n.Tier == "strict" || !preSelectedCompat[sib.ID] {
+				sibCopy.Tier = n.Tier
+				sibCopy.TierLocked = n.TierLocked
+			}
+			if sibCopy.DetourNodeID == "" && n.DetourNodeID != "" {
+				sibCopy.DetourNodeID = n.DetourNodeID
+			}
+			idxByID[sibCopy.ID] = len(adapted)
+			adapted = append(adapted, sibCopy)
+			warnings = append(warnings, fmt.Sprintf("%s: substituted AnyTLS+Reality node %q with same-host %s sibling %q (AnyTLS+Reality is unsupported by %s)", formatLabel, n.Name, strings.ToUpper(sibCopy.Protocol), sibCopy.Name, formatLabel))
+			continue
+		}
+
+		warnings = append(warnings, fmt.Sprintf("%s: skipped AnyTLS+Reality node %q (unsupported by %s; use sing-box 1.12+ or deploy VLESS/Hysteria2 on this host)", formatLabel, n.Name, formatLabel))
+	}
+
+	if len(adapted) == 0 {
+		warnings = append(warnings, fmt.Sprintf("%s: all selected nodes use AnyTLS+Reality without a compatible sibling; kept original nodes so multi-format publish can proceed for sing-box", formatLabel))
+		return selected, nil, warnings
+	}
+
+	if len(idRemap) > 0 {
+		for i := range adapted {
+			if mapped, ok := idRemap[adapted[i].DetourNodeID]; ok && mapped != "" && mapped != adapted[i].ID {
+				adapted[i].DetourNodeID = mapped
+			}
+		}
+	}
+	return adapted, idRemap, warnings
+}
+
+func applyNodeIDRemapToRouting(routing RoutingProfile, idRemap map[string]string) RoutingProfile {
+	if len(idRemap) == 0 || len(routing.PolicyGroups) == 0 {
+		return routing
+	}
+	groupsCopy := make([]PolicyGroupSpec, len(routing.PolicyGroups))
+	copy(groupsCopy, routing.PolicyGroups)
+	for i := range groupsCopy {
+		if mapped, ok := idRemap[strings.TrimSpace(groupsCopy[i].DefaultNodeID)]; ok && mapped != "" {
+			groupsCopy[i].DefaultNodeID = mapped
+		}
+	}
+	routing.PolicyGroups = groupsCopy
+	return routing
 }

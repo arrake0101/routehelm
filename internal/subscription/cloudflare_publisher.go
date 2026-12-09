@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -34,6 +35,8 @@ type CloudflarePublishDeps struct {
 	// ResolveConnector maps a connector ID (e.g. "cloudflare" or "cloudflare-2") to its Vault secretRef,
 	// optional base URL override, and optional cached account ID hint.
 	ResolveConnector func(ctx context.Context, connectorID string) (secretRef string, apiBase string, accountIDHint string, err error)
+	// VerifyRetryDelays overrides custom-domain post-bind verification retry backoff (used by unit tests).
+	VerifyRetryDelays []time.Duration
 }
 
 func (m *Manager) SetCloudflareDeps(deps CloudflarePublishDeps) {
@@ -232,9 +235,9 @@ function selectFormat(url, ua) {
   if (q === "clash" || q === "mihomo" || q === "yaml") return "clash";
   if (q === "singbox" || q === "sing-box" || q === "json") return "singbox";
   if (q === "uri" || q === "base64" || q === "shadowrocket") return "uri";
-  if (/clash|mihomo|verge|stash/i.test(ua)) return "clash";
-  if (/sing-box|sfa|sfi|sfm|sfw/i.test(ua)) return "singbox";
-  if (/shadowrocket/i.test(ua)) return "uri";
+  if (/clash|mihomo|verge|stash|flclash|metacubex|sparkle|nyanpasu/i.test(ua)) return "clash";
+  if (/sing-?box|\bsfa\b|\bsfi\b|\bsfm\b|\bsfw\b|\bsfl\b|gui\.for\.singbox/i.test(ua)) return "singbox";
+  if (/shadowrocket|v2rayn|v2rayng|streisand/i.test(ua)) return "uri";
   return "uri";
 }
 
@@ -276,6 +279,10 @@ export default {
     } else if (fmt === "singbox") {
       body = PAYLOAD_SINGBOX;
       headers.set("Content-Type", "application/json; charset=utf-8");
+      headers.set("profile-update-interval", "24");
+      if (SUBSCRIPTION_USERINFO) {
+        headers.set("Subscription-Userinfo", SUBSCRIPTION_USERINFO);
+      }
     } else {
       body = PAYLOAD_URI;
       headers.set("Content-Type", "text/plain; charset=utf-8");
@@ -331,11 +338,138 @@ func (m *Manager) uploadCloudflareSubWorker(ctx context.Context, client *http.Cl
 	return nil
 }
 
+func (m *Manager) resolveCloudflareZoneForHost(ctx context.Context, client *http.Client, apiBase, cfToken, hostname string) (zoneID, zoneName string, err error) {
+	cleanHost := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(hostname), "."))
+	if cleanHost == "" {
+		return "", "", fmt.Errorf("%w: empty Cloudflare custom domain hostname", ErrInvalidInput)
+	}
+
+	type cfZone struct {
+		ID     string `json:"id"`
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	}
+	pickLongestMatch := func(zones []cfZone) (string, string) {
+		var bestID, bestName string
+		for _, z := range zones {
+			zid := strings.TrimSpace(z.ID)
+			zname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(z.Name), "."))
+			if zid == "" || zname == "" {
+				continue
+			}
+			if z.Status != "" && !strings.EqualFold(strings.TrimSpace(z.Status), "active") {
+				continue
+			}
+			if cleanHost == zname || strings.HasSuffix(cleanHost, "."+zname) {
+				if len(zname) > len(bestName) {
+					bestID = zid
+					bestName = zname
+				}
+			}
+		}
+		return bestID, bestName
+	}
+
+	var lastErr error
+	zonesURL := fmt.Sprintf("%s/zones?per_page=50&status=active", apiBase)
+	raw, _, reqErr := m.cfAPIRequest(ctx, client, http.MethodGet, zonesURL, cfToken, "", nil)
+	if reqErr == nil {
+		var parsed struct {
+			Success bool     `json:"success"`
+			Result  []cfZone `json:"result"`
+		}
+		if json.Unmarshal(raw, &parsed) == nil {
+			if zid, zname := pickLongestMatch(parsed.Result); zid != "" {
+				return zid, zname, nil
+			}
+		}
+	} else {
+		lastErr = reqErr
+	}
+
+	// Fallback: walk candidate parent domain suffixes (handles >50 zones or zone-scoped tokens).
+	labels := strings.Split(cleanHost, ".")
+	for i := 0; i <= len(labels)-2; i++ {
+		cand := strings.Join(labels[i:], ".")
+		qURL := fmt.Sprintf("%s/zones?name=%s&status=active", apiBase, url.QueryEscape(cand))
+		qRaw, _, qErr := m.cfAPIRequest(ctx, client, http.MethodGet, qURL, cfToken, "", nil)
+		if qErr != nil {
+			lastErr = qErr
+			continue
+		}
+		var parsed struct {
+			Success bool     `json:"success"`
+			Result  []cfZone `json:"result"`
+		}
+		if json.Unmarshal(qRaw, &parsed) == nil {
+			if zid, zname := pickLongestMatch(parsed.Result); zid != "" {
+				return zid, zname, nil
+			}
+		}
+	}
+
+	if lastErr != nil {
+		return "", "", fmt.Errorf("resolve Cloudflare zone for custom domain %q failed (ensure API token has Zone:Read + DNS:Edit + Workers Routes:Edit permissions): %w", cleanHost, lastErr)
+	}
+	return "", "", fmt.Errorf("%w: Cloudflare custom domain %q cannot be bound: no active Cloudflare zone matches %q in this account", ErrInvalidInput, cleanHost, cleanHost)
+}
+
+func (m *Manager) bindCloudflareWorkerCustomDomain(ctx context.Context, client *http.Client, apiBase, accountID, cfToken, workerName, customDomain string) error {
+	u, err := url.Parse(strings.TrimSpace(customDomain))
+	if err != nil || strings.TrimSpace(u.Hostname()) == "" {
+		return fmt.Errorf("%w: invalid cloudflareCustomDomain %q", ErrInvalidInput, customDomain)
+	}
+	hostname := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+	if allowLoopbackHTTP() {
+		if hostname == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(hostname); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+	}
+
+	zoneID, zoneName, zerr := m.resolveCloudflareZoneForHost(ctx, client, apiBase, cfToken, hostname)
+	if zerr != nil {
+		return zerr
+	}
+
+	putPayload, _ := json.Marshal(map[string]any{
+		"environment": "production",
+		"hostname":    hostname,
+		"service":     workerName,
+		"zone_id":     zoneID,
+	})
+	bindURL := fmt.Sprintf("%s/accounts/%s/workers/domains", apiBase, url.PathEscape(accountID))
+	raw, _, berr := m.cfAPIRequest(ctx, client, http.MethodPut, bindURL, cfToken, "application/json", putPayload)
+	if berr != nil {
+		return fmt.Errorf("bind Cloudflare Workers custom domain %q (zone %s) to worker %q failed (ensure API token has Workers Scripts:Edit, Workers Routes:Edit, Zone:Read, DNS:Edit): %w", hostname, zoneName, workerName, berr)
+	}
+	var parsed struct {
+		Success bool `json:"success"`
+		Errors  []struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"errors"`
+	}
+	if len(raw) > 0 && json.Unmarshal(raw, &parsed) == nil && !parsed.Success {
+		msg := "unknown Cloudflare API error"
+		if len(parsed.Errors) > 0 && strings.TrimSpace(parsed.Errors[0].Message) != "" {
+			msg = fmt.Sprintf("[%d] %s", parsed.Errors[0].Code, strings.TrimSpace(parsed.Errors[0].Message))
+		}
+		return fmt.Errorf("bind Cloudflare Workers custom domain %q to worker %q rejected: %s", hostname, workerName, m.scrubWithExtras(msg, []string{cfToken}))
+	}
+	return nil
+}
+
 func (m *Manager) enableAndDiscoverCloudflareWorkerURL(ctx context.Context, client *http.Client, apiBase, accountID, cfToken, workerName, customDomain, fallbackBase string) (string, error) {
 	subEnableURL := fmt.Sprintf("%s/accounts/%s/workers/scripts/%s/subdomain", apiBase, url.PathEscape(accountID), url.PathEscape(workerName))
 	_, _, _ = m.cfAPIRequest(ctx, client, http.MethodPost, subEnableURL, cfToken, "application/json", []byte(`{"enabled":true}`))
 
 	if customDomain != "" {
+		if err := m.bindCloudflareWorkerCustomDomain(ctx, client, apiBase, accountID, cfToken, workerName, customDomain); err != nil {
+			return "", err
+		}
 		return customDomain, nil
 	}
 
@@ -366,7 +500,7 @@ func (m *Manager) enableAndDiscoverCloudflareWorkerURL(ctx context.Context, clie
 	return "", fmt.Errorf("%w: Cloudflare workers.dev subdomain not configured; set a custom domain or enable workers.dev", ErrInvalidInput)
 }
 
-func (m *Manager) verifyCloudflareOriginURL(ctx context.Context, subscribeURL, expectedSHA256, token string) (status, message string, err error) {
+func (m *Manager) verifyCloudflareOriginURL(ctx context.Context, subscribeURL, expectedSHA256, token string, retryDelays []time.Duration) (status, message string, err error) {
 	allowLoop := allowLoopbackHTTP()
 	if _, verr := netsec.ValidatePublicURL(subscribeURL, allowLoop); verr != nil {
 		return "failed", "origin URL failed SSRF validation", verr
@@ -375,34 +509,59 @@ func (m *Manager) verifyCloudflareOriginURL(ctx context.Context, subscribeURL, e
 	if allowLoop && m.httpClient != nil {
 		client = m.httpClient
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subscribeURL, nil)
-	if err != nil {
-		return "failed", "build Cloudflare verify request failed", err
-	}
-	req.Header.Set("User-Agent", "sing-box/1.14.0")
-	req.Header.Set("Cache-Control", "no-cache")
-	resp, err := client.Do(req)
-	if err != nil {
-		cleanMsg := m.scrubWithExtras(err.Error(), []string{token, subscribeURL})
-		return "failed", "Cloudflare Worker fetch failed: " + cleanMsg, fmt.Errorf("%w: %s", ErrPublishVerifyFailed, cleanMsg)
-	}
-	defer resp.Body.Close()
 
-	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if rerr != nil {
-		return "failed", "Cloudflare Worker read body failed", fmt.Errorf("%w: %v", ErrPublishVerifyFailed, rerr)
+	attemptVerify := func() (st, msg string, aerr error, retryable bool) {
+		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, subscribeURL, nil)
+		if rerr != nil {
+			return "failed", "build Cloudflare verify request failed", rerr, false
+		}
+		req.Header.Set("User-Agent", "sing-box/1.14.0")
+		req.Header.Set("Cache-Control", "no-cache")
+		resp, derr := client.Do(req)
+		if derr != nil {
+			cleanMsg := m.scrubWithExtras(derr.Error(), []string{token, subscribeURL})
+			return "failed", "Cloudflare Worker fetch failed: " + cleanMsg, fmt.Errorf("%w: %s", ErrPublishVerifyFailed, cleanMsg), ctx.Err() == nil
+		}
+		defer resp.Body.Close()
+
+		body, rdErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		if rdErr != nil {
+			return "failed", "Cloudflare Worker read body failed", fmt.Errorf("%w: %v", ErrPublishVerifyFailed, rdErr), ctx.Err() == nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			msg := fmt.Sprintf("Cloudflare Worker returned HTTP %d (expected 200 OK)", resp.StatusCode)
+			canRetry := resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+			return "failed", msg, fmt.Errorf("%w: %s", ErrPublishVerifyFailed, msg), canRetry
+		}
+		sum := sha256.Sum256(body)
+		gotSHA := hex.EncodeToString(sum[:])
+		if !strings.EqualFold(gotSHA, expectedSHA256) {
+			msg := fmt.Sprintf("Cloudflare Worker SHA-256 mismatch (got %s, want %s)", gotSHA[:12], expectedSHA256[:12])
+			return "failed", msg, fmt.Errorf("%w: %s", ErrPublishVerifyFailed, msg), false
+		}
+		return "verified", fmt.Sprintf("Cloudflare Worker HTTP 200 OK · SHA-256 matched (%s)", gotSHA[:12]), nil, false
 	}
-	if resp.StatusCode != http.StatusOK {
-		msg := fmt.Sprintf("Cloudflare Worker returned HTTP %d (expected 200 OK)", resp.StatusCode)
-		return "failed", msg, fmt.Errorf("%w: %s", ErrPublishVerifyFailed, msg)
+
+	st, msg, aerr, retryable := attemptVerify()
+	if aerr == nil || !retryable || len(retryDelays) == 0 {
+		return st, msg, aerr
 	}
-	sum := sha256.Sum256(body)
-	gotSHA := hex.EncodeToString(sum[:])
-	if !strings.EqualFold(gotSHA, expectedSHA256) {
-		msg := fmt.Sprintf("Cloudflare Worker SHA-256 mismatch (got %s, want %s)", gotSHA[:12], expectedSHA256[:12])
-		return "failed", msg, fmt.Errorf("%w: %s", ErrPublishVerifyFailed, msg)
+	for _, wait := range retryDelays {
+		if wait > 0 {
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return st, msg, aerr
+			case <-timer.C:
+			}
+		}
+		st, msg, aerr, retryable = attemptVerify()
+		if aerr == nil || !retryable {
+			return st, msg, aerr
+		}
 	}
-	return "verified", fmt.Sprintf("Cloudflare Worker HTTP 200 OK · SHA-256 matched (%s)", gotSHA[:12]), nil
+	return st, msg, aerr
 }
 
 func (m *Manager) deleteCloudflareSubWorker(ctx context.Context, connectorID, workerName string) error {
@@ -641,7 +800,15 @@ func (m *Manager) publishCloudflareWorker(ctx context.Context, rec store.Subscri
 
 	// 6. Verify live Worker URL returns HTTP 200 + exact SHA-256 of sing-box JSON
 	subscribeURL := strings.TrimRight(baseURL, "/") + "/s/" + token
-	verifyStatus, verifyMsg, verifyErr := m.verifyCloudflareOriginURL(ctx, subscribeURL, sbArt.SHA256, token)
+	var verifyRetries []time.Duration
+	if customDomain != "" {
+		if m.cfDeps.VerifyRetryDelays != nil {
+			verifyRetries = m.cfDeps.VerifyRetryDelays
+		} else {
+			verifyRetries = []time.Duration{2 * time.Second, 3 * time.Second, 5 * time.Second, 5 * time.Second}
+		}
+	}
+	verifyStatus, verifyMsg, verifyErr := m.verifyCloudflareOriginURL(ctx, subscribeURL, sbArt.SHA256, token, verifyRetries)
 	if verifyErr != nil {
 		cleanErr := m.scrubWithExtras(verifyErr.Error(), []string{cfToken, token, subscribeURL})
 		logRec, _ := m.store.InsertPublishLog(ctx, m.vault, store.PublishLogRecord{

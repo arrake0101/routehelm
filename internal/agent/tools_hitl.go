@@ -447,6 +447,26 @@ func (m *Manager) executeApprovedManagedHITL(ctx context.Context, rec store.Agen
 			}
 			return map[string]any{"status": "initialized", "action": "init_host", "result": m.sanitizeAgentResult(res)}, nil
 		case "publish":
+			if overrides, ok := payload["profileOverrides"].(map[string]any); ok && len(overrides) > 0 {
+				merged := map[string]any{"id": pid}
+				if ov, oerr := m.subscriptionPort.GetOverview(ctx); oerr == nil && ov != nil {
+					for _, cand := range extractMapSlice(ov, "subscriptionProfiles") {
+						if strings.EqualFold(stringArg(cand, "id"), pid) {
+							for k, v := range cand {
+								merged[k] = v
+							}
+							break
+						}
+					}
+				}
+				for k, v := range overrides {
+					merged[k] = v
+				}
+				merged["id"] = pid
+				if _, serr := m.subscriptionPort.SaveSubscriptionProfile(ctx, merged); serr != nil {
+					return nil, errors.New(m.scrubText(serr.Error()))
+				}
+			}
 			res, err := m.subscriptionPort.PublishSubscription(ctx, pid)
 			if err != nil {
 				return nil, errors.New(m.scrubText(err.Error()))

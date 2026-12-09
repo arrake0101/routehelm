@@ -2311,6 +2311,8 @@ func (c uriListCompiler) Compile(
 	}
 	selected, _, warns := filterNodes(allNodes, profile.NodeFilter)
 	preview.Warnings = append(preview.Warnings, warns...)
+	selected, _, compatWarns := adaptNodesForNonRealityAnyTLSClient(selected, allNodes, "uri_list")
+	preview.Warnings = append(preview.Warnings, compatWarns...)
 	preview.NodeCount = len(selected)
 	if len(selected) == 0 {
 		preview.OK = false
@@ -2401,17 +2403,36 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 		}
 		return v
 	}
-	frag := url.QueryEscape(n.Name)
+	frag := url.PathEscape(n.Name)
 	hostPort := fmt.Sprintf("%s:%d", formatHostForURL(n.Server), n.Port)
 	switch n.Protocol {
 	case "vless":
 		q := url.Values{}
 		q.Set("encryption", "none")
+		trType := strings.ToLower(strings.TrimSpace(strFromAny(pub["type"])))
+		if trType == "" {
+			trType = "tcp"
+		}
+		q.Set("type", trType)
+		if trType == "ws" || trType == "http" {
+			if p := strFromAny(pub["path"]); p != "" {
+				q.Set("path", p)
+			}
+			if h := strFromAny(pub["host"]); h != "" {
+				q.Set("host", h)
+			}
+		} else if trType == "grpc" {
+			if sn := strFromAny(pub["serviceName"]); sn != "" {
+				q.Set("serviceName", sn)
+			}
+		}
 		if v := strFromAny(pub["flow"]); v != "" {
 			q.Set("flow", v)
 		}
 		if v := strFromAny(pub["security"]); v != "" {
 			q.Set("security", v)
+		} else if strFromAny(pub["pbk"]) != "" {
+			q.Set("security", "reality")
 		}
 		if v := strFromAny(pub["sni"]); v != "" {
 			q.Set("sni", v)
@@ -2435,6 +2456,7 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 			q.Set("fp", v)
 		}
 		if pbk := strFromAny(pub["pbk"]); pbk != "" {
+			q.Set("security", "reality")
 			q.Set("pbk", pbk)
 			if sid := strFromAny(pub["shortId"]); sid != "" {
 				q.Set("sid", sid)
@@ -2449,6 +2471,11 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 		if v := strFromAny(pub["sni"]); v != "" {
 			q.Set("sni", v)
 		}
+		if sha := strings.TrimSpace(strFromAny(pub["certSha256"])); sha != "" {
+			q.Set("pinSHA256", sha)
+		} else if ins, _ := pub["insecure"].(bool); ins || strings.TrimSpace(strFromAny(pub["certPem"])) != "" {
+			q.Set("insecure", "1")
+		}
 		if v := strFromAny(pub["obfs"]); v != "" {
 			q.Set("obfs", v)
 			if op := sec("obfs_password"); op != "" {
@@ -2460,6 +2487,21 @@ func buildNodeShareURI(n ProxyNode, secrets map[string]string, redact bool) stri
 		q := url.Values{}
 		if v := strFromAny(pub["sni"]); v != "" {
 			q.Set("sni", v)
+		}
+		if ins, _ := pub["insecure"].(bool); ins {
+			q.Set("allowInsecure", "1")
+		}
+		if trType := strings.ToLower(strings.TrimSpace(strFromAny(pub["type"]))); trType == "ws" || trType == "grpc" {
+			q.Set("type", trType)
+			if p := strFromAny(pub["path"]); p != "" {
+				q.Set("path", p)
+			}
+			if h := strFromAny(pub["host"]); h != "" {
+				q.Set("host", h)
+			}
+			if sn := strFromAny(pub["serviceName"]); sn != "" {
+				q.Set("serviceName", sn)
+			}
 		}
 		return fmt.Sprintf("trojan://%s@%s?%s#%s", url.PathEscape(sec("password")), hostPort, q.Encode(), frag)
 	case "shadowsocks":

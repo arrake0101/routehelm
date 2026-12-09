@@ -33,9 +33,17 @@ type mihomoTunConfig struct {
 	StrictRoute         bool     `yaml:"strict-route"`
 }
 
+type mihomoSniffProto struct {
+	Ports []any `yaml:"ports"`
+}
+
 type mihomoSnifferConfig struct {
-	Enable     bool     `yaml:"enable"`
-	SkipDomain []string `yaml:"skip-domain,omitempty"`
+	Enable              bool                        `yaml:"enable"`
+	ForceDNSMapping     bool                        `yaml:"force-dns-mapping,omitempty"`
+	ParsePureIP         bool                        `yaml:"parse-pure-ip,omitempty"`
+	OverrideDestination bool                        `yaml:"override-destination,omitempty"`
+	Sniff               map[string]mihomoSniffProto `yaml:"sniff,omitempty"`
+	SkipDomain          []string                    `yaml:"skip-domain,omitempty"`
 }
 
 type mihomoDNSConfig struct {
@@ -110,6 +118,14 @@ func (c mihomoCompiler) Compile(
 
 	selected, byID, filterWarnings := filterNodes(allNodes, profile.NodeFilter)
 	preview.Warnings = append(preview.Warnings, filterWarnings...)
+	selected, idRemap, compatWarnings := adaptNodesForNonRealityAnyTLSClient(selected, allNodes, "clash_mihomo")
+	preview.Warnings = append(preview.Warnings, compatWarnings...)
+	if len(idRemap) > 0 {
+		routing = applyNodeIDRemapToRouting(routing, idRemap)
+		for _, n := range selected {
+			byID[n.ID] = n
+		}
+	}
 	preview.NodeCount = len(selected)
 
 	if len(selected) == 0 {
@@ -423,7 +439,7 @@ func buildMihomoGroupsWithPolicyAndExtras(
 		regionTagList = append(regionTagList, rg.Tag)
 		regionMihomoGroups = append(regionMihomoGroups, mihomoProxyGroup{
 			Name:      rg.Tag,
-			Type:      "urltest",
+			Type:      "url-test",
 			Proxies:   append([]string(nil), rg.MemberTags...),
 			URL:       "https://www.gstatic.com/generate_204",
 			Interval:  300,
@@ -1203,7 +1219,15 @@ func assembleMihomoDocumentWithGroups(
 			skipList = append(skipList, "+."+d)
 		}
 		snifferCfg = &mihomoSnifferConfig{
-			Enable:     true,
+			Enable:              true,
+			ForceDNSMapping:     true,
+			ParsePureIP:         true,
+			OverrideDestination: true,
+			Sniff: map[string]mihomoSniffProto{
+				"HTTP": {Ports: []any{80, "8080-8880"}},
+				"TLS":  {Ports: []any{443, 8443}},
+				"QUIC": {Ports: []any{443, 8443}},
+			},
 			SkipDomain: skipList,
 		}
 	}
@@ -1303,6 +1327,9 @@ func defaultMihomoRuleSetURL(tag string, useCDN bool) string {
 		return "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/" + name + ".mrs"
 	}
 	name := strings.TrimPrefix(tag, "geosite-")
+	if name == "npm" {
+		name = "npmjs"
+	}
 	if useCDN {
 		return "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/" + name + ".mrs"
 	}
@@ -1412,6 +1439,9 @@ func ValidateMihomoConfig(rawYAML []byte, strictGuard bool, tierByTag map[string
 	if !ok || len(rawGroups) == 0 {
 		return errors.New("Mihomo config must contain at least one proxy-group")
 	}
+	validGroupTypes := map[string]bool{
+		"select": true, "url-test": true, "fallback": true, "load-balance": true, "relay": true,
+	}
 	groupNames := make(map[string]bool, len(rawGroups))
 	for i, item := range rawGroups {
 		gm, ok := item.(map[string]any)
@@ -1421,6 +1451,10 @@ func ValidateMihomoConfig(rawYAML []byte, strictGuard bool, tierByTag map[string
 		gname := strings.TrimSpace(strFromAny(gm["name"]))
 		if gname == "" {
 			return fmt.Errorf("proxy-groups[%d] missing name", i)
+		}
+		gtype := strings.ToLower(strings.TrimSpace(strFromAny(gm["type"])))
+		if !validGroupTypes[gtype] {
+			return fmt.Errorf("proxy-group %q has unsupported Mihomo type %q", gname, gtype)
 		}
 		if groupNames[gname] {
 			return fmt.Errorf("duplicate Mihomo proxy-group %q", gname)
@@ -1472,10 +1506,24 @@ func ValidateMihomoConfig(rawYAML []byte, strictGuard bool, tierByTag map[string
 		}
 	}
 
+	if snifferMap, ok := doc["sniffer"].(map[string]any); ok {
+		if enabled, _ := snifferMap["enable"].(bool); enabled {
+			sniffProtoMap, _ := snifferMap["sniff"].(map[string]any)
+			if len(sniffProtoMap) == 0 {
+				return errors.New("Mihomo sniffer.enable=true requires a non-empty sniff protocol block")
+			}
+		}
+	}
+
 	declaredProviders := make(map[string]bool)
 	if rpMap, ok := doc["rule-providers"].(map[string]any); ok {
-		for k := range rpMap {
+		for k, rawProv := range rpMap {
 			declaredProviders[strings.TrimSpace(k)] = true
+			if pm, ok := rawProv.(map[string]any); ok {
+				if provURL := strings.ToLower(strings.TrimSpace(strFromAny(pm["url"]))); strings.HasSuffix(provURL, "/geo/geosite/npm.mrs") {
+					return fmt.Errorf("rule-provider %q points to 404 path /geo/geosite/npm.mrs (must use npmjs.mrs)", k)
+				}
+			}
 		}
 	}
 

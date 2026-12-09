@@ -1352,6 +1352,14 @@ func (m *Manager) SaveSubscriptionProfile(ctx context.Context, in SubscriptionPr
 		}
 		tokenRef = candRef
 	}
+	publicBaseURL := strings.TrimRight(strings.TrimSpace(in.PublicBaseURL), "/")
+	if pubMode == "cloudflare_worker" {
+		if cfCustomDomain != "" {
+			publicBaseURL = cfCustomDomain
+		} else if existing.CloudflareCustomDomain != "" && strings.EqualFold(publicBaseURL, strings.TrimRight(existing.CloudflareCustomDomain, "/")) {
+			publicBaseURL = ""
+		}
+	}
 	filterBytes, _ := json.Marshal(in.NodeFilter)
 	saved, err := m.store.UpsertSubscriptionProfile(ctx, m.vault, store.SubscriptionProfileRecord{
 		ID:                     strings.TrimSpace(in.ID),
@@ -1365,7 +1373,7 @@ func (m *Manager) SaveSubscriptionProfile(ctx context.Context, in SubscriptionPr
 		InjectRemoteQuotaNodes: in.InjectRemoteQuotaNodes,
 		PublishMode:            pubMode,
 		PublishHostID:          strings.TrimSpace(in.PublishHostID),
-		PublicBaseURL:          strings.TrimRight(strings.TrimSpace(in.PublicBaseURL), "/"),
+		PublicBaseURL:          publicBaseURL,
 		RemoteDir:              remoteDir,
 		FileSlug:               slug,
 		CloudflareConnectorID:  cfConnectorID,

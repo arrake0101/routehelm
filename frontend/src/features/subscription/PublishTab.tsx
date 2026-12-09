@@ -176,10 +176,31 @@ function buildMaskedUrlPreview(draft: SubscriptionProfile): string {
       .trim()
       .replace(/^https?:\/\//i, '')
       .replace(/\/+$/, '');
-    const host = custom || `${(draft.cloudflareWorkerName || 'routehelm-sub').trim() || 'routehelm-sub'}.workers.dev`;
+    if (custom) {
+      return `https://${custom}/s/********`;
+    }
+    const pub = (draft.publicBaseUrl || '').trim().replace(/\/+$/, '');
+    if (pub && !/^https?:\/\/sub\.example\.com$/i.test(pub)) {
+      return `${pub}/s/********`;
+    }
+    const host = `${(draft.cloudflareWorkerName || 'routehelm-sub').trim() || 'routehelm-sub'}.workers.dev`;
     return `https://${host}/s/********`;
   }
   return `${(draft.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/********/${draft.fileSlug}.${fileExtensionForFormat(draft.targetFormat)}`;
+}
+
+function profileSyncSig(p: SubscriptionProfile): string {
+  return [
+    p.id,
+    p.updatedAt ?? '',
+    String(p.publishVersion ?? 0),
+    p.lastPublishedAt ?? '',
+    p.lastSha256 ?? '',
+    p.cloudflareCustomDomain ?? '',
+    p.publicBaseUrl ?? '',
+    p.publishMode ?? '',
+    p.name ?? '',
+  ].join('|');
 }
 
 export function PublishTab({
@@ -250,6 +271,7 @@ export function PublishTab({
   const activeProfileIdRef = useRef(selectedId);
   activeProfileIdRef.current = selectedId;
   const actionSeqRef = useRef(0);
+  const lastSyncedSigRef = useRef<string>(profiles[0] ? profileSyncSig(profiles[0]) : '');
 
   // Wipe revealed URL on unmount
   useEffect(() => {
@@ -261,15 +283,19 @@ export function PublishTab({
 
   useEffect(() => {
     if (profiles.length === 0) {
+      lastSyncedSigRef.current = '';
       setSelectedId('');
       setDraft(null);
       return;
     }
     const found = profiles.find((p) => p.id === selectedId) ?? profiles[0];
-    if (
-      found &&
-      (!draftState || !profiles.some((p) => p.id === draftState.id) || found.id !== draftState.id)
-    ) {
+    if (!found) return;
+    const nextSig = profileSyncSig(found);
+    const idChanged =
+      !draftState || !profiles.some((p) => p.id === draftState.id) || found.id !== draftState.id;
+    const serverUpdated = nextSig !== lastSyncedSigRef.current;
+    if (idChanged) {
+      lastSyncedSigRef.current = nextSig;
       actionSeqRef.current += 1;
       setSelectedId(found.id);
       setDraft(cloneSubProfile(found));
@@ -277,6 +303,20 @@ export function PublishTab({
       setConnectivity(null);
       setRevealed(null);
       setQrSvgDataUri('');
+    } else if (serverUpdated) {
+      lastSyncedSigRef.current = nextSig;
+      const deliveryChanged =
+        !draftState ||
+        found.lastPublishedAt !== draftState.lastPublishedAt ||
+        found.publishVersion !== draftState.publishVersion ||
+        found.publicBaseUrl !== draftState.publicBaseUrl ||
+        found.cloudflareCustomDomain !== draftState.cloudflareCustomDomain ||
+        found.lastSha256 !== draftState.lastSha256;
+      setDraft(cloneSubProfile(found));
+      if (deliveryChanged) {
+        setRevealed(null);
+        setQrSvgDataUri('');
+      }
     }
   }, [profiles, selectedId, draftState]);
 
@@ -346,6 +386,8 @@ export function PublishTab({
     draft?.lastSha256,
     draft?.publishMode,
     draft?.publishVersion,
+    draft?.publicBaseUrl,
+    draft?.cloudflareCustomDomain,
     draft?.targetFormat,
     draft?.name,
   ]);
@@ -370,6 +412,7 @@ export function PublishTab({
   };
 
   const selectProfile = (p: SubscriptionProfile) => {
+    lastSyncedSigRef.current = profileSyncSig(p);
     setSelectedId(p.id);
     setDraft(cloneSubProfile(p));
     setPreview(null);
@@ -409,7 +452,7 @@ export function PublishTab({
         cloudflareWorkerName: 'routehelm-sub',
         cloudflareCustomDomain: '',
         publishHostId: hosts[0]?.id || '',
-        publicBaseUrl: 'https://sub.example.com',
+        publicBaseUrl: '',
         remoteDir: '/var/www/routehelm-sub',
         fileSlug: slug,
       });
@@ -434,6 +477,7 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return saved;
       }
+      lastSyncedSigRef.current = profileSyncSig(saved);
       setDraft(cloneSubProfile(saved));
       setSelectedId(saved.id);
       setStatusMsg(t('sub.publish.savedNotice'));
@@ -462,6 +506,7 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
       }
+      lastSyncedSigRef.current = profileSyncSig(saved);
       setDraft(cloneSubProfile(saved));
       const res = await onPreviewCompile(saved.id);
       if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
@@ -491,6 +536,7 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
       }
+      lastSyncedSigRef.current = profileSyncSig(saved);
       setDraft(cloneSubProfile(saved));
       const runner =
         onTestConnectivity ?? ((pid: string) => SubscriptionsApi.testProfileConnectivity(pid));
@@ -522,10 +568,12 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
       }
+      lastSyncedSigRef.current = profileSyncSig(saved);
       const res = await onPublishSubscription(saved.id);
       if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
         return;
       }
+      lastSyncedSigRef.current = profileSyncSig(res.profile);
       setDraft(cloneSubProfile(res.profile));
       if (res.preview) setPreview(res.preview);
       setStatusMsg(res.verifyMessage || t('sub.publish.publishedNotice'));
@@ -552,10 +600,12 @@ export function PublishTab({
       if (actionSeqRef.current !== seq || (reqProfileId && activeProfileIdRef.current !== reqProfileId)) {
         return;
       }
+      lastSyncedSigRef.current = profileSyncSig(saved);
       const res = await onExportLocal(saved.id);
       if (actionSeqRef.current !== seq || activeProfileIdRef.current !== saved.id) {
         return;
       }
+      lastSyncedSigRef.current = profileSyncSig(res.profile);
       setDraft(cloneSubProfile(res.profile));
       if (res.preview) setPreview(res.preview);
       setStatusMsg(res.verifyMessage || t('sub.publish.exportedNotice'));
@@ -650,6 +700,7 @@ export function PublishTab({
     setRotateError('');
     try {
       const res = await onRotatePublishToken(draft.id);
+      lastSyncedSigRef.current = profileSyncSig(res.profile);
       setDraft(cloneSubProfile(res.profile));
       setRevealed(null);
       setQrSvgDataUri('');
@@ -665,6 +716,7 @@ export function PublishTab({
     setRevokeError('');
     try {
       const res = await onRevokeSubscription(draft.id);
+      lastSyncedSigRef.current = profileSyncSig(res.profile);
       setDraft(cloneSubProfile(res.profile));
       setRevealed(null);
       setQrSvgDataUri('');
