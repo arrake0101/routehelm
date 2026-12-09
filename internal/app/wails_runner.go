@@ -2,12 +2,18 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf16"
+
+	"routehelm/internal/proxy"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -52,6 +58,7 @@ func init() {
 	application.RegisterEvent[any]("proxy:log")
 	application.RegisterEvent[any]("proxy:connections")
 	application.RegisterEvent[any]("proxy:kernel_progress")
+	application.RegisterEvent[any]("proxy:tun_privilege_required")
 	application.RegisterEvent[any]("speedtest:progress")
 	application.RegisterEvent[any]("speedtest:queue")
 	application.RegisterEvent[any]("routetrace:progress")
@@ -62,14 +69,37 @@ type trayMenuLabels struct {
 	LocalProxy     string
 	ProxyRunning   string
 	ProxyStopped   string
+	ProxyStart     string
+	ProxyStop      string
 	SystemProxyOn  string
 	SystemProxyOff string
+	TunOn          string
+	TunOff         string
+	TunPending     string
+	ServiceReady   string
+	ServiceTag     string
 	ModeRule       string
 	ModeGlobal     string
 	ModeDirect     string
 	Subscriptions  string
 	Workflows      string
 	Quit           string
+}
+
+type trayProxySnapshot struct {
+	Running            bool
+	SystemProxyEnabled bool
+	TunEnabled         bool
+	TunMode            string
+	TunStack           string
+	TunInterface       string
+	RunningViaService  bool
+	ServiceInstalled   bool
+	ServiceRunning     bool
+	Mode               string
+	MixedListen        string
+	ActiveProfileName  string
+	ModeList           []string
 }
 
 func trayModeLabel(mode string, labels trayMenuLabels) string {
@@ -98,8 +128,15 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		LocalProxy:     "Local Proxy",
 		ProxyRunning:   "Proxy Running",
 		ProxyStopped:   "Proxy Stopped",
+		ProxyStart:     "Start Local Proxy",
+		ProxyStop:      "Stop Local Proxy",
 		SystemProxyOn:  "System Proxy: ON",
 		SystemProxyOff: "System Proxy: OFF",
+		TunOn:          "TUN Mode: ON",
+		TunOff:         "TUN Mode: OFF",
+		TunPending:     "TUN Mode: Pending",
+		ServiceReady:   "Core Service Ready",
+		ServiceTag:     "Service",
 		ModeRule:       "Mode: Rule",
 		ModeGlobal:     "Mode: Global",
 		ModeDirect:     "Mode: Direct",
@@ -113,8 +150,15 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 			LocalProxy:     "本机代理",
 			ProxyRunning:   "代理运行中",
 			ProxyStopped:   "代理已停止",
+			ProxyStart:     "启动本机代理",
+			ProxyStop:      "停止本机代理",
 			SystemProxyOn:  "系统代理：已开启",
 			SystemProxyOff: "系统代理：已关闭",
+			TunOn:          "TUN 模式：已开启",
+			TunOff:         "TUN 模式：已关闭",
+			TunPending:     "TUN 模式：待启动",
+			ServiceReady:   "核心服务已就绪",
+			ServiceTag:     "服务",
 			ModeRule:       "规则模式 (Rule)",
 			ModeGlobal:     "全局模式 (Global)",
 			ModeDirect:     "直连模式 (Direct)",
@@ -137,11 +181,32 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		if v := strings.TrimSpace(cat["core.tray.proxyStopped"]); v != "" {
 			labels.ProxyStopped = v
 		}
+		if v := strings.TrimSpace(cat["core.tray.proxyStart"]); v != "" {
+			labels.ProxyStart = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.proxyStop"]); v != "" {
+			labels.ProxyStop = v
+		}
 		if v := strings.TrimSpace(cat["core.tray.systemProxyOn"]); v != "" {
 			labels.SystemProxyOn = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.systemProxyOff"]); v != "" {
 			labels.SystemProxyOff = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.tunOn"]); v != "" {
+			labels.TunOn = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.tunOff"]); v != "" {
+			labels.TunOff = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.tunPending"]); v != "" {
+			labels.TunPending = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.serviceReady"]); v != "" {
+			labels.ServiceReady = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.serviceTag"]); v != "" {
+			labels.ServiceTag = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.modeRule"]); v != "" {
 			labels.ModeRule = v
@@ -165,7 +230,182 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 	return locale, labels
 }
 
+func resolveTrayProxySnapshot(deps *Deps) trayProxySnapshot {
+	snap := trayProxySnapshot{
+		TunMode:     proxy.TunModeDisabled,
+		Mode:        proxy.ModeRule,
+		MixedListen: net.JoinHostPort(proxy.DefaultMixedHost, strconv.Itoa(proxy.DefaultMixedPort)),
+	}
+	if deps != nil && deps.Config != nil {
+		lp := deps.Config.Get().LocalProxy
+		host := enforceLocalProxyMixedHost(lp.MixedHost, lp.AllowLAN)
+		port := lp.MixedPort
+		if port <= 0 {
+			port = proxy.DefaultMixedPort
+		}
+		snap.MixedListen = net.JoinHostPort(host, strconv.Itoa(port))
+		if strings.TrimSpace(lp.LastMode) != "" {
+			snap.Mode = strings.TrimSpace(lp.LastMode)
+		}
+		if tm := strings.TrimSpace(lp.TunMode); tm != "" {
+			if strings.EqualFold(tm, proxy.TunModeReserved) {
+				snap.TunMode = proxy.TunModeDisabled
+			} else {
+				snap.TunMode = tm
+			}
+		}
+		snap.TunStack = strings.TrimSpace(lp.TunStack)
+		snap.TunInterface = strings.TrimSpace(lp.TunInterfaceName)
+	}
+	if deps != nil && deps.Proxy != nil {
+		ps := deps.Proxy.Status()
+		snap.Running = ps.Running
+		snap.SystemProxyEnabled = ps.SystemProxyEnabled
+		if strings.TrimSpace(ps.Mode) != "" {
+			snap.Mode = strings.TrimSpace(ps.Mode)
+		}
+		if strings.TrimSpace(ps.MixedListen) != "" {
+			snap.MixedListen = strings.TrimSpace(ps.MixedListen)
+		}
+		if strings.TrimSpace(ps.ActiveProfileName) != "" {
+			snap.ActiveProfileName = strings.TrimSpace(ps.ActiveProfileName)
+		}
+		if ps.Running {
+			snap.TunEnabled = ps.TunEnabled
+			if strings.TrimSpace(ps.TunMode) != "" {
+				snap.TunMode = strings.TrimSpace(ps.TunMode)
+			}
+			if strings.TrimSpace(ps.TunStack) != "" {
+				snap.TunStack = strings.TrimSpace(ps.TunStack)
+			}
+			if strings.TrimSpace(ps.TunInterface) != "" {
+				snap.TunInterface = strings.TrimSpace(ps.TunInterface)
+			}
+			snap.RunningViaService = ps.RunningViaService
+			if len(ps.ModeList) > 1 {
+				snap.ModeList = append([]string(nil), ps.ModeList...)
+			}
+		} else {
+			snap.TunEnabled = false
+			snap.RunningViaService = false
+		}
+		if ps.ServiceInstalled || ps.ServiceRunning {
+			snap.ServiceInstalled = ps.ServiceInstalled
+			snap.ServiceRunning = ps.ServiceRunning
+		}
+	}
+	if deps != nil && deps.ProxySvc != nil {
+		if svc, valid := deps.ProxySvc.peekCachedCoreServiceStatus(); valid {
+			snap.ServiceInstalled = svc.Installed
+			snap.ServiceRunning = svc.Running
+		}
+	}
+	if snap.RunningViaService {
+		snap.ServiceInstalled = true
+		snap.ServiceRunning = true
+	}
+	return snap
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if maxRunes <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	return string(runes[:maxRunes-1]) + "…"
+}
+
+func clampTrayTooltip(s string, maxUTF16 int) string {
+	if maxUTF16 <= 0 || len(utf16.Encode([]rune(s))) <= maxUTF16 {
+		return s
+	}
+	runes := []rune(s)
+	for len(runes) > 0 && len(utf16.Encode(runes))+1 > maxUTF16 {
+		runes = runes[:len(runes)-1]
+	}
+	return string(runes) + "…"
+}
+
+func buildTrayProxyStatusLabel(snap trayProxySnapshot, labels trayMenuLabels) string {
+	if snap.Running {
+		parts := []string{snap.MixedListen}
+		if snap.TunEnabled {
+			if snap.RunningViaService && strings.TrimSpace(labels.ServiceTag) != "" {
+				parts = append(parts, fmt.Sprintf("TUN·%s", labels.ServiceTag))
+			} else {
+				parts = append(parts, "TUN")
+			}
+		}
+		label := fmt.Sprintf("● %s (%s)", labels.ProxyRunning, strings.Join(parts, " · "))
+		if profile := truncateRunes(snap.ActiveProfileName, 20); profile != "" {
+			label += " · " + profile
+		}
+		return label
+	}
+	label := fmt.Sprintf("○ %s", labels.ProxyStopped)
+	if snap.ServiceRunning && strings.TrimSpace(labels.ServiceReady) != "" {
+		label += " · " + labels.ServiceReady
+	}
+	return label
+}
+
+func buildTrayTunLabel(snap trayProxySnapshot, labels trayMenuLabels) string {
+	if snap.Running && snap.TunEnabled {
+		if stack := strings.TrimSpace(snap.TunStack); stack != "" {
+			return fmt.Sprintf("✓ %s (%s)", labels.TunOn, stack)
+		}
+		return "✓ " + labels.TunOn
+	}
+	if !snap.Running && strings.EqualFold(strings.TrimSpace(snap.TunMode), proxy.TunModeEnabled) {
+		return labels.TunPending
+	}
+	return labels.TunOff
+}
+
+func buildTrayMenuSignature(locale string, labels trayMenuLabels, snap trayProxySnapshot) string {
+	return fmt.Sprintf(
+		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v|%s|%s|%s|%v|%v|%v|%s|%s|%s|%s",
+		locale,
+		labels.OpenWindow, labels.LocalProxy, labels.ProxyRunning, labels.ProxyStopped,
+		labels.ProxyStart, labels.ProxyStop,
+		labels.SystemProxyOn, labels.SystemProxyOff,
+		labels.TunOn, labels.TunOff, labels.TunPending,
+		labels.ServiceReady, labels.ServiceTag,
+		labels.ModeRule, labels.ModeGlobal, labels.ModeDirect,
+		labels.Subscriptions, labels.Workflows, labels.Quit,
+		snap.Running, snap.SystemProxyEnabled, snap.TunEnabled,
+		snap.TunMode, snap.TunStack, snap.TunInterface,
+		snap.RunningViaService, snap.ServiceInstalled, snap.ServiceRunning,
+		snap.Mode, snap.MixedListen, snap.ActiveProfileName, strings.Join(snap.ModeList, ","),
+	)
+}
+
+func isTunPrivilegeRequiredErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, proxy.ErrTunPrivilegeRequired) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "tun_privilege_required") ||
+		strings.Contains(lower, "administrator privileges") ||
+		strings.Contains(lower, "core service required") ||
+		(strings.Contains(lower, "privilege") && strings.Contains(lower, "tun"))
+}
+
 func buildTrayTooltip(deps *Deps) string {
+	return buildTrayTooltipWithSnapshot(deps, resolveTrayProxySnapshot(deps))
+}
+
+func buildTrayTooltipWithSnapshot(deps *Deps, snap trayProxySnapshot) string {
 	locale := "zh-CN"
 	if deps != nil && deps.Config != nil {
 		if loc := strings.TrimSpace(deps.Config.Get().UI.Locale); loc != "" {
@@ -218,20 +458,42 @@ func buildTrayTooltip(deps *Deps) string {
 		}
 	}
 	proxyTag := ""
-	if deps != nil && deps.Proxy != nil {
-		ps := deps.Proxy.Status()
-		if ps.Running {
+	if snap.Running {
+		modeText := strings.ToUpper(strings.TrimSpace(snap.Mode))
+		if modeText == "" {
+			modeText = "RULE"
+		}
+		modeText = truncateRunes(modeText, 16)
+		transport := ""
+		switch {
+		case snap.TunEnabled && snap.SystemProxyEnabled:
 			if isZh {
-				proxyTag = fmt.Sprintf(" · 代理 %s", strings.ToUpper(ps.Mode))
+				transport = " (TUN·系统代理)"
 			} else {
-				proxyTag = fmt.Sprintf(" · Proxy %s", strings.ToUpper(ps.Mode))
+				transport = " (TUN·SysProxy)"
+			}
+		case snap.TunEnabled:
+			transport = " (TUN)"
+		case snap.SystemProxyEnabled:
+			if isZh {
+				transport = " (系统代理)"
+			} else {
+				transport = " (SysProxy)"
 			}
 		}
+		if isZh {
+			proxyTag = fmt.Sprintf(" · 代理 %s%s", modeText, transport)
+		} else {
+			proxyTag = fmt.Sprintf(" · Proxy %s%s", modeText, transport)
+		}
 	}
+	var tip string
 	if isZh {
-		return fmt.Sprintf("RouteHelm · 在线主机 %d/%d · 探针 %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
+		tip = fmt.Sprintf("RouteHelm · 在线主机 %d/%d · 探针 %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
+	} else {
+		tip = fmt.Sprintf("RouteHelm · Hosts %d/%d online · Probe %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
 	}
-	return fmt.Sprintf("RouteHelm · Hosts %d/%d online · Probe %s%s", onlineHosts, totalHosts, hubLabel, proxyTag)
+	return clampTrayTooltip(tip, 120)
 }
 
 func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
@@ -383,40 +645,26 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 	var trayMu sync.Mutex
 	var lastMenuSig string
 	var lastTooltip string
+	triggerTunPrivilegePrompt := func(err error, startProxy bool) {
+		openMainWindow()
+		if deps == nil {
+			return
+		}
+		deps.Emit("agent:ui_nav", map[string]any{"route": "proxy", "tab": "overview"})
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		deps.Emit("proxy:tun_privilege_required", map[string]any{
+			"source":     "tray",
+			"startProxy": startProxy,
+			"error":      msg,
+		})
+	}
 	rebuildTrayMenu := func(force bool) {
 		locale, labels := resolveTrayMenuLabels(deps)
-		proxyRunning := false
-		sysProxyOn := false
-		proxyMode := "rule"
-		proxyListen := "127.0.0.1:7897"
-		var modeList []string
-		if deps != nil && deps.Proxy != nil {
-			ps := deps.Proxy.Status()
-			proxyRunning = ps.Running
-			sysProxyOn = ps.SystemProxyEnabled
-			if ps.Mode != "" {
-				proxyMode = ps.Mode
-			}
-			if ps.MixedListen != "" {
-				proxyListen = ps.MixedListen
-			}
-			if ps.Running && len(ps.ModeList) > 1 {
-				modeList = append([]string(nil), ps.ModeList...)
-			}
-		} else if deps != nil && deps.Config != nil {
-			lp := deps.Config.Get().LocalProxy
-			if lp.LastMode != "" {
-				proxyMode = lp.LastMode
-			}
-		}
-
-		sig := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%s|%s|%s",
-			locale,
-			labels.OpenWindow, labels.LocalProxy, labels.ProxyRunning, labels.ProxyStopped,
-			labels.SystemProxyOn, labels.SystemProxyOff,
-			labels.ModeRule, labels.ModeGlobal, labels.ModeDirect,
-			proxyRunning, sysProxyOn, proxyMode, proxyListen, strings.Join(modeList, ","),
-		)
+		snap := resolveTrayProxySnapshot(deps)
+		sig := buildTrayMenuSignature(locale, labels, snap)
 		trayMu.Lock()
 		if !force && sig == lastMenuSig {
 			trayMu.Unlock()
@@ -443,17 +691,32 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		})
 		menu.AddSeparator()
 
-		statusLabel := labels.ProxyStopped
-		if proxyRunning {
-			statusLabel = fmt.Sprintf("● %s (%s)", labels.ProxyRunning, proxyListen)
-		}
-		menu.Add(statusLabel).OnClick(func(_ *application.Context) {
+		menu.Add(buildTrayProxyStatusLabel(snap, labels)).OnClick(func(_ *application.Context) {
 			openMainWindow()
 			deps.Emit("agent:ui_nav", map[string]any{"route": "proxy"})
 		})
 
+		startStopLabel := labels.ProxyStart
+		if snap.Running {
+			startStopLabel = labels.ProxyStop
+		}
+		menu.Add(startStopLabel).OnClick(func(_ *application.Context) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func(currentlyRunning bool) {
+				if currentlyRunning {
+					_, _ = deps.ProxySvc.Stop()
+					return
+				}
+				if _, err := deps.ProxySvc.Start(ProxyStartRequest{}); err != nil && isTunPrivilegeRequiredErr(err) {
+					triggerTunPrivilegePrompt(err, true)
+				}
+			}(snap.Running)
+		})
+
 		sysProxyLabel := labels.SystemProxyOff
-		if sysProxyOn {
+		if snap.SystemProxyEnabled {
 			sysProxyLabel = "✓ " + labels.SystemProxyOn
 		}
 		menu.Add(sysProxyLabel).OnClick(func(_ *application.Context) {
@@ -463,18 +726,39 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			go func(currentlyRunning, currentlyEnabled bool) {
 				if !currentlyRunning && !currentlyEnabled {
 					enable := true
-					_, _ = deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable})
+					if _, err := deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
+						triggerTunPrivilegePrompt(err, true)
+					}
 					return
 				}
 				_, _ = deps.ProxySvc.SetSystemProxy(!currentlyEnabled)
-			}(proxyRunning, sysProxyOn)
+			}(snap.Running, snap.SystemProxyEnabled)
 		})
 
-		if proxyRunning && len(modeList) > 1 {
-			for _, mVal := range modeList {
+		menu.Add(buildTrayTunLabel(snap, labels)).OnClick(func(_ *application.Context) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func(currentlyRunning, currentlyTunEnabled bool) {
+				if currentlyRunning {
+					nextEnabled := !currentlyTunEnabled
+					if _, err := deps.ProxySvc.SetTunMode(nextEnabled); err != nil && nextEnabled && isTunPrivilegeRequiredErr(err) {
+						triggerTunPrivilegePrompt(err, false)
+					}
+					return
+				}
+				enable := true
+				if _, err := deps.ProxySvc.Start(ProxyStartRequest{TunEnabled: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
+					triggerTunPrivilegePrompt(err, true)
+				}
+			}(snap.Running, snap.TunEnabled)
+		})
+
+		if snap.Running && len(snap.ModeList) > 1 {
+			for _, mVal := range snap.ModeList {
 				target := mVal
 				text := trayModeLabel(target, labels)
-				if strings.EqualFold(proxyMode, target) {
+				if strings.EqualFold(snap.Mode, target) {
 					text = "✓ " + text
 				}
 				menu.Add(text).OnClick(func(_ *application.Context) {
@@ -516,6 +800,13 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 	rebuildTrayMenu(true)
 	refreshTrayTooltip(true)
 	systray.OnClick(func() { openMainWindow() })
+
+	if deps != nil && deps.ProxySvc != nil {
+		deps.ProxySvc.setOnCoreServiceStatusChange(func() {
+			rebuildTrayMenu(false)
+			refreshTrayTooltip(false)
+		})
+	}
 
 	deps.AddEmitter(func(event string, data any) {
 		wailsApp.Event.Emit(event, data)

@@ -1177,6 +1177,7 @@ export const LogsApi = {
       'proxy:log',
       'proxy:connections',
       'proxy:kernel_progress',
+      'proxy:tun_privilege_required',
     ] as const;
     const requestedFilter =
       options?.events && options.events.length > 0

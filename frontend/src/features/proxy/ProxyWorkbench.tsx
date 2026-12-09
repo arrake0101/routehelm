@@ -98,6 +98,8 @@ export interface ProxyWorkbenchProps {
   api?: ProxyApiBridge;
   initialView?: ProxySubViewId;
   viewNonce?: number;
+  tunPromptNonce?: number;
+  tunPromptStartProxy?: boolean;
   subscriptionProfiles?: ProxySubscriptionProfileOption[];
   onOpenGlobalProxySettings?: () => void;
   onEditRoutingPolicy?: () => void;
@@ -164,6 +166,8 @@ export function ProxyWorkbench({
   api = ProxyApi,
   initialView = 'overview',
   viewNonce,
+  tunPromptNonce,
+  tunPromptStartProxy = false,
   subscriptionProfiles: propSubscriptionProfiles,
   onOpenGlobalProxySettings,
   onEditRoutingPolicy,
@@ -243,6 +247,8 @@ export function ProxyWorkbench({
 
   const [tunElevationOpen, setTunElevationOpen] = useState(false);
   const [tunElevationError, setTunElevationError] = useState('');
+  const [tunElevationStartProxy, setTunElevationStartProxy] = useState(false);
+  const lastHandledTunPromptNonceRef = useRef(0);
 
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
@@ -262,6 +268,25 @@ export function ProxyWorkbench({
   useEffect(() => {
     setActiveView(initialView);
   }, [initialView, viewNonce]);
+
+  useEffect(() => {
+    if (!tunPromptNonce || tunPromptNonce <= lastHandledTunPromptNonceRef.current) {
+      return;
+    }
+    lastHandledTunPromptNonceRef.current = tunPromptNonce;
+    setActiveView('overview');
+    setTunElevationError('');
+    setTunElevationStartProxy(Boolean(tunPromptStartProxy));
+    setTunElevationOpen(true);
+    if (api.getCoreServiceStatus) {
+      void api
+        .getCoreServiceStatus()
+        .then((nextSvc) => {
+          if (nextSvc) setServiceStatus(nextSvc);
+        })
+        .catch(() => {});
+    }
+  }, [tunPromptNonce, tunPromptStartProxy, api]);
 
   // Reset dismissed error when backend lastError changes
   useEffect(() => {
@@ -787,7 +812,17 @@ export function ProxyWorkbench({
         setGroupsLoaded(false);
       }
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : String(err));
+      if (!status.running && isTunPrivilegeError(err)) {
+        if (api.getCoreServiceStatus) {
+          const nextSvc = await api.getCoreServiceStatus().catch(() => null);
+          if (nextSvc) setServiceStatus(nextSvc);
+        }
+        setTunElevationError('');
+        setTunElevationStartProxy(true);
+        setTunElevationOpen(true);
+      } else {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusyAction(null);
     }
@@ -879,6 +914,7 @@ export function ProxyWorkbench({
           const nextSvc = await api.getCoreServiceStatus().catch(() => null);
           if (nextSvc) setServiceStatus(nextSvc);
         }
+        setTunElevationStartProxy(false);
         setTunElevationOpen(true);
       } else {
         setActionError(formatServiceActionError(err));
@@ -896,8 +932,15 @@ export function ProxyWorkbench({
       const nextSvc = await api.installCoreService();
       setServiceStatus(nextSvc);
       if (andEnableTun) {
-        const nextStatus = await api.setTunMode(true);
+        const shouldStartProxy = tunElevationStartProxy && !status.running;
+        const nextStatus = shouldStartProxy
+          ? await api.start({ tunEnabled: true })
+          : await api.setTunMode(true);
         applyStatus(nextStatus);
+        if (nextStatus.running) {
+          await syncGroups();
+        }
+        setTunElevationStartProxy(false);
         setTunElevationOpen(false);
       } else {
         const nextStatus = await api.getStatus();

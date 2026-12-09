@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -25,10 +26,13 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"routehelm/internal/config"
 	"routehelm/internal/probe"
 	"routehelm/internal/proxy"
+	"routehelm/internal/proxyservice"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
 )
@@ -792,19 +796,276 @@ func TestProxyServiceDownloadKernelEmitsProgressAndSHA256(t *testing.T) {
 func TestWailsTrayLabelsAndTooltipIncludeProxy(t *testing.T) {
 	deps := newTestProxyDeps(t)
 
+	hasCJK := func(s string) bool {
+		for _, r := range s {
+			if unicode.Is(unicode.Han, r) {
+				return true
+			}
+		}
+		return false
+	}
+
 	_, zhLabels := resolveTrayMenuLabels(deps)
-	if zhLabels.LocalProxy == "" || zhLabels.ModeRule == "" || zhLabels.SystemProxyOff == "" {
+	if zhLabels.LocalProxy == "" || zhLabels.ModeRule == "" || zhLabels.SystemProxyOff == "" ||
+		zhLabels.SystemProxyOn == "" || zhLabels.TunOn == "" || zhLabels.TunOff == "" ||
+		zhLabels.TunPending == "" || zhLabels.ProxyStart == "" || zhLabels.ProxyStop == "" ||
+		zhLabels.ServiceReady == "" || zhLabels.ServiceTag == "" {
 		t.Fatalf("missing zh tray proxy labels: %+v", zhLabels)
 	}
+	if zhLabels.TunOn != "TUN 模式：已开启" || zhLabels.TunOff != "TUN 模式：已关闭" ||
+		zhLabels.ProxyStart != "启动本机代理" || zhLabels.ProxyStop != "停止本机代理" {
+		t.Fatalf("unexpected zh tray labels: %+v", zhLabels)
+	}
+
+	zhStoppedTip := buildTrayTooltip(deps)
+	if !strings.Contains(zhStoppedTip, "RouteHelm") || strings.Contains(zhStoppedTip, "代理") {
+		t.Fatalf("unexpected zh stopped tooltip: %q", zhStoppedTip)
+	}
+	if n := len(utf16.Encode([]rune(zhStoppedTip))); n >= 128 {
+		t.Fatalf("zh stopped tooltip exceeded 128 UTF-16 units: %d (%q)", n, zhStoppedTip)
+	}
+
+	zhCases := []struct {
+		name string
+		snap trayProxySnapshot
+		want string
+	}{
+		{
+			name: "zh-mixed-only",
+			snap: trayProxySnapshot{Running: true, Mode: "rule"},
+			want: " · 代理 RULE",
+		},
+		{
+			name: "zh-sysproxy-only",
+			snap: trayProxySnapshot{Running: true, Mode: "rule", SystemProxyEnabled: true},
+			want: " · 代理 RULE (系统代理)",
+		},
+		{
+			name: "zh-tun-only",
+			snap: trayProxySnapshot{Running: true, Mode: "rule", TunEnabled: true},
+			want: " · 代理 RULE (TUN)",
+		},
+		{
+			name: "zh-tun-and-sysproxy",
+			snap: trayProxySnapshot{Running: true, Mode: "global", TunEnabled: true, SystemProxyEnabled: true},
+			want: " · 代理 GLOBAL (TUN·系统代理)",
+		},
+	}
+	for _, tc := range zhCases {
+		tip := buildTrayTooltipWithSnapshot(deps, tc.snap)
+		if !strings.HasSuffix(tip, tc.want) {
+			t.Fatalf("%s: expected suffix %q, got %q", tc.name, tc.want, tip)
+		}
+		if n := len(utf16.Encode([]rune(tip))); n >= 128 {
+			t.Fatalf("%s: tooltip exceeded 128 UTF-16 units: %d (%q)", tc.name, n, tip)
+		}
+	}
+
 	if _, err := deps.I18nSvc.SetUILocale("en-US"); err != nil {
 		t.Fatalf("SetUILocale: %v", err)
 	}
 	_, enLabels := resolveTrayMenuLabels(deps)
-	if enLabels.LocalProxy == "" || enLabels.ModeGlobal == "" || enLabels.SystemProxyOn == "" {
-		t.Fatalf("missing en tray proxy labels: %+v", enLabels)
+	for name, val := range map[string]string{
+		"OpenWindow":     enLabels.OpenWindow,
+		"LocalProxy":     enLabels.LocalProxy,
+		"ProxyRunning":   enLabels.ProxyRunning,
+		"ProxyStopped":   enLabels.ProxyStopped,
+		"ProxyStart":     enLabels.ProxyStart,
+		"ProxyStop":      enLabels.ProxyStop,
+		"SystemProxyOn":  enLabels.SystemProxyOn,
+		"SystemProxyOff": enLabels.SystemProxyOff,
+		"TunOn":          enLabels.TunOn,
+		"TunOff":         enLabels.TunOff,
+		"TunPending":     enLabels.TunPending,
+		"ServiceReady":   enLabels.ServiceReady,
+		"ServiceTag":     enLabels.ServiceTag,
+		"ModeRule":       enLabels.ModeRule,
+		"ModeGlobal":     enLabels.ModeGlobal,
+		"ModeDirect":     enLabels.ModeDirect,
+		"Subscriptions":  enLabels.Subscriptions,
+		"Workflows":      enLabels.Workflows,
+		"Quit":           enLabels.Quit,
+	} {
+		if strings.TrimSpace(val) == "" {
+			t.Fatalf("empty en tray label %s", name)
+		}
+		if hasCJK(val) {
+			t.Fatalf("en tray label %s contains CJK: %q", name, val)
+		}
 	}
-	if tip := buildTrayTooltip(deps); !strings.Contains(tip, "RouteHelm") {
-		t.Fatalf("unexpected tray tooltip: %q", tip)
+	if enLabels.TunOn != "TUN Mode: ON" || enLabels.TunOff != "TUN Mode: OFF" ||
+		enLabels.ProxyStart != "Start Local Proxy" || enLabels.ProxyStop != "Stop Local Proxy" {
+		t.Fatalf("unexpected en tray labels: %+v", enLabels)
+	}
+
+	enCases := []struct {
+		name string
+		snap trayProxySnapshot
+		want string
+	}{
+		{
+			name: "en-mixed-only",
+			snap: trayProxySnapshot{Running: true, Mode: "rule"},
+			want: " · Proxy RULE",
+		},
+		{
+			name: "en-sysproxy-only",
+			snap: trayProxySnapshot{Running: true, Mode: "rule", SystemProxyEnabled: true},
+			want: " · Proxy RULE (SysProxy)",
+		},
+		{
+			name: "en-tun-only",
+			snap: trayProxySnapshot{Running: true, Mode: "rule", TunEnabled: true},
+			want: " · Proxy RULE (TUN)",
+		},
+		{
+			name: "en-tun-and-sysproxy",
+			snap: trayProxySnapshot{Running: true, Mode: "global", TunEnabled: true, SystemProxyEnabled: true},
+			want: " · Proxy GLOBAL (TUN·SysProxy)",
+		},
+	}
+	for _, tc := range enCases {
+		tip := buildTrayTooltipWithSnapshot(deps, tc.snap)
+		if !strings.HasSuffix(tip, tc.want) {
+			t.Fatalf("%s: expected suffix %q, got %q", tc.name, tc.want, tip)
+		}
+		if hasCJK(tip) {
+			t.Fatalf("%s: en tooltip contains CJK: %q", tc.name, tip)
+		}
+		if n := len(utf16.Encode([]rune(tip))); n >= 128 {
+			t.Fatalf("%s: tooltip exceeded 128 UTF-16 units: %d (%q)", tc.name, n, tip)
+		}
+	}
+
+	longTip := buildTrayTooltipWithSnapshot(deps, trayProxySnapshot{
+		Running:            true,
+		Mode:               strings.Repeat("CUSTOMMODE", 20),
+		TunEnabled:         true,
+		SystemProxyEnabled: true,
+	})
+	if n := len(utf16.Encode([]rune(longTip))); n >= 128 {
+		t.Fatalf("clamped tooltip exceeded 128 UTF-16 units: %d (%q)", n, longTip)
+	}
+
+	// Verify status line, TUN menu label, and signature reactivity across all key transitions.
+	baseSnap := trayProxySnapshot{
+		Running:     false,
+		TunMode:     proxy.TunModeDisabled,
+		TunStack:    "mixed",
+		Mode:        "rule",
+		MixedListen: "127.0.0.1:7897",
+	}
+	if got := buildTrayProxyStatusLabel(baseSnap, zhLabels); got != "○ 代理已停止" {
+		t.Fatalf("unexpected zh stopped status label: %q", got)
+	}
+	if got := buildTrayTunLabel(baseSnap, zhLabels); got != "TUN 模式：已关闭" {
+		t.Fatalf("unexpected zh stopped tun off label: %q", got)
+	}
+
+	pendingSnap := baseSnap
+	pendingSnap.TunMode = proxy.TunModeEnabled
+	pendingSnap.ServiceRunning = true
+	if got := buildTrayProxyStatusLabel(pendingSnap, zhLabels); got != "○ 代理已停止 · 核心服务已就绪" {
+		t.Fatalf("unexpected zh stopped+service status label: %q", got)
+	}
+	if got := buildTrayTunLabel(pendingSnap, zhLabels); got != "TUN 模式：待启动" {
+		t.Fatalf("unexpected zh stopped tun pending label: %q", got)
+	}
+	if got := buildTrayProxyStatusLabel(pendingSnap, enLabels); got != "○ Proxy Stopped · Core Service Ready" {
+		t.Fatalf("unexpected en stopped+service status label: %q", got)
+	}
+	if got := buildTrayTunLabel(pendingSnap, enLabels); got != "TUN Mode: Pending" {
+		t.Fatalf("unexpected en stopped tun pending label: %q", got)
+	}
+
+	runningTunSvcSnap := trayProxySnapshot{
+		Running:           true,
+		TunEnabled:        true,
+		TunMode:           proxy.TunModeEnabled,
+		TunStack:          "mixed",
+		RunningViaService: true,
+		ServiceInstalled:  true,
+		ServiceRunning:    true,
+		Mode:              "rule",
+		MixedListen:       "127.0.0.1:7897",
+		ActiveProfileName: "Office",
+	}
+	if got := buildTrayProxyStatusLabel(runningTunSvcSnap, zhLabels); got != "● 代理运行中 (127.0.0.1:7897 · TUN·服务) · Office" {
+		t.Fatalf("unexpected zh running TUN+service status label: %q", got)
+	}
+	if got := buildTrayTunLabel(runningTunSvcSnap, zhLabels); got != "✓ TUN 模式：已开启 (mixed)" {
+		t.Fatalf("unexpected zh running TUN label: %q", got)
+	}
+	if got := buildTrayProxyStatusLabel(runningTunSvcSnap, enLabels); got != "● Proxy Running (127.0.0.1:7897 · TUN·Service) · Office" {
+		t.Fatalf("unexpected en running TUN+service status label: %q", got)
+	}
+	if got := buildTrayTunLabel(runningTunSvcSnap, enLabels); got != "✓ TUN Mode: ON (mixed)" {
+		t.Fatalf("unexpected en running TUN label: %q", got)
+	}
+
+	sigBase := buildTrayMenuSignature("zh-CN", zhLabels, baseSnap)
+	variants := []struct {
+		name string
+		snap trayProxySnapshot
+	}{
+		{"running", trayProxySnapshot{Running: true, TunMode: proxy.TunModeDisabled, TunStack: "mixed", Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"sysproxy", trayProxySnapshot{Running: false, SystemProxyEnabled: true, TunMode: proxy.TunModeDisabled, TunStack: "mixed", Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"tunEnabled", trayProxySnapshot{Running: false, TunEnabled: true, TunMode: proxy.TunModeDisabled, TunStack: "mixed", Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"tunMode", trayProxySnapshot{Running: false, TunMode: proxy.TunModeEnabled, TunStack: "mixed", Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"tunStack", trayProxySnapshot{Running: false, TunMode: proxy.TunModeDisabled, TunStack: "system", Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"serviceRunning", trayProxySnapshot{Running: false, TunMode: proxy.TunModeDisabled, TunStack: "mixed", ServiceRunning: true, Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"runningViaService", trayProxySnapshot{Running: false, TunMode: proxy.TunModeDisabled, TunStack: "mixed", RunningViaService: true, Mode: "rule", MixedListen: "127.0.0.1:7897"}},
+		{"profile", trayProxySnapshot{Running: false, TunMode: proxy.TunModeDisabled, TunStack: "mixed", Mode: "rule", MixedListen: "127.0.0.1:7897", ActiveProfileName: "Work"}},
+	}
+	for _, v := range variants {
+		if sig := buildTrayMenuSignature("zh-CN", zhLabels, v.snap); sig == sigBase {
+			t.Fatalf("expected tray menu signature to change for %s", v.name)
+		}
+	}
+
+	// Verify SetTunMode (stopped) emits proxy:status and updates resolveTrayProxySnapshot.
+	var statusEvents int32
+	deps.AddEmitter(func(event string, _ any) {
+		if event == proxy.EventProxyStatus {
+			atomic.AddInt32(&statusEvents, 1)
+		}
+	})
+	if _, err := deps.ProxySvc.SetTunMode(true); err != nil {
+		t.Fatalf("SetTunMode(true): %v", err)
+	}
+	if atomic.LoadInt32(&statusEvents) == 0 {
+		t.Fatalf("expected SetTunMode(true) to emit proxy:status")
+	}
+	if snap := resolveTrayProxySnapshot(deps); snap.TunMode != proxy.TunModeEnabled || snap.TunEnabled {
+		t.Fatalf("expected stopped TunMode=enabled and TunEnabled=false, got %+v", snap)
+	}
+
+	// Verify core service status cache change notifies tray sync hook and reflects in snapshot.
+	deps.ProxySvc.updateCachedCoreServiceStatus(proxyservice.ServiceStatus{Installed: false, Running: false})
+	var svcSyncCalls int32
+	deps.ProxySvc.setOnCoreServiceStatusChange(func() {
+		atomic.AddInt32(&svcSyncCalls, 1)
+	})
+	deps.ProxySvc.updateCachedCoreServiceStatus(proxyservice.ServiceStatus{Installed: true, Running: true})
+	if atomic.LoadInt32(&svcSyncCalls) != 1 {
+		t.Fatalf("expected core service status change hook to fire once, got %d", svcSyncCalls)
+	}
+	if snap := resolveTrayProxySnapshot(deps); !snap.ServiceInstalled || !snap.ServiceRunning {
+		t.Fatalf("expected tray snapshot to reflect cached core service running, got %+v", snap)
+	}
+
+	// Verify TUN privilege error detection covers sentinel, wrapped, and scrubbed text.
+	if !isTunPrivilegeRequiredErr(proxy.ErrTunPrivilegeRequired) {
+		t.Fatalf("expected sentinel ErrTunPrivilegeRequired to match")
+	}
+	if !isTunPrivilegeRequiredErr(fmt.Errorf("wrapped: %w", proxy.ErrTunPrivilegeRequired)) {
+		t.Fatalf("expected wrapped ErrTunPrivilegeRequired to match")
+	}
+	if !isTunPrivilegeRequiredErr(errors.New("tun_privilege_required: core service not installed")) {
+		t.Fatalf("expected tun_privilege_required string to match")
+	}
+	if isTunPrivilegeRequiredErr(proxy.ErrPortInUse) {
+		t.Fatalf("expected unrelated ErrPortInUse not to match")
 	}
 }
 

@@ -135,6 +135,7 @@ type ProxyService struct {
 	cachedSvcStatus      proxyservice.ServiceStatus
 	cachedSvcStatusAt    time.Time
 	cachedSvcStatusValid bool
+	onSvcStatusChange    func()
 }
 
 func NewProxyService(deps *Deps) *ProxyService {
@@ -597,6 +598,45 @@ func (s *ProxyService) invalidateCoreServiceStatusCache() {
 	s.svcStatusMu.Unlock()
 }
 
+func (s *ProxyService) setOnCoreServiceStatusChange(fn func()) {
+	if s == nil {
+		return
+	}
+	s.svcStatusMu.Lock()
+	s.onSvcStatusChange = fn
+	s.svcStatusMu.Unlock()
+}
+
+func (s *ProxyService) peekCachedCoreServiceStatus() (proxyservice.ServiceStatus, bool) {
+	if s == nil {
+		return proxyservice.ServiceStatus{}, false
+	}
+	s.svcStatusMu.Lock()
+	st := s.cachedSvcStatus
+	valid := s.cachedSvcStatusValid
+	s.svcStatusMu.Unlock()
+	return st, valid
+}
+
+func (s *ProxyService) updateCachedCoreServiceStatus(st proxyservice.ServiceStatus) {
+	if s == nil {
+		return
+	}
+	s.svcStatusMu.Lock()
+	prev := s.cachedSvcStatus
+	wasValid := s.cachedSvcStatusValid
+	s.cachedSvcStatus = st
+	s.cachedSvcStatusAt = time.Now()
+	s.cachedSvcStatusValid = true
+	changed := (!wasValid && (st.Installed || st.Running)) ||
+		(wasValid && (prev.Installed != st.Installed || prev.Running != st.Running))
+	cb := s.onSvcStatusChange
+	s.svcStatusMu.Unlock()
+	if changed && cb != nil {
+		cb()
+	}
+}
+
 func (s *ProxyService) getCachedCoreServiceStatus(ctx context.Context) proxyservice.ServiceStatus {
 	if s == nil {
 		return proxyservice.ServiceStatus{}
@@ -610,11 +650,7 @@ func (s *ProxyService) getCachedCoreServiceStatus(ctx context.Context) proxyserv
 	s.svcStatusMu.Unlock()
 
 	st := s.coreServiceClient().Status(ctx)
-	s.svcStatusMu.Lock()
-	s.cachedSvcStatus = st
-	s.cachedSvcStatusAt = time.Now()
-	s.cachedSvcStatusValid = true
-	s.svcStatusMu.Unlock()
+	s.updateCachedCoreServiceStatus(st)
 	return st
 }
 
@@ -1287,11 +1323,7 @@ func (s *ProxyService) GetCoreServiceStatus() (proxyservice.ServiceStatus, error
 	ctx, cancel := s.opContext(5 * time.Second)
 	defer cancel()
 	st := s.coreServiceClient().Status(ctx)
-	s.svcStatusMu.Lock()
-	s.cachedSvcStatus = st
-	s.cachedSvcStatusAt = time.Now()
-	s.cachedSvcStatusValid = true
-	s.svcStatusMu.Unlock()
+	s.updateCachedCoreServiceStatus(st)
 	return st, nil
 }
 

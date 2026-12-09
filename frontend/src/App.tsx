@@ -382,6 +382,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [proxyStatus, setProxyStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [proxyView, setProxyView] = useState<ProxySubViewId>('overview');
   const [proxyViewNonce, setProxyViewNonce] = useState(0);
+  const [proxyTunPrompt, setProxyTunPrompt] = useState<{ nonce: number; startProxy: boolean }>({
+    nonce: 0,
+    startProxy: false,
+  });
   const [monitorThemeStoreNonce, setMonitorThemeStoreNonce] = useState(0);
   const [activeSessions, setActiveSessions] = useState<ActiveSessionInfo[]>([]);
   const [railExpanded, setRailExpanded] = useState(false);
@@ -1390,6 +1394,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       'flow:updated',
       'updater:event',
       'shell:quit_blocked',
+      'proxy:tun_privilege_required',
     ] as const;
 
     const unsub = LogsApi.subscribe(
@@ -1476,6 +1481,16 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
               stepId?: string;
             },
           );
+        } else if (ev === 'proxy:tun_privilege_required') {
+          const payload =
+            data && typeof data === 'object' ? (data as { startProxy?: boolean }) : null;
+          setProxyView('overview');
+          setProxyViewNonce((v) => v + 1);
+          setActiveRoute('proxy');
+          setProxyTunPrompt((prev) => ({
+            nonce: prev.nonce + 1,
+            startProxy: Boolean(payload?.startProxy),
+          }));
         } else if (ev === 'settings:hitl_required' && data) {
           const incoming = data as HITLApprovalCard;
           const incomingTokenValid = Boolean(incoming.token && incoming.token !== '[REDACTED_SECRET]');
@@ -2470,6 +2485,8 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
                     api={ProxyApi}
                     initialView={proxyView}
                     viewNonce={proxyViewNonce}
+                    tunPromptNonce={proxyTunPrompt.nonce}
+                    tunPromptStartProxy={proxyTunPrompt.startProxy}
                     onOpenGlobalProxySettings={handleOpenLocalProxySettings}
                     onEditRoutingPolicy={handleEditProxyRoutingPolicy}
                     onJumpToHost={handleJumpToHost}

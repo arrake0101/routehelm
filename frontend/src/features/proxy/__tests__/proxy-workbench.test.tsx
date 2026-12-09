@@ -1099,4 +1099,46 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
       );
     }
   });
+
+  it('opens Core Service elevation dialog from tray TUN prompt and starts proxy with TUN on install', async () => {
+    const api = createStandaloneProxyApi({
+      status: {
+        running: false,
+        state: 'stopped',
+        tunMode: 'disabled',
+        tunEnabled: false,
+      },
+      coreService: {
+        supported: true,
+        installed: false,
+        running: false,
+        healthy: false,
+        platform: 'windows',
+        elevationMethod: 'uac',
+        needsUpgrade: false,
+      },
+    });
+    const installSvcSpy = vi.spyOn(api, 'installCoreService');
+    const startSpy = vi.spyOn(api, 'start');
+
+    render(
+      <ProxyWorkbench
+        locale="zh-CN"
+        api={api}
+        tunPromptNonce={1}
+        tunPromptStartProxy={true}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-tun-elevation-dialog')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('proxy-tun-install-and-enable-btn'));
+    await waitFor(() => {
+      expect(installSvcSpy).toHaveBeenCalledTimes(1);
+      expect(startSpy).toHaveBeenCalledWith({ tunEnabled: true });
+      expect(screen.queryByTestId('proxy-tun-elevation-dialog')).not.toBeInTheDocument();
+    });
+  });
 });
