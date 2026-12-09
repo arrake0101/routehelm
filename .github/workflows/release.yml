@@ -349,6 +349,8 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: |
           set -euo pipefail
+          # Prevent Spotlight (mds) from locking temporary hdiutil volumes on macOS 15 runners
+          sudo mdutil -a -i off >/dev/null 2>&1 || true
           UPLOADS=()
 
           for TARGET in "arm64:aarch64:arm64" "amd64:x64:x86_64"; do
@@ -414,11 +416,28 @@ jobs:
             ditto "$APP_PATH" "$STAGE_DIR/RouteHelm.app"
             ln -s /Applications "$STAGE_DIR/Applications"
 
-            hdiutil create -volname "RouteHelm" \
-              -srcfolder "$STAGE_DIR" \
-              -ov -format ULMO \
-              "$DMG_NAME"
+            DMG_OK=0
+            for ATTEMPT in 1 2 3 4 5; do
+              rm -f "$DMG_NAME"
+              sync
+              if hdiutil create -volname "RouteHelm" \
+                -srcfolder "$STAGE_DIR" \
+                -ov -format ULMO \
+                "$DMG_NAME"; then
+                DMG_OK=1
+                break
+              fi
+              echo "::warning::hdiutil create failed for ${DMG_NAME} (attempt ${ATTEMPT}/5); detaching stale volumes and retrying..."
+              hdiutil info | awk '/\/Volumes\/RouteHelm/ {print $1}' | while read -r DEV; do
+                [ -n "$DEV" ] && hdiutil detach -force "$DEV" >/dev/null 2>&1 || true
+              done
+              sleep 5
+            done
             rm -rf "$STAGE_DIR"
+            if [ "$DMG_OK" -ne 1 ]; then
+              echo "hdiutil create failed for ${DMG_NAME} after 5 attempts" >&2
+              exit 1
+            fi
 
             UPLOADS+=("$DMG_NAME" "$TAR_NAME")
           done
