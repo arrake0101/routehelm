@@ -236,6 +236,13 @@ func (s *Server) serve(ln net.Listener) error {
 		go func(c net.Conn) {
 			defer s.connWG.Done()
 			defer s.untrackAndCloseConn(c)
+			defer func() {
+				if r := recover(); r != nil {
+					if s.logs != nil {
+						s.logs.Append("ERROR", fmt.Sprintf("ipc connection handler panic recovered: %v", r))
+					}
+				}
+			}()
 			s.serveConn(c)
 		}(conn)
 	}

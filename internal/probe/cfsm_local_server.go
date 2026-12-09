@@ -1498,6 +1498,41 @@ func sanitizeLocalCSSBytes(cacheKey string, data []byte, contentType string) []b
 	return cleaned
 }
 
+func sanitizeRemoteLocalCSSBytes(scope, relPath string, data []byte, contentType string) []byte {
+	if len(data) == 0 || !strings.HasPrefix(strings.ToLower(contentType), "text/css") {
+		return data
+	}
+	if !bytes.Contains(data, []byte("fonts.g")) {
+		return data
+	}
+	sum := sha256.Sum256(data)
+	key := "remote:" + scope + ":" + relPath + ":" + hex.EncodeToString(sum[:8])
+	return sanitizeLocalCSSBytes(key, data, contentType)
+}
+
+func readCachedUpstreamSharedFile(cacheDir, relPath string) ([]byte, string, bool) {
+	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
+	if !ok || (!strings.HasPrefix(cleanRel, "files/") && !strings.HasPrefix(cleanRel, "mikus/")) {
+		return nil, "", false
+	}
+	if strings.TrimSpace(cacheDir) == "" {
+		return nil, "", false
+	}
+	dir, err := sharedPublicCacheDir(cacheDir)
+	if err != nil {
+		return nil, "", false
+	}
+	absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel)
+	if !pok {
+		return nil, "", false
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, "", false
+	}
+	return data, cfsmassets.ContentTypeForPath(cleanRel), true
+}
+
 func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Request, relPath string) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		writeCFSMError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -1514,13 +1549,13 @@ func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Reques
 	}
 	if resolved.activeID == cfsmOfficialDefaultThemeID {
 		if data, ct, ok := readCachedOfficialDefaultFile(s.effectiveCacheDir(), relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch {
 			if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
-				data = sanitizeLocalCSSBytes("", data, ct)
+				data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
 				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
@@ -1528,13 +1563,13 @@ func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Reques
 	}
 	if resolved.activeURL != "" {
 		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
-				data = sanitizeLocalCSSBytes("", data, ct)
+				data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
@@ -1567,23 +1602,33 @@ func (s *CFSMLocalServer) handleSharedOrThemeAsset(w http.ResponseWriter, r *htt
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
 	}
+	_, allowRemoteFetch := s.resolveAssetThemeForRequest(r)
 	if strings.HasPrefix(relPath, "static/") {
 		if data, ct, ok := readCachedOfficialDefaultFile(s.effectiveCacheDir(), relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, themeAssetCacheControl(relPath))
 			return
 		}
-		if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
-			data = sanitizeLocalCSSBytes("", data, ct)
-			writeStaticAsset(w, r, data, ct, themeAssetCacheControl(relPath))
-			return
+		if allowRemoteFetch {
+			if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
+				data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+				writeStaticAsset(w, r, data, ct, themeAssetCacheControl(relPath))
+				return
+			}
 		}
 	}
 	if strings.HasPrefix(relPath, "files/") || strings.HasPrefix(relPath, "mikus/") {
-		if data, ct, _, err := fetchAndCacheUpstreamSharedFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.upstreamPublicCandidateBases(), relPath); err == nil {
-			data = sanitizeLocalCSSBytes("", data, ct)
+		if data, ct, ok := readCachedUpstreamSharedFile(s.effectiveCacheDir(), relPath); ok {
+			data = sanitizeRemoteLocalCSSBytes("upstream-shared", relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 			return
+		}
+		if allowRemoteFetch {
+			if data, ct, _, err := fetchAndCacheUpstreamSharedFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.upstreamPublicCandidateBases(), relPath); err == nil {
+				data = sanitizeRemoteLocalCSSBytes("upstream-shared", relPath, data, ct)
+				writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+				return
+			}
 		}
 	}
 	s.handleThemeAsset(w, r, relPath)
@@ -1605,13 +1650,13 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 	}
 	if resolved.activeID == cfsmOfficialDefaultThemeID {
 		if data, ct, ok := readCachedOfficialDefaultFile(s.effectiveCacheDir(), relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch && relPath != "favicon.ico" && relPath != "manifest.json" {
 			if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
-				data = sanitizeLocalCSSBytes("", data, ct)
+				data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
 				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
@@ -1619,13 +1664,13 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 	}
 	if resolved.activeURL != "" {
 		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch && relPath != "favicon.ico" && relPath != "manifest.json" {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
-				data = sanitizeLocalCSSBytes("", data, ct)
+				data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}

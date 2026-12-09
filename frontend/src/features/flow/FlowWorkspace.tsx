@@ -123,7 +123,7 @@ const FlowElapsedClock = memo(function FlowElapsedClock({
     };
     const startTimer = () => {
       if (timerId !== null) return;
-      timerId = window.setInterval(syncNow, 250);
+      timerId = window.setInterval(syncNow, 200);
     };
     const stopTimer = () => {
       if (timerId !== null) {
@@ -182,7 +182,7 @@ const FlowRunningStepRow = memo(function FlowRunningStepRow({
     };
     const startTimer = () => {
       if (timerId !== null) return;
-      timerId = window.setInterval(syncNow, 250);
+      timerId = window.setInterval(syncNow, 200);
     };
     const stopTimer = () => {
       if (timerId !== null) {

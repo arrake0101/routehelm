@@ -2414,3 +2414,117 @@ func TestSanitizedCSSCacheBounded(t *testing.T) {
 		t.Fatalf("sanitizedCSSCache exceeded cap %d: map=%d order=%d", maxSanitizedCSSCacheEntries, gotLen, gotOrder)
 	}
 }
+
+func TestCFSMLocalServer_RemoteCSSCachingAndAllowRemoteFetch(t *testing.T) {
+	ctx := context.Background()
+	SetAllowLoopbackCFSMForTest(true)
+	t.Cleanup(func() { SetAllowLoopbackCFSMForTest(false) })
+
+	cfgMgr, st, v := setupWave30BTestEnv(t)
+	homeDir := t.TempDir()
+	cacheDir := filepath.Join(homeDir, "cache")
+
+	var staticRemoteHits, filesRemoteHits, mikusRemoteHits atomic.Int32
+	rawCSS := []byte(`@import url("https://fonts.googleapis.com/css2?family=JetBrains+Mono"); body { color: #222; }`)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/dashboard.html", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Official</title><link rel="stylesheet" href="./static/remote-theme.css"></head><body><div id="app"></div></body></html>`))
+	})
+	mux.HandleFunc("/static/remote-theme.css", func(w http.ResponseWriter, _ *http.Request) {
+		staticRemoteHits.Add(1)
+		w.Header().Set("Content-Type", "text/css")
+		_, _ = w.Write(rawCSS)
+	})
+	mux.HandleFunc("/static/uncached-only.css", func(w http.ResponseWriter, _ *http.Request) {
+		staticRemoteHits.Add(1)
+		w.Header().Set("Content-Type", "text/css")
+		_, _ = w.Write(rawCSS)
+	})
+	mux.HandleFunc("/files/uncached-data.json", func(w http.ResponseWriter, _ *http.Request) {
+		filesRemoteHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	mux.HandleFunc("/mikus/uncached-style.css", func(w http.ResponseWriter, _ *http.Request) {
+		mikusRemoteHits.Add(1)
+		w.Header().Set("Content-Type", "text/css")
+		_, _ = w.Write(rawCSS)
+	})
+	mockSrv := httptest.NewServer(mux)
+	defer mockSrv.Close()
+
+	hm := NewHubManager(cfgMgr, st, v, nil, nil, nil)
+	hm.SetCacheDir(cacheDir)
+	t.Cleanup(func() { hm.Close() })
+
+	srv := NewCFSMLocalServer(CFSMLocalServerConfig{
+		Hub:                    hm,
+		Config:                 cfgMgr,
+		Store:                  st,
+		HomeDir:                homeDir,
+		CacheDir:               cacheDir,
+		HTTPClient:             mockSrv.Client(),
+		OfficialDefaultBaseURL: mockSrv.URL,
+		UpstreamPublicBaseURL:  mockSrv.URL,
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	res, _, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: "official-default"})
+	if err != nil {
+		t.Fatalf("SetLocalCFSMTheme(official-default): %v", err)
+	}
+
+	// 1. Stale theme override (?theme=sao while active is official-default) MUST NOT trigger remote fetch
+	// for uncached /static/*, /files/*, or /mikus/* paths.
+	staticBefore := staticRemoteHits.Load()
+	rStaleStatic, _ := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/static/uncached-only.css?theme=sao", "", nil)
+	if rStaleStatic.StatusCode != http.StatusNotFound || staticRemoteHits.Load() != staticBefore {
+		t.Fatalf("stale /static/ request triggered remote fetch: status=%d hitsDelta=%d", rStaleStatic.StatusCode, staticRemoteHits.Load()-staticBefore)
+	}
+	rStaleFiles, _ := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/files/uncached-data.json?theme=sao", "", nil)
+	if rStaleFiles.StatusCode != http.StatusNotFound || filesRemoteHits.Load() != 0 {
+		t.Fatalf("stale /files/ request triggered remote fetch: status=%d hits=%d", rStaleFiles.StatusCode, filesRemoteHits.Load())
+	}
+	rStaleMikus, _ := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/mikus/uncached-style.css?theme=sao", "", nil)
+	if rStaleMikus.StatusCode != http.StatusNotFound || mikusRemoteHits.Load() != 0 {
+		t.Fatalf("stale /mikus/ request triggered remote fetch: status=%d hits=%d", rStaleMikus.StatusCode, mikusRemoteHits.Load())
+	}
+
+	// 2. Active theme requests fetch remotely, sanitize external Google Fonts imports, and cache under "remote:..." keys.
+	rCSS, cssBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/static/remote-theme.css", "", nil)
+	if rCSS.StatusCode != http.StatusOK || strings.Contains(string(cssBody), "fonts.googleapis.com") || !strings.Contains(string(cssBody), "color: #222") {
+		t.Fatalf("GET /static/remote-theme.css failed: status=%d body=%q", rCSS.StatusCode, string(cssBody))
+	}
+	rMiku, mikuBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/mikus/uncached-style.css", "", nil)
+	if rMiku.StatusCode != http.StatusOK || strings.Contains(string(mikuBody), "fonts.googleapis.com") || mikusRemoteHits.Load() != 1 {
+		t.Fatalf("GET /mikus/uncached-style.css failed: status=%d hits=%d body=%q", rMiku.StatusCode, mikusRemoteHits.Load(), string(mikuBody))
+	}
+
+	sanitizedCSSCacheMu.RLock()
+	sawOfficialKey := false
+	sawUpstreamKey := false
+	cacheLen := len(sanitizedCSSCache)
+	for k := range sanitizedCSSCache {
+		if strings.HasPrefix(k, "remote:official-default:static/remote-theme.css:") {
+			sawOfficialKey = true
+		}
+		if strings.HasPrefix(k, "remote:upstream-shared:mikus/uncached-style.css:") {
+			sawUpstreamKey = true
+		}
+	}
+	sanitizedCSSCacheMu.RUnlock()
+	if !sawOfficialKey || !sawUpstreamKey {
+		t.Fatalf("expected remote CSS cache keys populated: official=%v upstream=%v", sawOfficialKey, sawUpstreamKey)
+	}
+	if cacheLen > maxSanitizedCSSCacheEntries {
+		t.Fatalf("sanitizedCSSCache exceeded cap %d: len=%d", maxSanitizedCSSCacheEntries, cacheLen)
+	}
+
+	// 3. Cached /mikus/* serves even with stale theme override & offline upstream (0 extra remote hits).
+	mockSrv.Close()
+	rMikuCached, mikuCachedBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/mikus/uncached-style.css?theme=sao", "", nil)
+	if rMikuCached.StatusCode != http.StatusOK || strings.Contains(string(mikuCachedBody), "fonts.googleapis.com") {
+		t.Fatalf("cached /mikus/ offline serve failed: status=%d body=%q", rMikuCached.StatusCode, string(mikuCachedBody))
+	}
+}
