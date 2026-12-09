@@ -493,6 +493,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 }
 
 func ServeHeadless(ctx context.Context, deps *Deps, assets fs.FS, addr string) error {
+	prewarmFrontendAssets(assets)
 	if strings.TrimSpace(addr) == "" {
 		addr = "127.0.0.1:18490"
 	}

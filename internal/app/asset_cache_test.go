@@ -1,10 +1,15 @@
 package app
 
 import (
+	"context"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestAssetImmutableCacheControlHeaders(t *testing.T) {
@@ -57,5 +62,89 @@ func TestAssetImmutableCacheControlHeaders(t *testing.T) {
 	h.ServeHTTP(recRootFile, httptest.NewRequest(http.MethodGet, "/robots.txt", nil))
 	if recRootFile.Code != http.StatusOK || recRootFile.Header().Get("Cache-Control") != "" {
 		t.Fatalf("headless /robots.txt: code=%d cache=%q", recRootFile.Code, recRootFile.Header().Get("Cache-Control"))
+	}
+}
+
+type spyLazyFS struct {
+	inner     fstest.MapFS
+	once      sync.Once
+	loadCount atomic.Int32
+	loadedCh  chan struct{}
+}
+
+func newSpyLazyFS() *spyLazyFS {
+	return &spyLazyFS{
+		inner: fstest.MapFS{
+			"frontend/dist/index.html": {Data: []byte("<html><head></head><body>ok</body></html>")},
+		},
+		loadedCh: make(chan struct{}),
+	}
+}
+
+func (s *spyLazyFS) load() {
+	s.once.Do(func() {
+		s.loadCount.Add(1)
+		close(s.loadedCh)
+	})
+}
+
+func (s *spyLazyFS) Open(name string) (fs.File, error) {
+	s.load()
+	return s.inner.Open(name)
+}
+
+func (s *spyLazyFS) Stat(name string) (fs.FileInfo, error) {
+	s.load()
+	return s.inner.Stat(name)
+}
+
+func TestPrewarmFrontendAssets(t *testing.T) {
+	// nil fs must be a safe no-op.
+	prewarmFrontendAssets(nil)
+
+	spy := newSpyLazyFS()
+	prewarmFrontendAssets(spy)
+
+	// Concurrent Stat/Open while prewarm is running must be race-free and run load once.
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = fs.Stat(spy, "frontend/dist/index.html")
+		}()
+	}
+	wg.Wait()
+
+	select {
+	case <-spy.loadedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for async prewarm")
+	}
+	if got := spy.loadCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 lazy load, got %d", got)
+	}
+
+	// ServeHeadless triggers prewarm before any HTTP request is served.
+	headlessSpy := newSpyLazyFS()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- ServeHeadless(ctx, &Deps{}, headlessSpy, "127.0.0.1:0")
+	}()
+	select {
+	case <-headlessSpy.loadedCh:
+	case <-time.After(2 * time.Second):
+		cancel()
+		t.Fatal("ServeHeadless did not trigger async FrontendAssets prewarm")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ServeHeadless returned error: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ServeHeadless did not shut down cleanly")
 	}
 }

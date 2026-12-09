@@ -687,7 +687,20 @@ func withImmutableAssetCache(next http.Handler) http.Handler {
 	})
 }
 
+// prewarmFrontendAssets triggers lazy packed-asset decompression asynchronously
+// so LZMA1 unpack overlaps WebView2 COM initialization or HTTP server startup.
+// Never call from --smoke-exit.
+func prewarmFrontendAssets(assets fs.FS) {
+	if assets == nil {
+		return
+	}
+	go func() {
+		_, _ = fs.Stat(assets, "index.html")
+	}()
+}
+
 func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
+	prewarmFrontendAssets(assets)
 	webView2Path := strings.TrimSpace(deps.Paths.WebView2Dir)
 	if webView2Path == "" && strings.TrimSpace(deps.Paths.CacheDir) != "" {
 		webView2Path = filepath.Join(deps.Paths.CacheDir, "webview2")
