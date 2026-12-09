@@ -4,6 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { FlowWorkspace } from '@/features/flow/FlowWorkspace';
 import { VpsTreeSidebar } from '@/features/host/VpsTreeSidebar';
+import {
+  attachHostTerminal,
+  disconnectHostTerminal,
+  getOrCreateEntry,
+  handleSshDataFromWsOrEvent,
+  resetHostTerminal,
+} from '@/features/host/sshSessionPool';
 import { MonitorDashboard, resetCachedLocalPanelInfo } from '@/features/monitor/MonitorDashboard';
 import * as cfsmBridgeMod from '@/features/monitor/cfsmVirtualBridge';
 import { ProxyWorkbench } from '@/features/proxy/ProxyWorkbench';
@@ -12,6 +19,7 @@ import {
   HostsApi,
   ProbeApi,
   ProxyApi,
+  SshApi,
   SubscriptionsApi,
   type HostRecord,
   type ProxyLogEntry,
@@ -509,5 +517,147 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
       (c) => c[1] === 'proxy.sidebar.aria',
     ).length;
     expect(workbenchRootRenders).toBe(0);
+  });
+
+  it('R6: rAF-coalesces 50 SSH term.write bursts and 10 ResizeObserver fits into 1 call each, flushes on unmount/wake, and keeps 4KB disconnect tail', async () => {
+    const hostId = 'r6-coalesce-host';
+    resetHostTerminal(hostId);
+
+    let roCallback: ResizeObserverCallback | undefined;
+    const origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let rafSeq = 0;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafSeq += 1;
+      rafCallbacks.set(rafSeq, cb);
+      return rafSeq;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id: number) => {
+      rafCallbacks.delete(id);
+    });
+
+    try {
+      vi.spyOn(SshApi, 'openOrAttach').mockResolvedValue({
+        sessionId: 'pty_r6_1',
+        hostId,
+        hostName: 'R6-Host',
+        state: 'connected',
+        reused: false,
+        scrollback: '',
+        seq: 0,
+        cols: 100,
+        rows: 30,
+      });
+      vi.spyOn(SshApi, 'openWebSocket').mockReturnValue(null);
+      const resizeSpy = vi.spyOn(SshApi, 'resize').mockResolvedValue();
+      vi.spyOn(SshApi, 'closeSession').mockResolvedValue();
+
+      const entry = getOrCreateEntry(hostId);
+      const writeSpy = vi.fn();
+      const fitSpy = vi.fn();
+      const disposeSpy = vi.fn();
+      const fakeTerm = { cols: 100, rows: 30, options: {}, write: writeSpy, dispose: disposeSpy };
+      entry.term = fakeTerm as unknown as NonNullable<typeof entry.term>;
+      entry.fitAddon = { fit: fitSpy } as unknown as NonNullable<typeof entry.fitAddon>;
+
+      const mount = document.createElement('div');
+      const detach = await attachHostTerminal(hostId, mount, {
+        fontSize: 12,
+        scrollback: 5000,
+        mode: 'dark',
+      });
+      fitSpy.mockClear();
+
+      // 1. 50 rapid SSH chunks -> 1 single term.write call on rAF, rawTail synchronously accurate
+      for (let i = 1; i <= 50; i += 1) {
+        handleSshDataFromWsOrEvent(
+          {
+            type: 'data',
+            sessionId: 'pty_r6_1',
+            hostId,
+            data: `chunk-${i}\n`,
+            seq: i,
+          },
+          true,
+        );
+      }
+      expect(writeSpy).toHaveBeenCalledTimes(0);
+      expect(entry.rawTail).toContain('chunk-1\n');
+      expect(entry.rawTail).toContain('chunk-50\n');
+
+      for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+        rafCallbacks.delete(id);
+        cb(16);
+      }
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      expect(writeSpy.mock.calls[0][0]).toContain('chunk-1\n');
+      expect(writeSpy.mock.calls[0][0]).toContain('chunk-50\n');
+
+      // 2. 10 rapid ResizeObserver callbacks in 1 frame -> 1 fitAddon.fit + 1 resize RPC
+      fakeTerm.cols = 132;
+      fakeTerm.rows = 42;
+      for (let i = 0; i < 10; i += 1) {
+        roCallback?.([], {} as ResizeObserver);
+      }
+      expect(fitSpy).toHaveBeenCalledTimes(0);
+      for (const [id, cb] of Array.from(rafCallbacks.entries())) {
+        rafCallbacks.delete(id);
+        cb(32);
+      }
+      expect(fitSpy).toHaveBeenCalledTimes(1);
+      expect(resizeSpy).toHaveBeenCalledTimes(1);
+
+      // 3. While hidden -> chunks suspend until visibilitychange wake (synchronous flush)
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      handleSshDataFromWsOrEvent(
+        {
+          type: 'data',
+          sessionId: 'pty_r6_1',
+          hostId,
+          data: 'while-hidden-payload\n',
+          seq: 51,
+        },
+        true,
+      );
+      expect(writeSpy).toHaveBeenCalledTimes(1);
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(writeSpy).toHaveBeenCalledTimes(2);
+      expect(writeSpy.mock.calls[1][0]).toBe('while-hidden-payload\n');
+
+      // 4. Synchronous flush on detach/unmount -> zero lost writes
+      handleSshDataFromWsOrEvent(
+        {
+          type: 'data',
+          sessionId: 'pty_r6_1',
+          hostId,
+          data: 'before-unmount\n',
+          seq: 52,
+        },
+        true,
+      );
+      expect(writeSpy).toHaveBeenCalledTimes(2);
+      detach();
+      expect(writeSpy).toHaveBeenCalledTimes(3);
+      expect(writeSpy.mock.calls[2][0]).toBe('before-unmount\n');
+
+      // 5. Disconnect caps rawTail at 4KB and disposes term
+      entry.rawTail = 'X'.repeat(20_000);
+      await disconnectHostTerminal(hostId);
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+      expect(entry.rawTail.length).toBeLessThanOrEqual(4096);
+    } finally {
+      resetHostTerminal(hostId);
+      globalThis.ResizeObserver = origRO;
+    }
   });
 });

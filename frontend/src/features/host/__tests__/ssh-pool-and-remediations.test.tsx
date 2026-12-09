@@ -9,6 +9,7 @@ import { SshTerminalTab } from '@/features/host/SshTerminalTab';
 import {
   attachHostTerminal,
   disconnectHostTerminal,
+  flushPendingTerminalWork,
   getBroadcastHostGroup,
   getOrCreateEntry,
   getSelectionOrTail,
@@ -196,6 +197,7 @@ describe('Wave 2 Remediation Regression Tests', () => {
       roCallback?.([], {} as ResizeObserver);
       roCallback?.([], {} as ResizeObserver);
       roCallback?.([], {} as ResizeObserver);
+      flushPendingTerminalWork('ws-host-1');
       expect(mockWs.send).not.toHaveBeenCalled();
 
       // Dimension change to 120x40 fired multiple times -> exactly 1 resize frame sent
@@ -203,6 +205,7 @@ describe('Wave 2 Remediation Regression Tests', () => {
       fakeTerm.rows = 40;
       roCallback?.([], {} as ResizeObserver);
       roCallback?.([], {} as ResizeObserver);
+      flushPendingTerminalWork('ws-host-1');
       expect(mockWs.send).toHaveBeenCalledTimes(1);
       expect(mockWs.send).toHaveBeenCalledWith(JSON.stringify({ type: 'resize', cols: 120, rows: 40 }));
 
@@ -516,6 +519,7 @@ describe('Wave 2 Remediation Regression Tests', () => {
       fakeTerm.cols = 110;
       fakeTerm.rows = 32;
       roCallback?.([], {} as ResizeObserver);
+      flushPendingTerminalWork('ro-drop-host');
       await new Promise((r) => setTimeout(r, 20));
       expect(resizeSpy).toHaveBeenCalledTimes(1);
       expect(unhandledRejections).toHaveLength(0);

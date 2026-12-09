@@ -34,6 +34,206 @@ export interface HostTerminalEntry {
 const pool = new Map<string, HostTerminalEntry>();
 const MAX_RETIRED_SESSION_IDS = 512;
 const retiredSessionIds = new Set<string>();
+const RAW_TAIL_LIMIT = 32768;
+const DISCONNECT_TAIL_LIMIT = 4096;
+
+interface TerminalRuntimeBuffers {
+  rawTailChunks: string[];
+  rawTailHead: number;
+  rawTailChars: number;
+  rawTailCache: string | null;
+  pendingWriteChunks: string[];
+  writeRafId: number | null;
+  resizeRafId: number | null;
+  writeDirtyWhileHidden: boolean;
+  resizeDirtyWhileHidden: boolean;
+}
+
+const entryBuffers = new WeakMap<HostTerminalEntry, TerminalRuntimeBuffers>();
+let visibilityListenerBound = false;
+
+function getEntryBuffers(entry: HostTerminalEntry): TerminalRuntimeBuffers {
+  let buf = entryBuffers.get(entry);
+  if (!buf) {
+    buf = {
+      rawTailChunks: [],
+      rawTailHead: 0,
+      rawTailChars: 0,
+      rawTailCache: '',
+      pendingWriteChunks: [],
+      writeRafId: null,
+      resizeRafId: null,
+      writeDirtyWhileHidden: false,
+      resizeDirtyWhileHidden: false,
+    };
+    entryBuffers.set(entry, buf);
+  }
+  return buf;
+}
+
+function appendRawTailChunk(buf: TerminalRuntimeBuffers, text: string): void {
+  if (!text) return;
+  if (text.length >= RAW_TAIL_LIMIT) {
+    const sliced = text.slice(-RAW_TAIL_LIMIT);
+    buf.rawTailChunks = [sliced];
+    buf.rawTailHead = 0;
+    buf.rawTailChars = sliced.length;
+    buf.rawTailCache = sliced;
+    return;
+  }
+  buf.rawTailChunks.push(text);
+  buf.rawTailChars += text.length;
+  buf.rawTailCache = null;
+  while (
+    buf.rawTailChars > RAW_TAIL_LIMIT * 2 &&
+    buf.rawTailChunks.length - buf.rawTailHead > 1
+  ) {
+    const headLen = buf.rawTailChunks[buf.rawTailHead].length;
+    if (buf.rawTailChars - headLen < RAW_TAIL_LIMIT) break;
+    buf.rawTailChars -= headLen;
+    buf.rawTailHead += 1;
+  }
+  if (buf.rawTailHead >= 64) {
+    buf.rawTailChunks = buf.rawTailChunks.slice(buf.rawTailHead);
+    buf.rawTailHead = 0;
+  }
+}
+
+function materializeRawTail(buf: TerminalRuntimeBuffers): string {
+  if (buf.rawTailCache !== null) {
+    return buf.rawTailCache;
+  }
+  const activeChunks =
+    buf.rawTailHead === 0 ? buf.rawTailChunks : buf.rawTailChunks.slice(buf.rawTailHead);
+  let joined = activeChunks.length === 1 ? activeChunks[0] : activeChunks.join('');
+  if (joined.length > RAW_TAIL_LIMIT) {
+    joined = joined.slice(-RAW_TAIL_LIMIT);
+  }
+  buf.rawTailChunks = joined ? [joined] : [];
+  buf.rawTailHead = 0;
+  buf.rawTailChars = joined.length;
+  buf.rawTailCache = joined;
+  return joined;
+}
+
+function setRawTailValue(buf: TerminalRuntimeBuffers, value: string): void {
+  const clean = typeof value === 'string' ? value : '';
+  buf.rawTailChunks = clean ? [clean] : [];
+  buf.rawTailHead = 0;
+  buf.rawTailChars = clean.length;
+  buf.rawTailCache = clean;
+}
+
+function cancelRafHandle(id: number | null): void {
+  if (
+    id !== null &&
+    typeof window !== 'undefined' &&
+    typeof window.cancelAnimationFrame === 'function'
+  ) {
+    window.cancelAnimationFrame(id);
+  }
+}
+
+function ensurePoolVisibilityListener(): void {
+  if (
+    visibilityListenerBound ||
+    typeof document === 'undefined' ||
+    typeof document.addEventListener !== 'function'
+  ) {
+    return;
+  }
+  visibilityListenerBound = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    for (const entry of pool.values()) {
+      const buf = entryBuffers.get(entry);
+      if (!buf) continue;
+      if (buf.writeDirtyWhileHidden || buf.pendingWriteChunks.length > 0) {
+        flushPendingWrites(entry);
+      }
+      if (buf.resizeDirtyWhileHidden) {
+        buf.resizeDirtyWhileHidden = false;
+        syncTerminalSize(entry);
+      }
+    }
+  });
+}
+
+function flushPendingWrites(entry: HostTerminalEntry): void {
+  const buf = entryBuffers.get(entry);
+  if (!buf) return;
+  cancelRafHandle(buf.writeRafId);
+  buf.writeRafId = null;
+  buf.writeDirtyWhileHidden = false;
+  if (buf.pendingWriteChunks.length === 0) return;
+  const combined =
+    buf.pendingWriteChunks.length === 1
+      ? buf.pendingWriteChunks[0]
+      : buf.pendingWriteChunks.join('');
+  buf.pendingWriteChunks.length = 0;
+  if (entry.term) {
+    entry.term.write(combined);
+  } else if (entry.fallbackPre) {
+    entry.fallbackPre.textContent = materializeRawTail(buf);
+  }
+}
+
+function clearPendingWrites(entry: HostTerminalEntry): void {
+  const buf = entryBuffers.get(entry);
+  if (!buf) return;
+  cancelRafHandle(buf.writeRafId);
+  buf.writeRafId = null;
+  buf.writeDirtyWhileHidden = false;
+  buf.pendingWriteChunks.length = 0;
+}
+
+function cancelPendingResize(entry: HostTerminalEntry): void {
+  const buf = entryBuffers.get(entry);
+  if (!buf) return;
+  cancelRafHandle(buf.resizeRafId);
+  buf.resizeRafId = null;
+  buf.resizeDirtyWhileHidden = false;
+}
+
+function scheduleTerminalResize(entry: HostTerminalEntry): void {
+  if (!entry.fitAddon || !entry.term) return;
+  ensurePoolVisibilityListener();
+  const buf = getEntryBuffers(entry);
+  if (typeof document !== 'undefined' && document.hidden) {
+    buf.resizeDirtyWhileHidden = true;
+    return;
+  }
+  if (buf.resizeRafId !== null) return;
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    buf.resizeRafId = window.requestAnimationFrame(() => {
+      buf.resizeRafId = null;
+      syncTerminalSize(entry);
+    });
+  } else {
+    syncTerminalSize(entry);
+  }
+}
+
+/** Flush any rAF-coalesced SSH terminal writes and pending resize fits synchronously. */
+export function flushPendingTerminalWork(hostId?: string): void {
+  const targets: HostTerminalEntry[] = hostId
+    ? (() => {
+        const entry = pool.get(hostId);
+        return entry ? [entry] : [];
+      })()
+    : Array.from(pool.values());
+  for (const entry of targets) {
+    const buf = entryBuffers.get(entry);
+    if (!buf) continue;
+    if (buf.pendingWriteChunks.length > 0 || buf.writeRafId !== null) {
+      flushPendingWrites(entry);
+    }
+    if (buf.resizeRafId !== null || buf.resizeDirtyWhileHidden) {
+      cancelPendingResize(entry);
+      syncTerminalSize(entry);
+    }
+  }
+}
 
 let terminalEngineModules: TerminalEngineModules | null = null;
 let terminalEnginePromise: Promise<TerminalEngineModules> | null = null;
@@ -111,11 +311,27 @@ function notifyEntry(entry: HostTerminalEntry) {
 
 function appendTextToEntry(entry: HostTerminalEntry, text: string) {
   if (!text) return;
-  entry.rawTail = (entry.rawTail + text).slice(-32768);
-  if (entry.term) {
-    entry.term.write(text);
-  } else if (entry.fallbackPre) {
-    entry.fallbackPre.textContent = entry.rawTail;
+  const buf = getEntryBuffers(entry);
+  appendRawTailChunk(buf, text);
+  if (!entry.term && !entry.fallbackPre) {
+    return;
+  }
+  ensurePoolVisibilityListener();
+  buf.pendingWriteChunks.push(text);
+  if (typeof document !== 'undefined' && document.hidden) {
+    buf.writeDirtyWhileHidden = true;
+    return;
+  }
+  if (buf.writeRafId !== null) {
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    buf.writeRafId = window.requestAnimationFrame(() => {
+      buf.writeRafId = null;
+      flushPendingWrites(entry);
+    });
+  } else {
+    flushPendingWrites(entry);
   }
 }
 
@@ -226,7 +442,7 @@ export function getOrCreateEntry(hostId: string): HostTerminalEntry {
   if (!entry) {
     const innerEl = document.createElement('div');
     innerEl.className = 'h-full w-full min-h-[260px]';
-    entry = {
+    const rawEntry: HostTerminalEntry = {
       hostId,
       sessionId: '',
       connectToken: 0,
@@ -245,6 +461,18 @@ export function getOrCreateEntry(hostId: string): HostTerminalEntry {
       inputDrainPromise: null,
       listeners: new Set(),
     };
+    const buf = getEntryBuffers(rawEntry);
+    Object.defineProperty(rawEntry, 'rawTail', {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return materializeRawTail(buf);
+      },
+      set(val: string) {
+        setRawTailValue(buf, val);
+      },
+    });
+    entry = rawEntry;
     pool.set(hostId, entry);
   }
   return entry;
@@ -417,7 +645,7 @@ export async function attachHostTerminal(
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== 'undefined') {
     ro = new ResizeObserver(() => {
-      syncTerminalSize(entry);
+      scheduleTerminalResize(entry);
     });
     ro.observe(mountEl);
   }
@@ -427,6 +655,8 @@ export async function attachHostTerminal(
       entry.listeners.delete(opts.onState);
     }
     ro?.disconnect();
+    flushPendingWrites(entry);
+    cancelPendingResize(entry);
   };
 }
 
@@ -501,6 +731,8 @@ export function resetHostTerminal(hostId: string): void {
   removeHostFromBroadcastGroup(hostId);
   const entry = pool.get(hostId);
   if (!entry) return;
+  clearPendingWrites(entry);
+  cancelPendingResize(entry);
   entry.connectToken += 1;
   entry.visualInitPromise = null;
   if (entry.sessionId) {
@@ -607,6 +839,8 @@ export async function disconnectHostTerminal(hostId: string): Promise<void> {
   removeHostFromBroadcastGroup(hostId);
   const entry = pool.get(hostId);
   if (!entry) return;
+  clearPendingWrites(entry);
+  cancelPendingResize(entry);
   entry.connectToken += 1;
   const sid = entry.sessionId;
   if (sid) {
@@ -638,7 +872,7 @@ export async function disconnectHostTerminal(hostId: string): Promise<void> {
   entry.fallbackPre = null;
   entry.visualInitPromise = null;
   entry.innerEl.innerHTML = '';
-  entry.rawTail = entry.rawTail.slice(-4096);
+  entry.rawTail = entry.rawTail.slice(-DISCONNECT_TAIL_LIMIT);
   notifyEntry(entry);
   if (sid) {
     try {
@@ -690,6 +924,7 @@ function syncTerminalSize(entry: HostTerminalEntry): void {
 export function fitHostTerminal(hostId: string): void {
   const entry = pool.get(hostId);
   if (!entry) return;
+  cancelPendingResize(entry);
   syncTerminalSize(entry);
 }
 
