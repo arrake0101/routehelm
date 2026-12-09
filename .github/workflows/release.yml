@@ -78,7 +78,8 @@ jobs:
           ### 预编译安装包说明
           - **Windows (x64)**：
             - \`RouteHelm_${VERSION}_x64-setup.exe\` — NSIS 标准安装向导（卸载默认保留用户 \`data/\` 目录）
-            - \`RouteHelm_${VERSION}_x64-portable.zip\` — 免安装绿色便携包（内置 \`portable.flag\`，亦供 Scoop 使用）
+            - \`RouteHelm_${VERSION}_x64-portable.zip\` — 免安装绿色便携包（内置 \`portable.flag\`，Windows 资源管理器直接解压）
+            - \`RouteHelm_${VERSION}_x64-portable.7z\` — 超紧凑 BCJ2+LZMA 便携包（内置 \`portable.flag\`，供 Scoop 与 7-Zip 使用）
           - **macOS（已完成深度 Ad-hoc 签名密封）**：
             - \`RouteHelm_${VERSION}_aarch64.dmg\` — Apple Silicon (M1 ~ M4)
             - \`RouteHelm_${VERSION}_x64.dmg\` — Intel Mac
@@ -358,16 +359,30 @@ jobs:
           if (Test-Path "LICENSE") {
             Copy-Item "LICENSE" -Destination "$stageDir/LICENSE"
           }
+          $sevenZip = ""
+          $sevenZipCmd = Get-Command 7z -ErrorAction SilentlyContinue
+          if ($sevenZipCmd) {
+            $sevenZip = $sevenZipCmd.Source
+          } elseif (Test-Path "C:\Program Files\7-Zip\7z.exe") {
+            $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          }
+
           $zipName = "RouteHelm_${env:VERSION}_x64-portable.zip"
-          Remove-Item -Force -ErrorAction SilentlyContinue $zipName
-          if (Get-Command 7z -ErrorAction SilentlyContinue) {
-            7z a -tzip -mx=9 -mfb=258 -mpass=15 $zipName "$stageDir/*"
+          $sevenZipName = "RouteHelm_${env:VERSION}_x64-portable.7z"
+          Remove-Item -Force -ErrorAction SilentlyContinue $zipName, $sevenZipName
+          $uploadAssets = @($nsisName, $zipName)
+          if ($sevenZip) {
+            & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zipName "$stageDir/*"
             if ($LASTEXITCODE -ne 0) { throw "7z portable zip creation failed!" }
+            & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $sevenZipName "$stageDir/*"
+            if ($LASTEXITCODE -ne 0) { throw "7z portable BCJ2 7z creation failed!" }
+            $uploadAssets += $sevenZipName
           } else {
             Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
           }
 
-          gh release upload "$env:TAG" $nsisName $zipName --clobber --repo "${env:GITHUB_REPOSITORY}"
+          gh release upload "$env:TAG" @uploadAssets --clobber --repo "${env:GITHUB_REPOSITORY}"
+          if ($LASTEXITCODE -ne 0) { throw "gh release upload failed!" }
 
       - name: Build, deep ad-hoc sign & upload macOS Apps, tar.gz & DMGs (aarch64 + x64)
         if: runner.os == 'macOS'
@@ -759,21 +774,35 @@ jobs:
             --dir pm-assets \
             --repo "${GITHUB_REPOSITORY}"
 
+          WIN_7Z="RouteHelm_${VERSION}_x64-portable.7z"
           WIN_ZIP="RouteHelm_${VERSION}_x64-portable.zip"
           MAC_ARM="RouteHelm_${VERSION}_aarch64.dmg"
           MAC_X64="RouteHelm_${VERSION}_x64.dmg"
 
-          HASH_WIN="$(awk -v f="$WIN_ZIP" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
+          HASH_WIN_7Z="$(awk -v f="$WIN_7Z" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
+          HASH_WIN_ZIP="$(awk -v f="$WIN_ZIP" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
           HASH_ARM="$(awk -v f="$MAC_ARM" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
           HASH_X64="$(awk -v f="$MAC_X64" '$2 == f || $2 == "*"f {print $1}' pm-assets/SHA256SUMS.txt | head -n1)"
 
-          export HASH_WIN HASH_ARM HASH_X64
+          if [ -n "$HASH_WIN_7Z" ]; then
+            SCOOP_ASSET="$WIN_7Z"
+            SCOOP_EXT="7z"
+            HASH_WIN="$HASH_WIN_7Z"
+          else
+            SCOOP_ASSET="$WIN_ZIP"
+            SCOOP_EXT="zip"
+            HASH_WIN="$HASH_WIN_ZIP"
+          fi
+
+          export SCOOP_ASSET SCOOP_EXT HASH_WIN HASH_WIN_7Z HASH_WIN_ZIP HASH_ARM HASH_X64
 
           python3 - <<'PY'
           import json, os, textwrap
 
           repo = os.environ["GITHUB_REPOSITORY"]
           ver = os.environ["VERSION"]
+          scoop_asset = os.environ["SCOOP_ASSET"]
+          scoop_ext = os.environ["SCOOP_EXT"]
           h_win = os.environ.get("HASH_WIN", "")
           h_arm = os.environ.get("HASH_ARM", "")
           h_x64 = os.environ.get("HASH_X64", "")
@@ -785,7 +814,7 @@ jobs:
               "license": "MIT",
               "architecture": {
                   "64bit": {
-                      "url": f"https://github.com/{repo}/releases/download/v{ver}/RouteHelm_{ver}_x64-portable.zip",
+                      "url": f"https://github.com/{repo}/releases/download/v{ver}/{scoop_asset}",
                       "hash": h_win,
                   }
               },
@@ -796,9 +825,12 @@ jobs:
               "autoupdate": {
                   "architecture": {
                       "64bit": {
-                          "url": f"https://github.com/{repo}/releases/download/v$version/RouteHelm_$version_x64-portable.zip"
+                          "url": f"https://github.com/{repo}/releases/download/v$version/RouteHelm_$version_x64-portable.{scoop_ext}"
                       }
-                  }
+                  },
+                  "hash": {
+                      "url": "$baseurl/SHA256SUMS.txt"
+                  },
               },
           }
           with open("routehelm.scoop.json", "w", encoding="utf-8") as f:
@@ -845,7 +877,13 @@ jobs:
 
           {
             echo "### Package Manager Manifests for v${VERSION}"
-            echo "- Windows Portable SHA256: \`${HASH_WIN}\`"
+            echo "- Scoop Archive: \`${SCOOP_ASSET}\` (SHA256: \`${HASH_WIN}\`)"
+            if [ -n "${HASH_WIN_ZIP}" ]; then
+              echo "- Windows Portable ZIP SHA256: \`${HASH_WIN_ZIP}\`"
+            fi
+            if [ -n "${HASH_WIN_7Z}" ]; then
+              echo "- Windows Portable 7Z SHA256: \`${HASH_WIN_7Z}\`"
+            fi
             echo "- macOS ARM64 DMG SHA256: \`${HASH_ARM}\`"
             echo "- macOS x64 DMG SHA256: \`${HASH_X64}\`"
           } >> "$GITHUB_STEP_SUMMARY"
