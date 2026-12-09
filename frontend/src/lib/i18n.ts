@@ -14,8 +14,13 @@ const CJK_RE = /[\u4e00-\u9fff\u3400-\u4dbf]/;
 export const LOCALE_STORAGE_KEY = 'rh-locale';
 
 const catalogs: Record<string, Record<string, string>> = {
-  'zh-CN': { ...zhCN },
+  'zh-CN': zhCN,
 };
+
+let catalogVersion = 0;
+let cachedAutoNav = '';
+let cachedAutoVersion = -1;
+let cachedAutoLocale = 'zh-CN';
 
 let enUSLoadPromise: Promise<Record<string, string>> | null = null;
 
@@ -53,6 +58,7 @@ export function persistLocaleHint(setting?: string): void {
 }
 
 export function registerExternalLocale(code: string, pack: Record<string, string>): void {
+  catalogVersion += 1;
   if (code === 'en-US') {
     catalogs['en-US'] = { ...pack };
     return;
@@ -62,20 +68,30 @@ export function registerExternalLocale(code: string, pack: Record<string, string
 }
 
 export function resolveEffectiveLocale(setting: string): string {
+  if (setting === 'zh-CN' || setting === 'en-US') return setting;
   if (!setting || setting === 'auto') {
     const nav = typeof navigator !== 'undefined' ? navigator.language : 'zh-CN';
+    if (nav === cachedAutoNav && catalogVersion === cachedAutoVersion) {
+      return cachedAutoLocale;
+    }
     const navLower = nav.toLowerCase();
     const keys = Object.keys(catalogs);
     const exact = keys.find((k) => k.toLowerCase() === navLower);
-    if (exact) return exact;
-    const prefix = navLower.split('-')[0];
-    if (prefix) {
-      const prefixMatch = keys.find((k) => k.toLowerCase().split('-')[0] === prefix);
-      if (prefixMatch) return prefixMatch;
+    let resolved: string;
+    if (exact) {
+      resolved = exact;
+    } else {
+      const prefix = navLower.split('-')[0];
+      const prefixMatch = prefix
+        ? keys.find((k) => k.toLowerCase().split('-')[0] === prefix)
+        : undefined;
+      resolved = prefixMatch ?? (navLower.startsWith('zh') ? 'zh-CN' : 'en-US');
     }
-    return navLower.startsWith('zh') ? 'zh-CN' : 'en-US';
+    cachedAutoNav = nav;
+    cachedAutoVersion = catalogVersion;
+    cachedAutoLocale = resolved;
+    return resolved;
   }
-  if (setting === 'zh-CN' || setting === 'en-US') return setting;
   if (catalogs[setting]) return setting;
   if (setting.toLowerCase().startsWith('zh')) return 'zh-CN';
   return 'en-US';
@@ -99,7 +115,8 @@ export async function ensureLocaleLoaded(setting?: string): Promise<Record<strin
     if (!enUSLoadPromise) {
       enUSLoadPromise = import('./locales/en-US')
         .then((mod) => {
-          catalogs['en-US'] = { ...mod.enUS };
+          catalogs['en-US'] = mod.enUS;
+          catalogVersion += 1;
           return catalogs['en-US'];
         })
         .catch((err) => {
@@ -118,16 +135,21 @@ export function translate(
   vars?: Record<string, string | number>,
   overrideCatalog?: Record<string, string>,
 ): string {
-  const resolved = resolveEffectiveLocale(locale);
+  const resolved =
+    locale === 'zh-CN' || locale === 'en-US'
+      ? locale
+      : resolveEffectiveLocale(locale);
   let val =
-    overrideCatalog?.[key] ??
+    (overrideCatalog ? overrideCatalog[key] : undefined) ??
     catalogs[resolved]?.[key] ??
     catalogs['en-US']?.[key] ??
     zhCN[key] ??
     key;
   if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      val = val.replaceAll(`{{${k}}}`, String(v));
+    for (const k in vars) {
+      if (Object.prototype.hasOwnProperty.call(vars, k)) {
+        val = val.replaceAll(`{{${k}}}`, String(vars[k]));
+      }
     }
   }
   return val;

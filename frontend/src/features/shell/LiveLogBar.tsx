@@ -2,7 +2,7 @@ import { BotIcon, ChevronDownIcon, ChevronUpIcon, TerminalIcon } from 'lucide-re
 import type * as React from 'react';
 import { memo, useMemo, useState } from 'react';
 import { Badge, Button, Input } from '@/components/ui';
-import type { LogEntry } from '@/lib/bridge';
+import type { LogEntry } from '@/lib/bridge/types';
 import { stripCjkInMono, translate } from '@/lib/i18n';
 import { useLiveLogs } from '@/lib/runtime-stores';
 
@@ -22,6 +22,8 @@ const CATEGORIES: Array<{ id: string; labelKey: string }> = [
   { id: 'alert', labelKey: 'core.shell.logbar.alert' },
 ];
 
+const EMPTY_LOGS: LogEntry[] = [];
+
 function LiveLogBarImpl({
   expanded,
   logs: logsProp,
@@ -34,12 +36,19 @@ function LiveLogBarImpl({
   const [query, setQuery] = useState('');
   const t = (k: string) => translate(locale, k);
 
-  const alertCount = useMemo(
-    () => logs.filter((l) => l.level === 'warn' || l.level === 'error' || l.category === 'alert').length,
-    [logs],
-  );
+  const alertCount = useMemo(() => {
+    let count = 0;
+    for (let i = 0; i < logs.length; i++) {
+      const l = logs[i];
+      if (l.level === 'warn' || l.level === 'error' || l.category === 'alert') {
+        count += 1;
+      }
+    }
+    return count;
+  }, [logs]);
 
   const filtered = useMemo(() => {
+    if (!expanded) return EMPTY_LOGS;
     const q = query.trim().toLowerCase();
     return logs.filter((entry) => {
       if (category !== 'all' && entry.category !== category) return false;
@@ -48,14 +57,19 @@ function LiveLogBarImpl({
       }
       return true;
     });
-  }, [logs, category, query]);
+  }, [expanded, logs, category, query]);
 
   const latest = logs[logs.length - 1];
-  const latestLine = latest
-    ? stripCjkInMono(`[${latest.timestamp.slice(11, 19)}] ${latest.source}: ${latest.message}`)
-    : '[00:00:00] system: RouteHelm ready';
+  const latestLine = useMemo(
+    () =>
+      latest
+        ? stripCjkInMono(`[${latest.timestamp.slice(11, 19)}] ${latest.source}: ${latest.message}`)
+        : '[00:00:00] system: RouteHelm ready',
+    [latest],
+  );
 
   const filteredSummary = useMemo(() => {
+    if (!expanded) return '';
     if (filtered.length === 0) return latestLine;
     return filtered
       .slice(-10)
@@ -65,7 +79,7 @@ function LiveLogBarImpl({
         ),
       )
       .join('\n');
-  }, [filtered, latestLine]);
+  }, [expanded, filtered, latestLine]);
 
   if (!expanded) {
     return (
