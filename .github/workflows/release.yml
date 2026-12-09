@@ -267,24 +267,54 @@ jobs:
           VERSION: ${{ needs.prepare-release.outputs.version }}
           WIN_VERSION: ${{ needs.prepare-release.outputs.win_version }}
           EXTRA_LDFLAGS: ${{ steps.ldflags.outputs.extra }}
-          CGO_ENABLED: "0"
+          CGO_ENABLED: "1"
+          CGO_CFLAGS: "-Os"
           GOOS: windows
           GOARCH: amd64
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path bin, bin/bin | Out-Null
 
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            foreach ($cand in @("C:\msys64\mingw64\bin", "C:\ProgramData\chocolatey\bin", "C:\mingw64\bin")) {
+              if (Test-Path (Join-Path $cand "gcc.exe")) {
+                $env:Path = "$cand;$env:Path"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            throw "MinGW gcc not found on PATH for Windows CGO SQLite release build"
+          }
+          gcc --version | Select-Object -First 1
+
           Push-Location build
           wails3 generate syso -arch amd64 -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/routehelm/wails_windows_amd64.syso
           if ($LASTEXITCODE -ne 0) { throw "wails3 generate syso failed!" }
           Pop-Location
 
-          go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui ${env:EXTRA_LDFLAGS}" -o bin/routehelm.exe ./cmd/routehelm
-          if ($LASTEXITCODE -ne 0) { throw "go build routehelm.exe failed!" }
-          Remove-Item -Force -ErrorAction SilentlyContinue cmd/routehelm/*.syso
+          try {
+            go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui -extldflags '-static' ${env:EXTRA_LDFLAGS}" -o bin/routehelm.exe ./cmd/routehelm
+            if ($LASTEXITCODE -ne 0) { throw "go build routehelm.exe failed!" }
+          } finally {
+            Remove-Item -Force -ErrorAction SilentlyContinue cmd/routehelm/*.syso
+          }
 
-          go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s ${env:EXTRA_LDFLAGS}" -o bin/bin/routehelm-service.exe ./cmd/routehelm-service
-          if ($LASTEXITCODE -ne 0) { throw "go build routehelm-service.exe failed!" }
+          if (Get-Command objdump -ErrorAction SilentlyContinue) {
+            $dlls = objdump -p bin/routehelm.exe | Select-String "DLL Name:"
+            if ($dlls -match "libgcc|libwinpthread|libstdc\+\+") {
+              throw "Unexpected MinGW runtime DLL dependency in static CGO build: $dlls"
+            }
+          }
+
+          $prevCgo = $env:CGO_ENABLED
+          try {
+            $env:CGO_ENABLED = "0"
+            go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s ${env:EXTRA_LDFLAGS}" -o bin/bin/routehelm-service.exe ./cmd/routehelm-service
+            if ($LASTEXITCODE -ne 0) { throw "go build routehelm-service.exe failed!" }
+          } finally {
+            $env:CGO_ENABLED = $prevCgo
+          }
 
           node scripts/fetch-bundled-singbox.mjs --os windows --arch amd64 --out bin/bin
           if ($LASTEXITCODE -ne 0) { throw "fetch-bundled-singbox.mjs failed!" }
@@ -360,11 +390,11 @@ jobs:
             mkdir -p "$OUT_DIR/bin"
 
             export GOARCH="${TARGET_GOARCH}"
-            export CGO_CFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
+            export CGO_CFLAGS="-Os -arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
             export CGO_CXXFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
             export CGO_LDFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
 
-            go build -tags "production,release" -trimpath -buildvcs=false \
+            go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false \
               -ldflags="-w -s ${EXTRA_LDFLAGS}" \
               -o "${OUT_DIR}/routehelm" ./cmd/routehelm
 
@@ -455,13 +485,14 @@ jobs:
           GOOS: linux
           GOARCH: amd64
           CGO_ENABLED: "1"
+          CGO_CFLAGS: "-Os"
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           set -euo pipefail
           REPO_ROOT="${PWD}"
           mkdir -p bin bin/bin
 
-          go build -tags "production,release" -trimpath -buildvcs=false \
+          go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false \
             -ldflags="-w -s ${EXTRA_LDFLAGS}" \
             -o bin/routehelm ./cmd/routehelm
 

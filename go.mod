@@ -7,6 +7,7 @@ ignore ./frontend/node_modules
 require (
 	github.com/coder/websocket v1.8.14
 	github.com/google/uuid v1.6.0
+	github.com/mattn/go-sqlite3 v1.14.53
 	github.com/pkg/sftp v1.13.1
 	github.com/ulikunitz/xz v0.5.15
 	github.com/wailsapp/wails/v3 v3.1.0

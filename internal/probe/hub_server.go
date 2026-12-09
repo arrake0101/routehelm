@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	_ "modernc.org/sqlite"
 )
 
 const (
