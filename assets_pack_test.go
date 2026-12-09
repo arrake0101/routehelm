@@ -284,11 +284,18 @@ func TestLazyPackedFS_ByteIdenticalRoundTrip(t *testing.T) {
 		if d.Name() == ".gitkeep" {
 			return nil
 		}
+		rel := filepath.ToSlash(p)
+		// Standalone mock chunks stay in frontend/dist for `spec ui-check` / browser
+		// preview, but emitPackedEmbedBundlePlugin intentionally omits them from the
+		// embedded production pack.
+		if strings.HasPrefix(rel, "frontend/dist/assets/standalone-") && strings.HasSuffix(rel, ".js") && !strings.Contains(strings.TrimPrefix(rel, "frontend/dist/assets/"), "/") {
+			return nil
+		}
 		data, rerr := os.ReadFile(p)
 		if rerr != nil {
 			return rerr
 		}
-		distFiles[filepath.ToSlash(p)] = data
+		distFiles[rel] = data
 		return nil
 	})
 	if len(distFiles) == 0 {
@@ -302,8 +309,13 @@ func TestLazyPackedFS_ByteIdenticalRoundTrip(t *testing.T) {
 	if err := pfs.load(); err != nil {
 		t.Fatalf("load %s: %v", packFile, err)
 	}
+	for rel := range pfs.files {
+		if strings.HasPrefix(rel, "frontend/dist/assets/standalone-") && strings.HasSuffix(rel, ".js") {
+			t.Fatalf("standalone-only chunk leaked into embedded pack: %s", rel)
+		}
+	}
 	if len(pfs.files) != len(distFiles) {
-		t.Fatalf("disk pack file count %d != frontend/dist count %d", len(pfs.files), len(distFiles))
+		t.Fatalf("disk pack file count %d != expected non-standalone frontend/dist count %d", len(pfs.files), len(distFiles))
 	}
 	for rel, want := range distFiles {
 		got, err := fs.ReadFile(pfs, rel)
