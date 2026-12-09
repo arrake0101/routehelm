@@ -10,13 +10,14 @@ import (
 	"io"
 	"io/fs"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/ulikunitz/xz/lzma"
+
+	"routehelm/internal/lazyre"
 )
 
 const (
@@ -35,7 +36,7 @@ var embeddedBundle string
 //go:embed manifest.json
 var embeddedManifest []byte
 
-var reSafeThemeID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+var reSafeThemeID = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{0,63}$`}
 
 type UpstreamPanelInfo struct {
 	Repo    string `json:"repo"`

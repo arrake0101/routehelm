@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +28,7 @@ import (
 	"github.com/coder/websocket"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/probe/cfsmassets"
 	"routehelm/internal/store"
 )
@@ -38,22 +38,25 @@ const (
 	cfsmTokenQueryName  = "rh_tok"
 	cfsmDefaultTitle    = "Cloudflare Server Monitor"
 	cfsmOnlineWindowMs  = 5 * 60 * 1000
-	cfsmMaxWSClients    = 32
-	cfsmMaxSubscribeIDs = 500
+	cfsmMaxWSClients            = 32
+	cfsmMaxSubscribeIDs         = 500
+	maxSanitizedCSSCacheEntries = 64
 )
 
 var (
-	reStripCSPMeta               = regexp.MustCompile(`(?is)<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*`)
-	reStripExternalFontLinks     = regexp.MustCompile(`(?is)<link\b[^>]*href\s*=\s*["']https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'][^>]*>\s*`)
-	reStripExternalCSSFontImport = regexp.MustCompile(`(?is)@import\s*(?:url\(\s*(?:"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*'|https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)\s]+)\s*\)|"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*')\s*;?`)
-	reHashedAssetName            = regexp.MustCompile(`(?i)-[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf|svg|png|webp|jpg|jpeg)$`)
-	reTitleTag                   = regexp.MustCompile(`(?is)<title>.*?</title>`)
-	reApiBaseMetaTag             = regexp.MustCompile(`(?is)<meta\b[^>]*\bname\s*=\s*["']apiBase["'][^>]*>`)
-	reThemeAssetAttr             = regexp.MustCompile(`(?i)\b(src|href)=(["'])\.?/?(assets|static)/`)
-	reHeadOpenTag                = regexp.MustCompile(`(?i)<head\b[^>]*>`)
-	reHeadCloseTag               = regexp.MustCompile(`(?i)</head>`)
-	reSafeLocalTheme             = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	sanitizedCSSCache            sync.Map
+	reStripCSPMeta               = lazyre.Regexp{Pattern: `(?is)<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*`}
+	reStripExternalFontLinks     = lazyre.Regexp{Pattern: `(?is)<link\b[^>]*href\s*=\s*["']https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'][^>]*>\s*`}
+	reStripExternalCSSFontImport = lazyre.Regexp{Pattern: `(?is)@import\s*(?:url\(\s*(?:"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*'|https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)\s]+)\s*\)|"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*')\s*;?`}
+	reHashedAssetName            = lazyre.Regexp{Pattern: `(?i)-[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf|svg|png|webp|jpg|jpeg)$`}
+	reTitleTag                   = lazyre.Regexp{Pattern: `(?is)<title>.*?</title>`}
+	reApiBaseMetaTag             = lazyre.Regexp{Pattern: `(?is)<meta\b[^>]*\bname\s*=\s*["']apiBase["'][^>]*>`}
+	reThemeAssetAttr             = lazyre.Regexp{Pattern: `(?i)\b(src|href)=(["'])\.?/?(assets|static)/`}
+	reHeadOpenTag                = lazyre.Regexp{Pattern: `(?i)<head\b[^>]*>`}
+	reHeadCloseTag               = lazyre.Regexp{Pattern: `(?i)</head>`}
+	reSafeLocalTheme             = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{0,63}$`}
+	sanitizedCSSCacheMu          sync.RWMutex
+	sanitizedCSSCache            = make(map[string][]byte)
+	sanitizedCSSCacheOrder       []string
 	cfsmLocalPushDebounceNanos   atomic.Int64
 	cfsmAllowedHours             = []float64{0.167, 0.5, 1, 6, 12, 24, 48, 96, 168}
 	regionNameToISO2  = map[string]string{
@@ -1471,13 +1474,26 @@ func sanitizeLocalCSSBytes(cacheKey string, data []byte, contentType string) []b
 		return data
 	}
 	if cacheKey != "" {
-		if cached, ok := sanitizedCSSCache.Load(cacheKey); ok {
-			return cached.([]byte)
+		sanitizedCSSCacheMu.RLock()
+		cached, ok := sanitizedCSSCache[cacheKey]
+		sanitizedCSSCacheMu.RUnlock()
+		if ok {
+			return cached
 		}
 	}
 	cleaned := reStripExternalCSSFontImport.ReplaceAll(data, nil)
 	if cacheKey != "" {
-		sanitizedCSSCache.Store(cacheKey, cleaned)
+		sanitizedCSSCacheMu.Lock()
+		if _, exists := sanitizedCSSCache[cacheKey]; !exists {
+			for len(sanitizedCSSCache) >= maxSanitizedCSSCacheEntries && len(sanitizedCSSCacheOrder) > 0 {
+				oldest := sanitizedCSSCacheOrder[0]
+				sanitizedCSSCacheOrder = sanitizedCSSCacheOrder[1:]
+				delete(sanitizedCSSCache, oldest)
+			}
+			sanitizedCSSCacheOrder = append(sanitizedCSSCacheOrder, cacheKey)
+		}
+		sanitizedCSSCache[cacheKey] = cleaned
+		sanitizedCSSCacheMu.Unlock()
 	}
 	return cleaned
 }

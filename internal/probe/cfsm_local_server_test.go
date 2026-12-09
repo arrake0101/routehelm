@@ -2396,3 +2396,21 @@ func TestCFSMLocalServer_OfflineMigrationFallbackToBundledSAO(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizedCSSCacheBounded(t *testing.T) {
+	css := []byte(`@import url("https://fonts.googleapis.com/css2?family=Inter"); body { color: #111; }`)
+	for i := 0; i < maxSanitizedCSSCacheEntries+32; i++ {
+		key := fmt.Sprintf("test-bounded-css-%d", i)
+		out := sanitizeLocalCSSBytes(key, css, "text/css; charset=utf-8")
+		if strings.Contains(string(out), "fonts.googleapis.com") || !strings.Contains(string(out), "body { color: #111; }") {
+			t.Fatalf("unexpected sanitized CSS output: %q", string(out))
+		}
+	}
+	sanitizedCSSCacheMu.RLock()
+	gotLen := len(sanitizedCSSCache)
+	gotOrder := len(sanitizedCSSCacheOrder)
+	sanitizedCSSCacheMu.RUnlock()
+	if gotLen > maxSanitizedCSSCacheEntries || gotOrder > maxSanitizedCSSCacheEntries {
+		t.Fatalf("sanitizedCSSCache exceeded cap %d: map=%d order=%d", maxSanitizedCSSCacheEntries, gotLen, gotOrder)
+	}
+}
