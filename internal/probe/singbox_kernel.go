@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,8 @@ const (
 	maxManagedSingBoxArchiveBytes      = 80 << 20  // 80 MiB safety cap
 	maxManagedSingBoxBinaryBytes       = 128 << 20 // 128 MiB safety cap
 	maxGitHubReleaseAPIBytes           = 4 << 20   // 4 MiB safety cap for GitHub release JSON
+	MinCompatibleSingBoxMajor          = 1
+	MinCompatibleSingBoxMinor          = 12
 )
 
 var (
@@ -44,7 +47,9 @@ var (
 	ErrManagedSingBoxMissing = errors.New("managed sing-box binary not installed")
 
 	errChecksumManifestNotFound    = errors.New("checksum manifest not found (HTTP 404)")
+	errChecksumManifestUnreachable = errors.New("checksum manifest unreachable")
 	errGitHubReleaseAPIUnreachable = errors.New("github release API unreachable")
+	errSingBoxSHA256Mismatch       = errors.New("sing-box SHA-256 mismatch")
 )
 
 // pinnedOfficialSingBoxSHA256 holds verified SHA-256 archive digests from the official
@@ -266,10 +271,54 @@ type ManagedSingBoxInfo struct {
 
 // DownloadManagedSingBoxOptions configures managed sing-box download, mirror proxy, and progress reporting.
 type DownloadManagedSingBoxOptions struct {
-	DataDir    string
-	Version    string
-	MirrorURL  string
-	ProgressFn func(downloaded, total int64)
+	DataDir            string
+	Version            string
+	MirrorURL          string
+	FallbackMirrorURLs []string
+	ProgressFn         func(downloaded, total int64)
+}
+
+// EnsureManagedSingBoxOptions configures Slim-install on-demand sing-box detection and download.
+type EnsureManagedSingBoxOptions struct {
+	DataDir            string
+	CustomPath         string
+	Version            string
+	MirrorURL          string
+	FallbackMirrorURLs []string
+	ProgressFn         func(downloaded, total int64)
+}
+
+func parseSingBoxMajorMinor(raw string) (major, minor int, ok bool) {
+	s := strings.TrimSpace(raw)
+	if len(s) > 0 && (s[0] == 'v' || s[0] == 'V') {
+		s = s[1:]
+	}
+	if idx := strings.IndexAny(s, " -+"); idx >= 0 {
+		s = s[:idx]
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	maj, err := strconv.Atoi(parts[0])
+	if err != nil || maj < 0 {
+		return 0, 0, false
+	}
+	min, err := strconv.Atoi(parts[1])
+	if err != nil || min < 0 {
+		return 0, 0, false
+	}
+	return maj, min, true
+}
+
+// IsCompatibleSingBoxVersion reports whether ver is a sing-box >= 1.12.0 release
+// compatible with RouteHelm's strict sing-box 1.12+ / 1.14+ schema.
+func IsCompatibleSingBoxVersion(version string) bool {
+	major, minor, ok := parseSingBoxMajorMinor(version)
+	if !ok {
+		return false
+	}
+	return major > MinCompatibleSingBoxMajor || (major == MinCompatibleSingBoxMajor && minor >= MinCompatibleSingBoxMinor)
 }
 
 func singBoxBinaryName() string {
@@ -380,6 +429,13 @@ func managedSingBoxStatusOpts(dataDir, customPath string, needVersion, needSHA b
 		}
 	}
 	ver, sum := cachedSingBoxBinaryMetadataOpts(binPath, needVersion, needSHA)
+	if src == "path" && needVersion && ver != "" && !IsCompatibleSingBoxVersion(ver) {
+		return ManagedSingBoxInfo{
+			Installed:    false,
+			ExpectedPath: expected,
+			Source:       "missing",
+		}
+	}
 	return ManagedSingBoxInfo{
 		Installed:    true,
 		Path:         binPath,
@@ -462,6 +518,50 @@ func computeFileSHA256(filePath string) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
+// EnsureManagedSingBox resolves an existing usable sing-box binary or, on Slim installs
+// lacking a bundled/managed binary (or when PATH only has an incompatible < 1.12 binary),
+// downloads the official SHA-256 verified release into <DataDir>/workspace/bin/.
+func EnsureManagedSingBox(ctx context.Context, opts EnsureManagedSingBoxOptions) (ManagedSingBoxInfo, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	expected := ManagedSingBoxPath(opts.DataDir)
+	binPath, src := ResolveSingBoxBinary(opts.DataDir, opts.CustomPath)
+	if binPath != "" {
+		switch src {
+		case "env", "custom", "managed", "bundled":
+			ver, sum := cachedSingBoxBinaryMetadataOpts(binPath, true, true)
+			return ManagedSingBoxInfo{
+				Installed:    true,
+				Path:         binPath,
+				ExpectedPath: expected,
+				Source:       src,
+				Version:      ver,
+				SHA256:       sum,
+			}, nil
+		case "path":
+			ver, sum := cachedSingBoxBinaryMetadataOpts(binPath, true, true)
+			if ver != "" && IsCompatibleSingBoxVersion(ver) {
+				return ManagedSingBoxInfo{
+					Installed:    true,
+					Path:         binPath,
+					ExpectedPath: expected,
+					Source:       "path",
+					Version:      ver,
+					SHA256:       sum,
+				}, nil
+			}
+		}
+	}
+	return DownloadManagedSingBoxWithOptions(ctx, DownloadManagedSingBoxOptions{
+		DataDir:            opts.DataDir,
+		Version:            opts.Version,
+		MirrorURL:          opts.MirrorURL,
+		FallbackMirrorURLs: opts.FallbackMirrorURLs,
+		ProgressFn:         opts.ProgressFn,
+	})
+}
+
 // DownloadManagedSingBox downloads the official SagerNet/sing-box release archive for the current OS/arch,
 // verifies its SHA-256 digest against the release checksums asset, and atomically installs it into
 // <dataDir>/workspace/bin/sing-box(.exe).
@@ -470,6 +570,55 @@ func DownloadManagedSingBox(ctx context.Context, dataDir, version string) (Manag
 		DataDir: dataDir,
 		Version: version,
 	})
+}
+
+type singBoxDownloadCandidate struct {
+	mirrorURL     string
+	archiveURL    string
+	checksumURL   string
+	releaseAPIURL string
+}
+
+func buildSingBoxDownloadCandidates(baseURL, apiBaseURL, primaryMirror string, fallbacks []string, ver, assetName, checksumAsset string, allowLoop bool) ([]singBoxDownloadCandidate, error) {
+	seen := make(map[string]struct{}, 1+len(fallbacks))
+	rawMirrors := make([]string, 0, 1+len(fallbacks))
+	addMirror := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		rawMirrors = append(rawMirrors, trimmed)
+	}
+	addMirror(primaryMirror)
+	for _, fb := range fallbacks {
+		if strings.TrimSpace(fb) != "" {
+			addMirror(fb)
+		}
+	}
+
+	candidates := make([]singBoxDownloadCandidate, 0, len(rawMirrors))
+	for _, m := range rawMirrors {
+		archiveURL, err := buildSingBoxDownloadURL(baseURL, m, ver, assetName, allowLoop)
+		if err != nil {
+			return nil, fmt.Errorf("validate sing-box release URL: %w", err)
+		}
+		checksumURL, err := buildSingBoxDownloadURL(baseURL, m, ver, checksumAsset, allowLoop)
+		if err != nil {
+			return nil, fmt.Errorf("validate sing-box checksum URL: %w", err)
+		}
+		releaseAPIURL, err := buildSingBoxReleaseAPIURLWithMirror(apiBaseURL, m, ver, allowLoop)
+		if err != nil {
+			return nil, fmt.Errorf("validate sing-box release API URL: %w", err)
+		}
+		candidates = append(candidates, singBoxDownloadCandidate{
+			mirrorURL:     m,
+			archiveURL:    archiveURL,
+			checksumURL:   checksumURL,
+			releaseAPIURL: releaseAPIURL,
+		})
+	}
+	return candidates, nil
 }
 
 // DownloadManagedSingBoxWithOptions downloads a managed sing-box release with optional mirror URL prefix,
@@ -506,13 +655,9 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 	managedSingBoxReleaseMu.RUnlock()
 
 	allowLoop := allowLoopbackCFSMForTest.Load()
-	archiveURL, err := buildSingBoxDownloadURL(baseURL, opts.MirrorURL, ver, assetName, allowLoop)
+	candidates, err := buildSingBoxDownloadCandidates(baseURL, apiBaseURL, opts.MirrorURL, opts.FallbackMirrorURLs, ver, assetName, checksumAsset, allowLoop)
 	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release URL: %w", err)
-	}
-	checksumURL, err := buildSingBoxDownloadURL(baseURL, opts.MirrorURL, ver, checksumAsset, allowLoop)
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box checksum URL: %w", err)
+		return ManagedSingBoxInfo{}, err
 	}
 
 	if hc == nil {
@@ -520,92 +665,70 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 		defer hc.CloseIdleConnections()
 	}
 
-	// 1. Fetch official SHA-256 checksum:
-	//    (a) sha256sums.txt first
-	//    (b) on HTTP 404, fall back to GitHub Releases API assets[].digest (rewritten through MirrorURL if full URL proxy)
-	//    (c) ONLY if api.github.com is also unreachable (network/mirror/non-200 error), fall back to verified pinned digest
-	//        for official DefaultSingBoxVersion (1.14.3); still fails closed on any unknown version or SHA-256 mismatch!
-	expectedSHA, err := fetchSingBoxExpectedSHA256(ctx, hc, checksumURL, assetName)
-	if errors.Is(err, errChecksumManifestNotFound) {
-		releaseAPIURL, uerr := buildSingBoxReleaseAPIURLWithMirror(apiBaseURL, opts.MirrorURL, ver, allowLoop)
-		if uerr != nil {
-			return ManagedSingBoxInfo{}, fmt.Errorf("validate sing-box release API URL: %w", uerr)
-		}
-		expectedSHA, err = fetchSingBoxGitHubReleaseDigest(ctx, hc, releaseAPIURL, assetName)
-		if err != nil && ctx.Err() == nil && errors.Is(err, errGitHubReleaseAPIUnreachable) {
-			if pinnedSHA, ok := lookupPinnedSingBoxSHA256(ver, assetName); ok {
-				expectedSHA = pinnedSHA
-				err = nil
-			}
-		}
-	}
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("fetch sing-box checksums: %w", err)
-	}
-
-	// 2. Stream release archive into a temp file with progress callbacks and SHA-256 verification
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
-	if err != nil {
-		return ManagedSingBoxInfo{}, err
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box archive: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box archive returned HTTP %d", resp.StatusCode)
-	}
-
 	archiveTmp, err := os.CreateTemp("", "rh-singbox-archive-*.tmp")
 	if err != nil {
 		return ManagedSingBoxInfo{}, fmt.Errorf("create temp archive file: %w", err)
 	}
 	archiveTmpPath := archiveTmp.Name()
+	_ = archiveTmp.Close()
 	defer func() {
-		_ = archiveTmp.Close()
 		_ = os.Remove(archiveTmpPath)
 	}()
 
-	totalBytes := resp.ContentLength
-	hasher := sha256.New()
-	var downloaded int64
-	buf := make([]byte, 32*1024)
-	for {
+	var (
+		downloadedOk bool
+		usedMirror   string
+		lastErr      error
+	)
+	for idx, cand := range candidates {
 		if err := ctx.Err(); err != nil {
 			return ManagedSingBoxInfo{}, fmt.Errorf("download sing-box canceled: %w", err)
 		}
-		n, rerr := resp.Body.Read(buf)
-		if n > 0 {
-			downloaded += int64(n)
-			if downloaded > maxManagedSingBoxArchiveBytes {
-				return ManagedSingBoxInfo{}, fmt.Errorf("sing-box archive exceeds %d MiB safety limit", maxManagedSingBoxArchiveBytes>>20)
-			}
-			if _, werr := archiveTmp.Write(buf[:n]); werr != nil {
-				return ManagedSingBoxInfo{}, fmt.Errorf("write temp sing-box archive: %w", werr)
-			}
-			_, _ = hasher.Write(buf[:n])
-			if opts.ProgressFn != nil {
-				opts.ProgressFn(downloaded, totalBytes)
-			}
-		}
-		if errors.Is(rerr, io.EOF) {
-			break
-		}
-		if rerr != nil {
-			return ManagedSingBoxInfo{}, fmt.Errorf("read sing-box archive: %w", rerr)
-		}
-	}
-	if err := archiveTmp.Close(); err != nil {
-		return ManagedSingBoxInfo{}, fmt.Errorf("close temp sing-box archive: %w", err)
-	}
 
-	gotSHA := hex.EncodeToString(hasher.Sum(nil))
-	if !strings.EqualFold(gotSHA, expectedSHA) {
-		return ManagedSingBoxInfo{}, fmt.Errorf("sing-box SHA-256 mismatch: got %s, expected %s", gotSHA, expectedSHA)
+		// 1. Fetch official SHA-256 checksum:
+		//    (a) sha256sums.txt first
+		//    (b) on HTTP 404 or unreachable checksum manifest, fall back to GitHub Releases API assets[].digest
+		//    (c) ONLY if api.github.com is also unreachable (network/mirror/non-200 error), fall back to verified pinned digest
+		//        for official DefaultSingBoxVersion (1.14.3); still fails closed on any unknown version or SHA-256 mismatch!
+		expectedSHA, cerr := fetchSingBoxExpectedSHA256(ctx, hc, cand.checksumURL, assetName)
+		if errors.Is(cerr, errChecksumManifestNotFound) || (ctx.Err() == nil && errors.Is(cerr, errChecksumManifestUnreachable)) {
+			expectedSHA, cerr = fetchSingBoxGitHubReleaseDigest(ctx, hc, cand.releaseAPIURL, assetName)
+			if cerr != nil && ctx.Err() == nil && errors.Is(cerr, errGitHubReleaseAPIUnreachable) {
+				if pinnedSHA, ok := lookupPinnedSingBoxSHA256(ver, assetName); ok {
+					expectedSHA = pinnedSHA
+					cerr = nil
+				}
+			}
+		}
+		if cerr != nil {
+			lastErr = fmt.Errorf("fetch sing-box checksums: %w", cerr)
+			if ctx.Err() != nil || idx+1 >= len(candidates) || (!errors.Is(cerr, errGitHubReleaseAPIUnreachable) && !errors.Is(cerr, errChecksumManifestUnreachable)) {
+				return ManagedSingBoxInfo{}, lastErr
+			}
+			continue
+		}
+
+		// 2. Stream release archive into a temp file with progress callbacks and mandatory SHA-256 verification
+		gotSHA, derr := downloadSingBoxArchiveToFile(ctx, hc, cand.archiveURL, archiveTmpPath, opts.ProgressFn)
+		if derr != nil {
+			lastErr = derr
+			if ctx.Err() != nil || idx+1 >= len(candidates) {
+				return ManagedSingBoxInfo{}, lastErr
+			}
+			continue
+		}
+		if !strings.EqualFold(gotSHA, expectedSHA) {
+			return ManagedSingBoxInfo{}, fmt.Errorf("%w: got %s, expected %s", errSingBoxSHA256Mismatch, gotSHA, expectedSHA)
+		}
+		downloadedOk = true
+		usedMirror = cand.mirrorURL
+		break
 	}
-	if opts.ProgressFn != nil && totalBytes <= 0 {
-		opts.ProgressFn(downloaded, downloaded)
+	if !downloadedOk {
+		if lastErr != nil {
+			return ManagedSingBoxInfo{}, lastErr
+		}
+		return ManagedSingBoxInfo{}, errors.New("download sing-box archive failed")
 	}
 
 	// 3. Extract sing-box binary safely into a .tmp file under <dataDir>/workspace/bin/ and rename atomically
@@ -645,7 +768,7 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 	keepTmp = true
 	storeSingBoxBinaryMetadataCache(dstPath, ver, binSHA)
 	if runtime.GOOS == "windows" && (baseURL == "" || hasWintunOverrideForTest()) {
-		_ = EnsureWintunDLL(ctx, filepath.Dir(dstPath), opts.MirrorURL)
+		_ = EnsureWintunDLL(ctx, filepath.Dir(dstPath), usedMirror)
 	}
 
 	return ManagedSingBoxInfo{
@@ -656,6 +779,70 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 		Version:      ver,
 		SHA256:       binSHA,
 	}, nil
+}
+
+func downloadSingBoxArchiveToFile(ctx context.Context, hc *http.Client, archiveURL, dstFilePath string, progressFn func(downloaded, total int64)) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, archiveURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", fmt.Errorf("download sing-box canceled: %w", ctx.Err())
+		}
+		return "", fmt.Errorf("download sing-box archive: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download sing-box archive returned HTTP %d", resp.StatusCode)
+	}
+
+	archiveFile, err := os.OpenFile(dstFilePath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("open temp archive file: %w", err)
+	}
+	defer func() { _ = archiveFile.Close() }()
+
+	totalBytes := resp.ContentLength
+	hasher := sha256.New()
+	var downloaded int64
+	buf := make([]byte, 32*1024)
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", fmt.Errorf("download sing-box canceled: %w", err)
+		}
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			downloaded += int64(n)
+			if downloaded > maxManagedSingBoxArchiveBytes {
+				return "", fmt.Errorf("sing-box archive exceeds %d MiB safety limit", maxManagedSingBoxArchiveBytes>>20)
+			}
+			if _, werr := archiveFile.Write(buf[:n]); werr != nil {
+				return "", fmt.Errorf("write temp sing-box archive: %w", werr)
+			}
+			_, _ = hasher.Write(buf[:n])
+			if progressFn != nil {
+				progressFn(downloaded, totalBytes)
+			}
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			if ctx.Err() != nil {
+				return "", fmt.Errorf("download sing-box canceled: %w", ctx.Err())
+			}
+			return "", fmt.Errorf("read sing-box archive: %w", rerr)
+		}
+	}
+	if err := archiveFile.Close(); err != nil {
+		return "", fmt.Errorf("close temp sing-box archive: %w", err)
+	}
+	if progressFn != nil && totalBytes <= 0 {
+		progressFn(downloaded, downloaded)
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func buildSingBoxDownloadURL(overrideBase, mirrorURL, ver, fileName string, allowLoop bool) (string, error) {
@@ -992,14 +1179,17 @@ func fetchSingBoxExpectedSHA256(ctx context.Context, hc *http.Client, checksumUR
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return "", err
+		if ctx.Err() != nil {
+			return "", err
+		}
+		return "", fmt.Errorf("%w: %v", errChecksumManifestUnreachable, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return "", errChecksumManifestNotFound
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("checksum manifest returned HTTP %d", resp.StatusCode)
+		return "", fmt.Errorf("%w: checksum manifest returned HTTP %d", errChecksumManifestUnreachable, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 	if err != nil {

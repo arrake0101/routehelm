@@ -278,6 +278,20 @@ func (m *Manager) IsRunningOrStarting() bool {
 	return active
 }
 
+// NeedsKernelDownload reports whether starting with customPath requires downloading
+// a managed sing-box binary (false when a custom path is configured, a test sidecar
+// command override is installed, or a compatible kernel binary is already available).
+func (m *Manager) NeedsKernelDownload(customPath string) bool {
+	if m == nil || m.sidecarCmdFn != nil || strings.TrimSpace(customPath) != "" {
+		return false
+	}
+	if m.resolveKernelFn == nil {
+		return false
+	}
+	ki := m.resolveKernelFn("")
+	return !ki.Installed || strings.TrimSpace(ki.Path) == ""
+}
+
 // SetKernelInfo updates the Manager's cached kernel metadata (used after install/import/settings change).
 func (m *Manager) SetKernelInfo(ki KernelInfo, customBinPath string) {
 	m.mu.Lock()
@@ -527,7 +541,7 @@ func (m *Manager) launchPreparedLocked(ctx context.Context, prep preparedStart, 
 
 	if opts.TunEnabled && m.ensureWintunFn != nil && strings.TrimSpace(prep.kernel.Path) != "" {
 		if err := m.ensureWintunFn(ctx, filepath.Dir(prep.kernel.Path), opts.MirrorURL); err != nil {
-			return failAndCleanupSysProxy(fmt.Errorf("prepare wintun.dll: %w", err))
+			return failAndCleanupSysProxy(fmt.Errorf("prepare wintun.dll for Windows TUN mode (disable TUN to use mixed/system-proxy mode without wintun.dll): %w", err))
 		}
 	}
 

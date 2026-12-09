@@ -931,4 +931,273 @@ func TestLockedBufferConcurrentWriteReadRace(t *testing.T) {
 	}
 }
 
+func TestIsCompatibleSingBoxVersion(t *testing.T) {
+	cases := []struct {
+		ver  string
+		want bool
+	}{
+		{"1.14.3", true},
+		{"v1.14.3", true},
+		{"1.12.0", true},
+		{"1.12.0-rc.1", true},
+		{"1.13.5+build1", true},
+		{"2.0.0", true},
+		{"1.11.15", false},
+		{"1.10.7", false},
+		{"0.9.0", false},
+		{"", false},
+		{"not-a-version", false},
+	}
+	for _, tc := range cases {
+		if got := IsCompatibleSingBoxVersion(tc.ver); got != tc.want {
+			t.Fatalf("IsCompatibleSingBoxVersion(%q) = %v, want %v", tc.ver, got, tc.want)
+		}
+	}
+}
+
+func TestEnsureManagedSingBoxSlimInstallDownloadVerifyCacheAndReuse(t *testing.T) {
+	SetAllowLoopbackCFSMForTest(true)
+	t.Cleanup(func() {
+		SetAllowLoopbackCFSMForTest(false)
+		SetManagedSingBoxDownloadOverrideForTest("", nil)
+		setSingBoxReleaseAPIBaseForTest("")
+		setPinnedSingBoxDigestOverrideForTest(nil)
+		setSingBoxExecutablePathFnForTest(nil)
+	})
+
+	// Simulate fresh Slim install: no env, no bundled bin/sing-box, no PATH sing-box, empty DataDir.
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", "")
+	t.Setenv("PATH", t.TempDir())
+	slimExeDir := t.TempDir()
+	setSingBoxExecutablePathFnForTest(func() (string, error) {
+		return filepath.Join(slimExeDir, "routehelm"), nil
+	})
+
+	osName, archName, ext, err := singBoxPlatformAssetSpec(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skipf("unsupported platform %s/%s: %v", runtime.GOOS, runtime.GOARCH, err)
+	}
+	ver := DefaultSingBoxVersion
+	assetName := fmt.Sprintf("sing-box-%s-%s-%s.%s", ver, osName, archName, ext)
+	fakeBinary := []byte("SLIM-ON-DEMAND-VERIFIED-SINGBOX-BINARY-1.14.3")
+	archiveBytes := makeFakeSingBoxArchive(t, ver, osName, archName, ext, fakeBinary)
+	archiveSum := sha256.Sum256(archiveBytes)
+	validArchiveSHA := hex.EncodeToString(archiveSum[:])
+	binSum := sha256.Sum256(fakeBinary)
+	wantBinSHA := hex.EncodeToString(binSum[:])
+
+	// Mirror 1 always returns 502 to prove mirror fallback works seamlessly.
+	var mirror1Hits int
+	var mu sync.Mutex
+	badMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		mirror1Hits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer badMirror.Close()
+
+	// Mirror 2 returns 404 for sha256sums.txt and 403 for API so strict pinned official SHA-256 is verified.
+	var mirror2ArchiveHits int
+	serveTampered := false
+	goodMirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		tampered := serveTampered
+		mu.Unlock()
+		switch {
+		case strings.Contains(r.RequestURI, "sha256sums.txt"):
+			w.WriteHeader(http.StatusNotFound)
+		case strings.Contains(r.RequestURI, "api.github.com/repos/SagerNet/sing-box/releases/tags/"):
+			w.WriteHeader(http.StatusForbidden)
+		case strings.Contains(r.RequestURI, assetName):
+			mu.Lock()
+			mirror2ArchiveHits++
+			mu.Unlock()
+			payload := archiveBytes
+			if tampered {
+				payload = append(append([]byte(nil), archiveBytes...), byte('!'))
+			}
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer goodMirror.Close()
+
+	setPinnedSingBoxDigestOverrideForTest(map[string]map[string]string{
+		ver: {assetName: validArchiveSHA},
+	})
+
+	dataDir := t.TempDir()
+	if st := ManagedSingBoxStatus(dataDir); st.Installed || st.Source != "missing" {
+		t.Fatalf("expected Slim fresh install status=missing, got %+v", st)
+	}
+
+	// 1. Tampered archive MUST fail closed on pinned SHA-256 mismatch and leave zero binary on disk.
+	mu.Lock()
+	serveTampered = true
+	mu.Unlock()
+	if _, err := EnsureManagedSingBox(context.Background(), EnsureManagedSingBoxOptions{
+		DataDir:            dataDir,
+		MirrorURL:          badMirror.URL + "/",
+		FallbackMirrorURLs: []string{goodMirror.URL + "/"},
+	}); err == nil || !errors.Is(err, errSingBoxSHA256Mismatch) {
+		t.Fatalf("expected errSingBoxSHA256Mismatch on tampered slim download, got %v", err)
+	}
+	if _, err := os.Stat(ManagedSingBoxPath(dataDir)); !os.IsNotExist(err) {
+		t.Fatalf("tampered download must not leave binary on disk")
+	}
+
+	// 2. Valid archive via mirror fallback downloads, verifies pinned SHA-256, installs, and caches.
+	mu.Lock()
+	serveTampered = false
+	mirror1Hits = 0
+	mirror2ArchiveHits = 0
+	mu.Unlock()
+	info, err := EnsureManagedSingBox(context.Background(), EnsureManagedSingBoxOptions{
+		DataDir:            dataDir,
+		MirrorURL:          badMirror.URL + "/",
+		FallbackMirrorURLs: []string{goodMirror.URL + "/"},
+	})
+	if err != nil {
+		t.Fatalf("EnsureManagedSingBox slim download: %v", err)
+	}
+	if !info.Installed || info.Source != "managed" || info.Version != ver || info.SHA256 != wantBinSHA {
+		t.Fatalf("unexpected installed info: %+v (want sha=%s)", info, wantBinSHA)
+	}
+	if info.Path != ManagedSingBoxPath(dataDir) {
+		t.Fatalf("expected installed path %q, got %q", ManagedSingBoxPath(dataDir), info.Path)
+	}
+	mu.Lock()
+	m1, m2 := mirror1Hits, mirror2ArchiveHits
+	mu.Unlock()
+	if m1 == 0 || m2 != 1 {
+		t.Fatalf("expected mirror1 fallback -> mirror2 archive hit=1, got m1=%d m2=%d", m1, m2)
+	}
+
+	// 3. Subsequent resolution and EnsureManagedSingBox reuse cached managed binary with ZERO HTTP requests.
+	resolvedPath, resolvedSrc := ResolveSingBoxBinary(dataDir, "")
+	if resolvedSrc != "managed" || resolvedPath != ManagedSingBoxPath(dataDir) {
+		t.Fatalf("expected ResolveSingBoxBinary=managed (%q), got (%q, %q)", ManagedSingBoxPath(dataDir), resolvedPath, resolvedSrc)
+	}
+	info2, err := EnsureManagedSingBox(context.Background(), EnsureManagedSingBoxOptions{
+		DataDir:            dataDir,
+		MirrorURL:          badMirror.URL + "/",
+		FallbackMirrorURLs: []string{goodMirror.URL + "/"},
+	})
+	if err != nil {
+		t.Fatalf("second EnsureManagedSingBox cached reuse: %v", err)
+	}
+	if !info2.Installed || info2.Source != "managed" || info2.SHA256 != wantBinSHA {
+		t.Fatalf("unexpected cached info2: %+v", info2)
+	}
+	mu.Lock()
+	m2After := mirror2ArchiveHits
+	mu.Unlock()
+	if m2After != 1 {
+		t.Fatalf("expected 0 extra downloads on cached reuse, got archive hits=%d", m2After)
+	}
+}
+
+func TestEnsureManagedSingBoxPathVersionCompatibility(t *testing.T) {
+	// Build helper binaries before overriding PATH so `go build` can find the Go toolchain.
+	oldBin := buildFakeSingBoxBinary(t, "sing-box version 1.10.7")
+	compatBin := buildFakeSingBoxBinary(t, "sing-box version 1.14.3")
+
+	SetAllowLoopbackCFSMForTest(true)
+	t.Cleanup(func() {
+		SetAllowLoopbackCFSMForTest(false)
+		SetManagedSingBoxDownloadOverrideForTest("", nil)
+		setSingBoxReleaseAPIBaseForTest("")
+		setPinnedSingBoxDigestOverrideForTest(nil)
+		setSingBoxExecutablePathFnForTest(nil)
+	})
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", "")
+	setSingBoxExecutablePathFnForTest(func() (string, error) {
+		return filepath.Join(t.TempDir(), "routehelm"), nil
+	})
+
+	osName, archName, ext, err := singBoxPlatformAssetSpec(runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Skipf("unsupported platform %s/%s: %v", runtime.GOOS, runtime.GOARCH, err)
+	}
+	ver := DefaultSingBoxVersion
+	assetName := fmt.Sprintf("sing-box-%s-%s-%s.%s", ver, osName, archName, ext)
+	downloadedPayload := []byte("OFFICIAL-DOWNLOADED-1.14.3-REPLACEMENT")
+	archiveBytes := makeFakeSingBoxArchive(t, ver, osName, archName, ext, downloadedPayload)
+	archiveSum := sha256.Sum256(archiveBytes)
+	validArchiveSHA := hex.EncodeToString(archiveSum[:])
+
+	var dlHits int
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.RequestURI, "sha256sums.txt"):
+			w.WriteHeader(http.StatusNotFound)
+		case strings.Contains(r.RequestURI, "api.github.com/"):
+			w.WriteHeader(http.StatusForbidden)
+		case strings.Contains(r.RequestURI, assetName):
+			mu.Lock()
+			dlHits++
+			mu.Unlock()
+			_, _ = w.Write(archiveBytes)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	setPinnedSingBoxDigestOverrideForTest(map[string]map[string]string{
+		ver: {assetName: validArchiveSHA},
+	})
+
+	// 1. Incompatible PATH sing-box (1.10.7 < 1.12.0) MUST be reported missing by status and replaced by managed download.
+	t.Setenv("PATH", filepath.Dir(oldBin))
+	dataDir1 := t.TempDir()
+	if st := ManagedSingBoxStatus(dataDir1); st.Installed || st.Source != "missing" {
+		t.Fatalf("expected incompatible PATH 1.10.7 to report missing, got %+v", st)
+	}
+	ensured1, err := EnsureManagedSingBox(context.Background(), EnsureManagedSingBoxOptions{
+		DataDir:   dataDir1,
+		MirrorURL: srv.URL + "/",
+	})
+	if err != nil {
+		t.Fatalf("EnsureManagedSingBox with incompatible PATH: %v", err)
+	}
+	if !ensured1.Installed || ensured1.Source != "managed" || ensured1.Path != ManagedSingBoxPath(dataDir1) {
+		t.Fatalf("expected managed download overriding incompatible PATH, got %+v", ensured1)
+	}
+	mu.Lock()
+	hits1 := dlHits
+	mu.Unlock()
+	if hits1 != 1 {
+		t.Fatalf("expected 1 download when PATH version was incompatible, got %d", hits1)
+	}
+
+	// 2. Compatible PATH sing-box (1.14.3 >= 1.12.0) MUST be reused with ZERO downloads.
+	t.Setenv("PATH", filepath.Dir(compatBin))
+	dataDir2 := t.TempDir()
+	st2 := ManagedSingBoxStatus(dataDir2)
+	if !st2.Installed || st2.Source != "path" || st2.Version != "1.14.3" {
+		t.Fatalf("expected compatible PATH 1.14.3 to resolve as source=path, got %+v", st2)
+	}
+	ensured2, err := EnsureManagedSingBox(context.Background(), EnsureManagedSingBoxOptions{
+		DataDir:   dataDir2,
+		MirrorURL: srv.URL + "/",
+	})
+	if err != nil {
+		t.Fatalf("EnsureManagedSingBox with compatible PATH: %v", err)
+	}
+	if !ensured2.Installed || ensured2.Source != "path" || ensured2.Version != "1.14.3" {
+		t.Fatalf("expected PATH reuse for compatible 1.14.3, got %+v", ensured2)
+	}
+	mu.Lock()
+	hits2 := dlHits
+	mu.Unlock()
+	if hits2 != 1 {
+		t.Fatalf("expected 0 extra downloads when PATH has compatible 1.14.3, got total hits=%d", hits2)
+	}
+}
+
+
 
