@@ -515,9 +515,10 @@ jobs:
           chmod +x "$APPIMG_NAME"
 
           # Verify bundled sidecars & GPL-3.0 notice exist inside both .deb and .AppImage
-          dpkg-deb -c "$DEB_NAME" | grep -q '/usr/local/lib/routehelm/bin/sing-box'
-          dpkg-deb -c "$DEB_NAME" | grep -q '/usr/local/lib/routehelm/bin/routehelm-service'
-          dpkg-deb -c "$DEB_NAME" | grep -q '/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt'
+          DEB_CONTENTS="$(dpkg-deb -c "$DEB_NAME")"
+          grep -q '/usr/local/lib/routehelm/bin/sing-box' <<<"$DEB_CONTENTS"
+          grep -q '/usr/local/lib/routehelm/bin/routehelm-service' <<<"$DEB_CONTENTS"
+          grep -q '/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt' <<<"$DEB_CONTENTS"
 
           VERIFY_DIR="$(mktemp -d)"
           (
