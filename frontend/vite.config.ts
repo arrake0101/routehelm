@@ -8,6 +8,7 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import wails from '@wailsio/runtime/plugins/vite';
+import { buildDeduplicatedLocaleModules } from './src/lib/locale-dedupe';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bindingsDir = path.resolve(__dirname, 'bindings');
@@ -861,6 +862,49 @@ function cfsmPreviewPlugin(): Plugin {
   };
 }
 
+function evalLocaleDict(filePath: string): Record<string, string> | null {
+  if (!fs.existsSync(filePath)) return null;
+  const src = fs.readFileSync(filePath, 'utf8');
+  const eqIdx = src.indexOf('=');
+  if (eqIdx < 0) return null;
+  const body = src.slice(eqIdx + 1).trim();
+  const parsed = new Function(`return (${body.replace(/;\s*$/, '')});`)() as unknown;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  return parsed as Record<string, string>;
+}
+
+function dedupeLocaleKeysPlugin(): Plugin {
+  const zhPath = path.resolve(__dirname, 'src/lib/locales/zh-CN.ts').replace(/\\/g, '/');
+  const enPath = path.resolve(__dirname, 'src/lib/locales/en-US.ts').replace(/\\/g, '/');
+  let compiled: { zhCode: string; enCode: string } | null | undefined;
+
+  const ensureCompiled = () => {
+    if (compiled !== undefined) return compiled;
+    const zh = evalLocaleDict(zhPath);
+    const en = evalLocaleDict(enPath);
+    compiled = zh && en ? buildDeduplicatedLocaleModules(zh, en) : null;
+    return compiled;
+  };
+
+  return {
+    name: 'routehelm-dedupe-locale-keys',
+    apply: 'build',
+    buildStart() {
+      compiled = undefined;
+    },
+    transform(_code, id) {
+      const norm = id.split('?')[0].replace(/\\/g, '/');
+      if (norm !== zhPath && norm !== enPath) return null;
+      const pair = ensureCompiled();
+      if (!pair) return null;
+      return {
+        code: norm === zhPath ? pair.zhCode : pair.enCode,
+        map: null,
+      };
+    },
+  };
+}
+
 const EMBED_SKIP_STANDALONE_RE = /^frontend\/dist\/assets\/standalone-[^/]+\.js$/;
 
 function isStandaloneOnlySourceId(id: string): boolean {
@@ -1135,6 +1179,7 @@ export default defineConfig({
     cfsmPreviewPlugin(),
     react(),
     lucideDirectImportsPlugin(),
+    dedupeLocaleKeysPlugin(),
     tailwindcss(),
     ...(useWailsPlugin ? [wails('./bindings')] : []),
     emitPackedEmbedBundlePlugin(),
