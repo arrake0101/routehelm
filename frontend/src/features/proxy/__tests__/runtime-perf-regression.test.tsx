@@ -283,6 +283,20 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
     const rowFormatSpy = vi.spyOn(hostFormatMod, 'formatHostPort');
     const sidebarTranslateSpy = vi.spyOn(i18nMod, 'translate');
 
+    const hubStatusFixture = {
+      configuredMode: 'cfsm' as const,
+      activeBackend: 'cfsm' as const,
+      activeEndpoint: 'https://panel.example.com',
+      panelUrl: 'https://panel.example.com',
+      protocol: 'cfsm' as const,
+      connectionState: 'connected' as const,
+      lastPushAt: '2026-12-10T00:00:00Z',
+      onlineHosts: 1,
+      totalHosts: 3,
+      lastError: '',
+      wsReconnectCount: 0,
+    };
+
     // Push 5 telemetry_delta ticks ONLY for h2
     for (let i = 1; i <= 5; i += 1) {
       act(() => {
@@ -290,6 +304,7 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
           eventType: 'telemetry_delta',
           deltaHostId: 'h2',
           seq: i,
+          status: hubStatusFixture,
           frames: [makeFrame('h2', 20 + i * 10)],
         });
       });
@@ -369,7 +384,7 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
       await new Promise((r) => setTimeout(r, 30));
     });
 
-    // Push 5 live telemetry_delta events -> 0 MonitorDashboard root re-renders
+    // Push 5 live telemetry_delta events (with real status + monotonic seq) -> 0 MonitorDashboard root re-renders
     const monitorTranslateSpy = vi.spyOn(i18nMod, 'translate');
     monitorTranslateSpy.mockClear();
     for (let i = 2; i <= 6; i += 1) {
@@ -378,6 +393,7 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
           eventType: 'telemetry_delta',
           deltaHostId: 'h1',
           seq: i,
+          status: hubStatusFixture,
           frames: [makeFrame('h1', 30 + i * 5)],
         });
       });

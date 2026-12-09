@@ -768,7 +768,7 @@ const INITIAL_MONITOR_META: MonitorStoreMeta = {
 let panelServersSnapshot: CFPanelServerDTO[] = EMPTY_PANEL_SERVERS;
 const panelServersListeners = new Set<Listener>();
 
-let monitorMetaSnapshot: MonitorStoreMeta = INITIAL_MONITOR_META;
+let monitorMetaSnapshot: MonitorStoreMeta = { ...INITIAL_MONITOR_META };
 const monitorMetaListeners = new Set<Listener>();
 
 function emitPanelServers(): void {
@@ -833,16 +833,18 @@ export function subscribeMonitorMeta(listener: Listener): () => void {
 
 export function setMonitorMeta(patch: Partial<MonitorStoreMeta>): void {
   const next: MonitorStoreMeta = { ...monitorMetaSnapshot, ...patch };
-  if (
-    next.panelServersUpdatedAt === monitorMetaSnapshot.panelServersUpdatedAt &&
-    next.panelServersStale === monitorMetaSnapshot.panelServersStale &&
-    next.syncing === monitorMetaSnapshot.syncing &&
-    next.activeThemeName === monitorMetaSnapshot.activeThemeName &&
-    next.activeThemeUrl === monitorMetaSnapshot.activeThemeUrl &&
-    next.siteTitle === monitorMetaSnapshot.siteTitle &&
-    next.lastSnapshotSeq === monitorMetaSnapshot.lastSnapshotSeq &&
-    next.hydrated === monitorMetaSnapshot.hydrated
-  ) {
+  const uiChanged =
+    next.panelServersUpdatedAt !== monitorMetaSnapshot.panelServersUpdatedAt ||
+    next.panelServersStale !== monitorMetaSnapshot.panelServersStale ||
+    next.syncing !== monitorMetaSnapshot.syncing ||
+    next.activeThemeName !== monitorMetaSnapshot.activeThemeName ||
+    next.activeThemeUrl !== monitorMetaSnapshot.activeThemeUrl ||
+    next.siteTitle !== monitorMetaSnapshot.siteTitle ||
+    next.hydrated !== monitorMetaSnapshot.hydrated;
+  if (!uiChanged) {
+    if (next.lastSnapshotSeq !== monitorMetaSnapshot.lastSnapshotSeq) {
+      monitorMetaSnapshot.lastSnapshotSeq = next.lastSnapshotSeq;
+    }
     return;
   }
   monitorMetaSnapshot = next;
@@ -1229,7 +1231,7 @@ export function resetRuntimeStores(): void {
   hostsSnapshot = EMPTY_HOSTS;
   hostsLoaded = false;
   panelServersSnapshot = EMPTY_PANEL_SERVERS;
-  monitorMetaSnapshot = INITIAL_MONITOR_META;
+  monitorMetaSnapshot = { ...INITIAL_MONITOR_META };
   probeStageByHost.clear();
   logsDirtyWhileHidden = false;
   telemetryAllDirtyWhileHidden = false;
