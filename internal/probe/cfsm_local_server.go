@@ -830,7 +830,6 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 	}
 
 	s.revision.Add(1)
-	s.cancelActiveLocalPush()
 
 	_, canonURL := canonicalCFSMThemeIdentity(targetID, targetURL)
 	var (
@@ -841,6 +840,7 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 		shouldPushCloud  bool
 	)
 	if targetID == "sync" {
+		s.cancelActiveLocalPush()
 		if s.hub != nil {
 			s.hub.clearLocalThemePushGrace()
 			triggerCloudPull = true
@@ -853,9 +853,11 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 				pushGen = s.hub.beginLocalThemePush(cEP, canonURL)
 				shouldPushCloud = true
 			} else {
+				s.cancelActiveLocalPush()
 				s.hub.themeSyncGen.Add(1)
 			}
 		} else {
+			s.cancelActiveLocalPush()
 			s.hub.themeSyncGen.Add(1)
 		}
 	}
