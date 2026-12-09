@@ -151,7 +151,9 @@ jobs:
             libgtk-4-dev \
             libwebkitgtk-6.0-dev \
             libfuse2 \
-            file
+            file \
+            squashfs-tools \
+            xz-utils
 
       - name: Install Wails v3 CLI
         if: runner.os != 'macOS'
@@ -603,6 +605,45 @@ jobs:
             echo "Linux bundles not found in bin/!" >&2
             ls -la bin/ >&2
             exit 1
+          fi
+
+          # 3. Recompress .deb data.tar.xz with x86 BCJ filter + LZMA2 preset 9
+          DEB_ABS="$(realpath "${DEB_SRC[0]}")"
+          DEB_TMP="$(mktemp -d)"
+          (
+            cd "$DEB_TMP"
+            ar x "$DEB_ABS"
+            if [ -f data.tar.xz ]; then
+              xz -dc data.tar.xz | xz --x86 --lzma2=preset=9 -T0 > data.tar.xz.new
+              mv -f data.tar.xz.new data.tar.xz
+              CONTROL_TAR="$(ls -1 control.tar.* | head -n1)"
+              rm -f "$DEB_ABS"
+              ar rc "$DEB_ABS" debian-binary "$CONTROL_TAR" data.tar.xz
+            fi
+          )
+          rm -rf "$DEB_TMP"
+          dpkg-deb --info "${DEB_SRC[0]}" >/dev/null
+          dpkg-deb --contents "${DEB_SRC[0]}" >/dev/null
+
+          # 4. Repack AppImage squashfs with xz + x86 BCJ filter (-b 1M) while preserving runtime header and sidecars
+          APPDIR="$(find build/linux/appimage/build -maxdepth 1 -type d -name '*.AppDir' | head -n1 || true)"
+          if [ -n "$APPDIR" ] && command -v mksquashfs >/dev/null 2>&1; then
+            OFFSET="$("${APPIMG_SRC[0]}" --appimage-offset 2>/dev/null || true)"
+            if [[ "$OFFSET" =~ ^[0-9]+$ ]] && [ "$OFFSET" -gt 0 ]; then
+              while IFS= read -r -d '' so; do
+                /usr/bin/strip --strip-unneeded "$so" 2>/dev/null || true
+              done < <(find "$APPDIR" -type f \( -name '*.so' -o -name '*.so.*' \) -print0)
+              APPIMG_TMP="$(mktemp -d)"
+              head -c "$OFFSET" "${APPIMG_SRC[0]}" > "${APPIMG_TMP}/runtime.hdr"
+              mksquashfs "$APPDIR" "${APPIMG_TMP}/app.squashfs" -root-owned -noappend -comp xz -Xbcj x86 -b 1M >/dev/null
+              cat "${APPIMG_TMP}/runtime.hdr" "${APPIMG_TMP}/app.squashfs" > "${APPIMG_TMP}/repacked.AppImage"
+              chmod +x "${APPIMG_TMP}/repacked.AppImage"
+              NEW_OFFSET="$("${APPIMG_TMP}/repacked.AppImage" --appimage-offset 2>/dev/null || true)"
+              if [ "$NEW_OFFSET" = "$OFFSET" ] && unsquashfs -l "${APPIMG_TMP}/app.squashfs" >/dev/null 2>&1; then
+                mv -f "${APPIMG_TMP}/repacked.AppImage" "${APPIMG_SRC[0]}"
+              fi
+              rm -rf "$APPIMG_TMP"
+            fi
           fi
 
           DEB_NAME="RouteHelm_${VERSION}_amd64.deb"

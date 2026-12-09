@@ -48,3 +48,24 @@ fi
 
 # Rename the generated AppImage
 mv "${APP_NAME}"*.AppImage "${APP_NAME}.AppImage"
+
+# Repack squashfs with xz (+ x86 BCJ filter on x86_64) when mksquashfs is available
+if command -v mksquashfs >/dev/null 2>&1 && command -v unsquashfs >/dev/null 2>&1; then
+    OFFSET="$("./${APP_NAME}.AppImage" --appimage-offset 2>/dev/null || true)"
+    if [[ "$OFFSET" =~ ^[0-9]+$ ]] && [[ "$OFFSET" -gt 0 ]]; then
+        BCJ_ARGS=()
+        if [[ $(uname -m) == *x86_64* ]]; then
+            BCJ_ARGS=(-Xbcj x86)
+        fi
+        APPIMG_TMP="$(mktemp -d)"
+        head -c "$OFFSET" "${APP_NAME}.AppImage" > "${APPIMG_TMP}/runtime.hdr"
+        mksquashfs "${APP_DIR}" "${APPIMG_TMP}/app.squashfs" -root-owned -noappend -comp xz "${BCJ_ARGS[@]}" -b 1M >/dev/null
+        cat "${APPIMG_TMP}/runtime.hdr" "${APPIMG_TMP}/app.squashfs" > "${APPIMG_TMP}/repacked.AppImage"
+        chmod +x "${APPIMG_TMP}/repacked.AppImage"
+        NEW_OFFSET="$("${APPIMG_TMP}/repacked.AppImage" --appimage-offset 2>/dev/null || true)"
+        if [[ "$NEW_OFFSET" == "$OFFSET" ]] && unsquashfs -l "${APPIMG_TMP}/app.squashfs" >/dev/null 2>&1; then
+            mv -f "${APPIMG_TMP}/repacked.AppImage" "${APP_NAME}.AppImage"
+        fi
+        rm -rf "${APPIMG_TMP}"
+    fi
+fi
