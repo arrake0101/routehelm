@@ -582,6 +582,104 @@ ON CONFLICT(id) DO UPDATE SET
 	return s.GetProxyNode(ctx, rec.ID)
 }
 
+// UpsertProxyNodesBatch upserts multiple proxy nodes inside a single SQLite transaction
+// using a prepared statement, avoiding per-node commits and discarded follow-up SELECTs.
+func (s *Store) UpsertProxyNodesBatch(ctx context.Context, v *vault.Vault, recs []ProxyNodeRecord) error {
+	if len(recs) == 0 {
+		return nil
+	}
+	if s == nil {
+		return errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errStoreClosed
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	prepared := make([]ProxyNodeRecord, len(recs))
+	for i, rec := range recs {
+		if strings.TrimSpace(rec.ID) == "" {
+			rec.ID = "pnode_" + uuid.NewString()[:12]
+		}
+		if strings.TrimSpace(rec.ConfigJSON) == "" {
+			rec.ConfigJSON = "{}"
+		}
+		if strings.TrimSpace(rec.TagsJSON) == "" {
+			rec.TagsJSON = "[]"
+		}
+		if strings.TrimSpace(rec.Status) == "" {
+			rec.Status = "active"
+		}
+		if strings.TrimSpace(rec.Tier) == "" {
+			rec.Tier = "proxy"
+		}
+		if rec.CreatedAt == "" {
+			rec.CreatedAt = now
+		}
+		rec.UpdatedAt = now
+		if v != nil {
+			rec.ConfigJSON = v.ScrubJSON(rec.ConfigJSON)
+			rec.IPQualitySummary = v.ScrubText(rec.IPQualitySummary)
+		}
+		prepared[i] = rec
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, `
+INSERT INTO proxy_nodes (
+	id, name, source_type, host_id, subscription_id, stable_fingerprint, protocol, server, port,
+	config_json, secret_ref, detour_node_id, tier, tier_locked, is_primary, region, multiplier, tags_json,
+	ip_quality_summary, rtt_ms, throughput_mbps, status, last_tested_at, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET
+	name=excluded.name,
+	source_type=excluded.source_type,
+	host_id=excluded.host_id,
+	subscription_id=excluded.subscription_id,
+	stable_fingerprint=excluded.stable_fingerprint,
+	protocol=excluded.protocol,
+	server=excluded.server,
+	port=excluded.port,
+	config_json=excluded.config_json,
+	secret_ref=excluded.secret_ref,
+	detour_node_id=excluded.detour_node_id,
+	tier=excluded.tier,
+	tier_locked=excluded.tier_locked,
+	is_primary=excluded.is_primary,
+	region=excluded.region,
+	multiplier=excluded.multiplier,
+	tags_json=excluded.tags_json,
+	ip_quality_summary=excluded.ip_quality_summary,
+	rtt_ms=excluded.rtt_ms,
+	throughput_mbps=excluded.throughput_mbps,
+	status=excluded.status,
+	last_tested_at=excluded.last_tested_at,
+	updated_at=excluded.updated_at`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, rec := range prepared {
+		if _, err := stmt.ExecContext(ctx,
+			rec.ID, rec.Name, rec.SourceType, rec.HostID, rec.SubscriptionID, rec.StableFingerprint, rec.Protocol, rec.Server, rec.Port,
+			rec.ConfigJSON, rec.SecretRef, rec.DetourNodeID, rec.Tier, boolToInt(rec.TierLocked), boolToInt(rec.IsPrimary),
+			rec.Region, strings.TrimSpace(rec.Multiplier), rec.TagsJSON, rec.IPQualitySummary, rec.RTTMs, rec.ThroughputMbps, rec.Status, rec.LastTestedAt,
+			rec.CreatedAt, rec.UpdatedAt,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) SetHostPrimaryProxyNode(ctx context.Context, hostID, nodeID string) error {
 	db, err := s.getDB()
 	if err != nil {
