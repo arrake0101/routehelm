@@ -9,7 +9,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useMemo, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -36,7 +36,7 @@ import type { HostRecord } from '@/lib/bridge/types';
 import { formatHostPort } from '@/lib/host-format';
 import { resolveEffectiveLocale, translate } from '@/lib/i18n';
 import { formatBps, type HostTelemetryFrame } from '@/lib/probe-types';
-import { useTelemetryByHost } from '@/lib/runtime-stores';
+import { useHostTelemetry } from '@/lib/runtime-stores';
 
 export type RoleTagFilter = 'all' | 'direct' | 'relay' | 'landing' | 'general';
 export type TagFilter = RoleTagFilter | string;
@@ -76,6 +76,7 @@ const ROLE_CHIPS: Array<{ id: Exclude<RoleTagFilter, 'all'>; key: string; aliase
 const ROLE_FILTER_IDS = new Set<string>(['direct', 'relay', 'landing', 'general']);
 const MAX_INLINE_DYNAMIC_TAGS = 3;
 const MAX_CARD_TAGS_COLLAPSED = 3;
+const EMPTY_DISPLAY_TAGS: HostDisplayTag[] = [];
 
 function tFallback(locale: string, key: string, zh: string, en: string): string {
   const translated = translate(locale, key);
@@ -144,6 +145,245 @@ export function matchesTagFilter(h: HostRecord, filter: TagFilter): boolean {
   return tokens.includes(wanted);
 }
 
+interface VpsTreeHostRowProps {
+  host: HostRecord;
+  selected: boolean;
+  checked: boolean;
+  activePty: boolean;
+  telemetryOverride?: HostTelemetryFrame | null;
+  displayTags: HostDisplayTag[];
+  tagsExpanded: boolean;
+  locale: string;
+  onSelectHost: (hostId: string) => void;
+  onToggleCheck: (hostId: string) => void;
+  onToggleTagExpand: (hostId: string) => void;
+  onEditHost: (host: HostRecord) => void;
+  onOpenSsh: (hostId: string) => void;
+  onProbeHost: (hostId: string) => void;
+  onDeleteHost: (hostId: string) => void;
+}
+
+const VpsTreeHostRow = memo(function VpsTreeHostRow({
+  host: h,
+  selected,
+  checked,
+  activePty,
+  telemetryOverride,
+  displayTags,
+  tagsExpanded,
+  locale,
+  onSelectHost,
+  onToggleCheck,
+  onToggleTagExpand,
+  onEditHost,
+  onOpenSsh,
+  onProbeHost,
+  onDeleteHost,
+}: VpsTreeHostRowProps): React.ReactElement {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const tele = useHostTelemetry(h.id, telemetryOverride);
+  const isTeleOnline = Boolean(tele?.online);
+  const dotClass = tele
+    ? isTeleOnline
+      ? 'bg-[var(--rh-success)] ring-2 ring-[var(--rh-success-soft)] animate-pulse motion-reduce:animate-none'
+      : 'bg-[var(--rh-danger)]'
+    : h.status === 'online'
+      ? 'bg-[var(--rh-success)]'
+      : h.status === 'offline' || h.status === 'auth_failed' || h.status === 'error'
+        ? 'bg-[var(--rh-danger)]'
+        : 'bg-[var(--rh-warning)]';
+  const roleLabel =
+    h.role === 'direct'
+      ? t('host.tree.tag.direct')
+      : h.role === 'relay'
+        ? t('host.tree.tag.relay')
+        : h.role === 'landing'
+          ? t('host.tree.tag.landing')
+          : t('host.tree.tag.general');
+  const subMeta = h.region ? `${roleLabel} · ${h.region}` : roleLabel;
+  const teleCompact =
+    isTeleOnline && tele
+      ? `${Math.round(tele.cpuPct)}% | ${formatBps(tele.netRxBps + tele.netTxBps)}`
+      : '';
+
+  const shownTags = tagsExpanded ? displayTags : displayTags.slice(0, MAX_CARD_TAGS_COLLAPSED);
+  const overflowCount = Math.max(0, displayTags.length - shownTags.length);
+
+  const renderTagTooltip = (tag: HostDisplayTag): string => {
+    if (!tag.isAuto) return `${t('host.tags.manualGroup')}: ${tag.label}`;
+    const parts = [tag.label];
+    if (tag.source) parts.push(`${t('host.tags.sourceLabel')}: ${tag.source}`);
+    const ts = formatShortUpdatedAt(tag.updatedAt);
+    if (ts) parts.push(`${t('host.tags.updatedLabel')}: ${ts}`);
+    return parts.join(' · ');
+  };
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        render={
+          <div
+            data-selected={selected ? 'true' : undefined}
+            className={`group flex items-start gap-1.5 rounded-[var(--rh-radius-md)] border border-transparent px-2 py-2 text-[12px] transition-colors ${
+              selected
+                ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
+                : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
+            }`}
+          >
+            <div className="mt-0.5 flex shrink-0 items-center">
+              <Checkbox
+                aria-label={t('host.tree.selectHost', { name: h.name })}
+                checked={checked}
+                data-testid={`vps-check-${h.id}`}
+                onCheckedChange={() => onToggleCheck(h.id)}
+              />
+            </div>
+            <TreeItem
+              selected={selected}
+              title={formatHostPort(h.host, h.port)}
+              data-testid={`vps-item-${h.id}`}
+              className="min-w-0 flex-1 flex-col items-stretch gap-0.5 border-0 bg-transparent p-0 hover:bg-transparent"
+              onClick={() => onSelectHost(h.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onSelectHost(h.id);
+                }
+              }}
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
+                    data-testid={`vps-live-dot-${h.id}`}
+                    data-live={isTeleOnline ? 'true' : 'false'}
+                    aria-hidden="true"
+                  />
+                  <span className="truncate text-[12.5px] font-medium leading-tight">
+                    {h.name}
+                  </span>
+                </div>
+                {activePty && (
+                  <Badge
+                    variant="success"
+                    className="mono shrink-0 px-1.5 py-0 text-[10px]"
+                    data-testid={`vps-pty-badge-${h.id}`}
+                  >
+                    &gt;_
+                  </Badge>
+                )}
+              </div>
+              <div className="flex h-[15px] items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
+                <span className="truncate">{subMeta}</span>
+                {teleCompact ? (
+                  <span
+                    className="mono shrink-0 tabular-nums text-[10px] text-[var(--rh-text-secondary)]"
+                    data-testid={`vps-telemetry-summary-${h.id}`}
+                  >
+                    {teleCompact}
+                  </span>
+                ) : h.lastRttMs >= 0 ? (
+                  <span className="mono shrink-0 tabular-nums text-[10.5px]">
+                    {h.lastRttMs}ms
+                  </span>
+                ) : null}
+              </div>
+              {displayTags.length > 0 && (
+                <div
+                  className="mt-1 flex flex-wrap items-center gap-1 pl-3"
+                  data-testid={`vps-host-tags-${h.id}`}
+                >
+                  {shownTags.map((tag, idx) => (
+                    <span
+                      key={`${tag.isAuto ? 'auto' : 'man'}-${tag.dim ?? idx}-${tag.label}`}
+                      title={renderTagTooltip(tag)}
+                      data-testid={`vps-host-tag-${h.id}-${tag.isAuto ? (tag.dim || idx) : `manual-${idx}`}`}
+                      data-tag-kind={tag.isAuto ? 'auto' : 'manual'}
+                      className={`inline-flex max-w-[92px] items-center gap-1 rounded-[var(--rh-radius-sm)] border px-1.5 py-0 text-[9.5px] leading-[15px] ${
+                        tag.isAuto
+                          ? autoTagToneClasses(tag.tone)
+                          : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-muted)]'
+                      }`}
+                    >
+                      {tag.isAuto && (
+                        <span
+                          className="h-[4.5px] w-[4.5px] shrink-0 rounded-full bg-current opacity-85"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate">{tag.label}</span>
+                    </span>
+                  ))}
+                  {overflowCount > 0 && (
+                    <button
+                      type="button"
+                      title={`${t('host.tags.expandAll')}: ${displayTags.map((d) => d.label).join(' · ')}`}
+                      aria-label={t('host.tags.expandAll')}
+                      data-testid={`vps-host-tags-more-${h.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleTagExpand(h.id);
+                      }}
+                      className="cursor-pointer rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1 py-0 text-[9.5px] leading-[15px] font-medium text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)]"
+                    >
+                      {t('host.tags.moreCount', { count: overflowCount })}
+                    </button>
+                  )}
+                  {tagsExpanded && displayTags.length > MAX_CARD_TAGS_COLLAPSED && (
+                    <button
+                      type="button"
+                      aria-label={t('host.tags.collapseTags')}
+                      data-testid={`vps-host-tags-collapse-${h.id}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onToggleTagExpand(h.id);
+                      }}
+                      className="cursor-pointer rounded-[var(--rh-radius-sm)] px-1 py-0 text-[9.5px] leading-[15px] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+                    >
+                      {t('host.tags.collapseTags')}
+                    </button>
+                  )}
+                </div>
+              )}
+            </TreeItem>
+            <button
+              type="button"
+              aria-label={`${t('host.tree.context.editHost')} ${h.name}`}
+              data-testid={`host-tree-edit-${h.id}`}
+              onClick={() => onEditHost(h)}
+              className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] opacity-0 transition-opacity hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+            >
+              <PencilIcon className="h-3 w-3" />
+            </button>
+          </div>
+        }
+      />
+      <ContextMenuPopup>
+        <ContextMenuItem
+          data-testid={`host-tree-ctx-edit-${h.id}`}
+          onClick={() => onEditHost(h)}
+        >
+          <PencilIcon className="h-3.5 w-3.5" />
+          <span>{t('host.tree.context.editHost')}</span>
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => onOpenSsh(h.id)}>
+          <TerminalIcon className="h-3.5 w-3.5" />
+          <span>{t('host.tab.ssh')}</span>
+        </ContextMenuItem>
+        <ContextMenuItem onClick={() => onProbeHost(h.id)}>
+          <RefreshCwIcon className="h-3.5 w-3.5" />
+          <span>{t('host.header.refreshProbe')}</span>
+        </ContextMenuItem>
+        <ContextMenuSeparator />
+        <ContextMenuItem variant="danger" onClick={() => onDeleteHost(h.id)}>
+          <Trash2Icon className="h-3.5 w-3.5" />
+          <span>{t('host.header.deleteHost')}</span>
+        </ContextMenuItem>
+      </ContextMenuPopup>
+    </ContextMenu>
+  );
+});
+
 function VpsTreeSidebarImpl({
   hosts,
   selectedHostId,
@@ -169,18 +409,17 @@ function VpsTreeSidebarImpl({
   onBatchAgent,
 }: VpsTreeSidebarProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  const telemetryByHost = useTelemetryByHost(telemetryByHostProp);
   const [expandedTagHostIds, setExpandedTagHostIds] = useState<Set<string>>(() => new Set());
   const [moreTagsOpen, setMoreTagsOpen] = useState(false);
 
-  const toggleHostTagExpand = (hostId: string) => {
+  const toggleHostTagExpand = useCallback((hostId: string) => {
     setExpandedTagHostIds((prev) => {
       const next = new Set(prev);
       if (next.has(hostId)) next.delete(hostId);
       else next.add(hostId);
       return next;
     });
-  };
+  }, []);
 
   // Precompute per-host display tags & searchable tag tokens once per (hosts, locale)
   // so search typing, filter clicks, and telemetry ticks perform zero render-loop JSON.parse.
@@ -368,15 +607,6 @@ function VpsTreeSidebarImpl({
     return { displayedDynamicTags: inline, overflowDynamicTags: overflow };
   }, [dynamicTagChips, tagFilter]);
   const hiddenDynamicTagCount = overflowDynamicTags.length;
-
-  const renderTagTooltip = (tag: HostDisplayTag): string => {
-    if (!tag.isAuto) return `${t('host.tags.manualGroup')}: ${tag.label}`;
-    const parts = [tag.label];
-    if (tag.source) parts.push(`${t('host.tags.sourceLabel')}: ${tag.source}`);
-    const ts = formatShortUpdatedAt(tag.updatedAt);
-    if (ts) parts.push(`${t('host.tags.updatedLabel')}: ${ts}`);
-    return parts.join(' · ');
-  };
 
   return (
     <aside className="rh-tree" aria-label={t('host.tree.title')} data-testid="vps-tree">
@@ -603,206 +833,28 @@ function VpsTreeSidebarImpl({
           </div>
         ) : (
           <Tree aria-label={t('host.tree.title')}>
-            {visibleHosts.map((h) => {
-              const selected = h.id === selectedHostId;
-              const checked = checkedHostIds.has(h.id);
-              const activePty = activeSshHostIds.has(h.id);
-              const tele = telemetryByHost?.[h.id];
-              const isTeleOnline = Boolean(tele?.online);
-              const dotClass = tele
-                ? isTeleOnline
-                  ? 'bg-[var(--rh-success)] ring-2 ring-[var(--rh-success-soft)] animate-pulse motion-reduce:animate-none'
-                  : 'bg-[var(--rh-danger)]'
-                : h.status === 'online'
-                  ? 'bg-[var(--rh-success)]'
-                  : h.status === 'offline' || h.status === 'auth_failed' || h.status === 'error'
-                    ? 'bg-[var(--rh-danger)]'
-                    : 'bg-[var(--rh-warning)]';
-              const roleLabel =
-                h.role === 'direct'
-                  ? t('host.tree.tag.direct')
-                  : h.role === 'relay'
-                    ? t('host.tree.tag.relay')
-                    : h.role === 'landing'
-                      ? t('host.tree.tag.landing')
-                      : t('host.tree.tag.general');
-              const subMeta = h.region ? `${roleLabel} · ${h.region}` : roleLabel;
-              const teleCompact = isTeleOnline && tele
-                ? `${Math.round(tele.cpuPct)}% | ${formatBps(tele.netRxBps + tele.netTxBps)}`
-                : '';
-
-              const displayTags = hostTagIndex.get(h.id)?.displayTags ?? [];
-              const tagsExpanded = expandedTagHostIds.has(h.id);
-              const shownTags = tagsExpanded
-                ? displayTags
-                : displayTags.slice(0, MAX_CARD_TAGS_COLLAPSED);
-              const overflowCount = Math.max(0, displayTags.length - shownTags.length);
-
-              return (
-                <ContextMenu key={h.id}>
-                  <ContextMenuTrigger
-                    render={
-                      <div
-                        data-selected={selected ? 'true' : undefined}
-                        className={`group flex items-start gap-1.5 rounded-[var(--rh-radius-md)] border border-transparent px-2 py-2 text-[12px] transition-colors ${
-                          selected
-                            ? 'bg-[var(--rh-primary-soft)] text-[var(--rh-brand-text)]'
-                            : 'text-[var(--rh-text-secondary)] hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)]'
-                        }`}
-                      >
-                        <div className="mt-0.5 flex shrink-0 items-center">
-                          <Checkbox
-                            aria-label={t('host.tree.selectHost', { name: h.name })}
-                            checked={checked}
-                            data-testid={`vps-check-${h.id}`}
-                            onCheckedChange={() => onToggleCheck(h.id)}
-                          />
-                        </div>
-                        <TreeItem
-                          selected={selected}
-                          title={formatHostPort(h.host, h.port)}
-                          data-testid={`vps-item-${h.id}`}
-                          className="min-w-0 flex-1 flex-col items-stretch gap-0.5 border-0 bg-transparent p-0 hover:bg-transparent"
-                          onClick={() => onSelectHost(h.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              onSelectHost(h.id);
-                            }
-                          }}
-                        >
-                          <div className="flex items-center justify-between gap-1.5">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
-                                data-testid={`vps-live-dot-${h.id}`}
-                                data-live={isTeleOnline ? 'true' : 'false'}
-                                aria-hidden="true"
-                              />
-                              <span className="truncate text-[12.5px] font-medium leading-tight">
-                                {h.name}
-                              </span>
-                            </div>
-                            {activePty && (
-                              <Badge
-                                variant="success"
-                                className="mono shrink-0 px-1.5 py-0 text-[10px]"
-                                data-testid={`vps-pty-badge-${h.id}`}
-                              >
-                                &gt;_
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="flex h-[15px] items-center justify-between gap-1.5 pl-3 text-[11px] text-[var(--rh-text-muted)]">
-                            <span className="truncate">{subMeta}</span>
-                            {teleCompact ? (
-                              <span
-                                className="mono shrink-0 tabular-nums text-[10px] text-[var(--rh-text-secondary)]"
-                                data-testid={`vps-telemetry-summary-${h.id}`}
-                              >
-                                {teleCompact}
-                              </span>
-                            ) : h.lastRttMs >= 0 ? (
-                              <span className="mono shrink-0 tabular-nums text-[10.5px]">
-                                {h.lastRttMs}ms
-                              </span>
-                            ) : null}
-                          </div>
-                          {displayTags.length > 0 && (
-                            <div
-                              className="mt-1 flex flex-wrap items-center gap-1 pl-3"
-                              data-testid={`vps-host-tags-${h.id}`}
-                            >
-                              {shownTags.map((tag, idx) => (
-                                <span
-                                  key={`${tag.isAuto ? 'auto' : 'man'}-${tag.dim ?? idx}-${tag.label}`}
-                                  title={renderTagTooltip(tag)}
-                                  data-testid={`vps-host-tag-${h.id}-${tag.isAuto ? (tag.dim || idx) : `manual-${idx}`}`}
-                                  data-tag-kind={tag.isAuto ? 'auto' : 'manual'}
-                                  className={`inline-flex max-w-[92px] items-center gap-1 rounded-[var(--rh-radius-sm)] border px-1.5 py-0 text-[9.5px] leading-[15px] ${
-                                    tag.isAuto
-                                      ? autoTagToneClasses(tag.tone)
-                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] text-[var(--rh-text-muted)]'
-                                  }`}
-                                >
-                                  {tag.isAuto && (
-                                    <span
-                                      className="h-[4.5px] w-[4.5px] shrink-0 rounded-full bg-current opacity-85"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                  <span className="truncate">{tag.label}</span>
-                                </span>
-                              ))}
-                              {overflowCount > 0 && (
-                                <button
-                                  type="button"
-                                  title={`${t('host.tags.expandAll')}: ${displayTags.map((d) => d.label).join(' · ')}`}
-                                  aria-label={t('host.tags.expandAll')}
-                                  data-testid={`vps-host-tags-more-${h.id}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleHostTagExpand(h.id);
-                                  }}
-                                  className="cursor-pointer rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-1 py-0 text-[9.5px] leading-[15px] font-medium text-[var(--rh-text-secondary)] hover:border-[var(--rh-border-strong)] hover:text-[var(--rh-text-primary)]"
-                                >
-                                  {t('host.tags.moreCount', { count: overflowCount })}
-                                </button>
-                              )}
-                              {tagsExpanded && displayTags.length > MAX_CARD_TAGS_COLLAPSED && (
-                                <button
-                                  type="button"
-                                  aria-label={t('host.tags.collapseTags')}
-                                  data-testid={`vps-host-tags-collapse-${h.id}`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    toggleHostTagExpand(h.id);
-                                  }}
-                                  className="cursor-pointer rounded-[var(--rh-radius-sm)] px-1 py-0 text-[9.5px] leading-[15px] text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
-                                >
-                                  {t('host.tags.collapseTags')}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </TreeItem>
-                        <button
-                          type="button"
-                          aria-label={`${t('host.tree.context.editHost')} ${h.name}`}
-                          data-testid={`host-tree-edit-${h.id}`}
-                          onClick={() => onEditHost(h)}
-                          className="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--rh-radius-sm)] text-[var(--rh-text-muted)] opacity-0 transition-opacity hover:bg-[var(--rh-bg-subtle)] hover:text-[var(--rh-text-primary)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
-                        >
-                          <PencilIcon className="h-3 w-3" />
-                        </button>
-                      </div>
-                    }
-                  />
-                  <ContextMenuPopup>
-                    <ContextMenuItem
-                      data-testid={`host-tree-ctx-edit-${h.id}`}
-                      onClick={() => onEditHost(h)}
-                    >
-                      <PencilIcon className="h-3.5 w-3.5" />
-                      <span>{t('host.tree.context.editHost')}</span>
-                    </ContextMenuItem>
-                    <ContextMenuItem onClick={() => onOpenSsh(h.id)}>
-                      <TerminalIcon className="h-3.5 w-3.5" />
-                      <span>{t('host.tab.ssh')}</span>
-                    </ContextMenuItem>
-                    <ContextMenuItem onClick={() => onProbeHost(h.id)}>
-                      <RefreshCwIcon className="h-3.5 w-3.5" />
-                      <span>{t('host.header.refreshProbe')}</span>
-                    </ContextMenuItem>
-                    <ContextMenuSeparator />
-                    <ContextMenuItem variant="danger" onClick={() => onDeleteHost(h.id)}>
-                      <Trash2Icon className="h-3.5 w-3.5" />
-                      <span>{t('host.header.deleteHost')}</span>
-                    </ContextMenuItem>
-                  </ContextMenuPopup>
-                </ContextMenu>
-              );
-            })}
+            {visibleHosts.map((h) => (
+              <VpsTreeHostRow
+                key={h.id}
+                host={h}
+                selected={h.id === selectedHostId}
+                checked={checkedHostIds.has(h.id)}
+                activePty={activeSshHostIds.has(h.id)}
+                telemetryOverride={
+                  telemetryByHostProp !== undefined ? (telemetryByHostProp[h.id] ?? null) : undefined
+                }
+                displayTags={hostTagIndex.get(h.id)?.displayTags ?? EMPTY_DISPLAY_TAGS}
+                tagsExpanded={expandedTagHostIds.has(h.id)}
+                locale={locale}
+                onSelectHost={onSelectHost}
+                onToggleCheck={onToggleCheck}
+                onToggleTagExpand={toggleHostTagExpand}
+                onEditHost={onEditHost}
+                onOpenSsh={onOpenSsh}
+                onProbeHost={onProbeHost}
+                onDeleteHost={onDeleteHost}
+              />
+            ))}
           </Tree>
         )}
       </div>
