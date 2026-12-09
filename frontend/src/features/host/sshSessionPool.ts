@@ -1,6 +1,7 @@
 import type { FitAddon } from '@xterm/addon-fit';
 import type { Terminal } from '@xterm/xterm';
-import { SshApi, type SshStreamChunk } from '@/lib/bridge';
+import { SshApi } from '@/lib/bridge/host';
+import type { SshStreamChunk } from '@/lib/bridge/types';
 
 export type PtyConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'auth_failed';
 

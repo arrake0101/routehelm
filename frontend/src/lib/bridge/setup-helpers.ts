@@ -1,7 +1,8 @@
 import type { UIMessage } from '../agent-types';
 import type { ConnectorConfig, ConnectorHealthStatus, PanelHostEligibility, SetupInboxItem, SetupInboxStatus, SetupProbePanelStatus, SetupQuickAction, VerifyConnectorKeyInput, VerifyConnectorKeyResult } from '../settings-schema';
 import type { HostRecord, AgentSessionUpdatedPayload } from './types';
-import { standalone, emitStandalone } from './shared';
+import { emitStandalone, registerStandaloneSetupReset } from './shared';
+import { standalone } from '../standalone-bridge-state';
 import { loadProxyStandalone } from './proxy';
 
 interface BuiltinConnectorBlueprint {
@@ -493,6 +494,8 @@ export function resetStandaloneSetupInbox(): void {
     }
   }
 }
+
+registerStandaloneSetupReset(resetStandaloneSetupInbox);
 
 export function recordStandaloneSetupAudit(
   sessionId: string | undefined,

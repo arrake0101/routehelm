@@ -22,13 +22,12 @@ import {
   TabsPanel,
   TabsTab,
 } from '@/components/ui';
-import {
-  HostsApi,
-  SshApi,
-  type ActiveSessionInfo,
-  type CredentialMeta,
-  type HostRecord,
-} from '@/lib/bridge';
+import { HostsApi, SshApi } from '@/lib/bridge/host';
+import type {
+  ActiveSessionInfo,
+  CredentialMeta,
+  HostRecord,
+} from '@/lib/bridge/types';
 import { formatHostPort, formatUserHostPort, normalizeSshRouteMode } from '@/lib/host-format';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import type { HostTelemetryFrame, ProbeHubStatus } from '@/lib/probe-types';

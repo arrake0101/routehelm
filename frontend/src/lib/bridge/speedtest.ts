@@ -13,25 +13,42 @@ import type {
   SpeedtestScheduleDTO,
   SpeedtestV2Progress,
 } from '../speedtest-types';
-import {
-  cancelSpeedtestStandalone,
-  deleteSpeedtestScheduleStandalone,
-  enqueueSpeedtestsStandalone,
-  getQueueStateStandalone,
-  getSpeedtestAnalyticsStandalone,
-  listRouteTargetsStandalone,
-  listRouteTraceRunsStandalone,
-  listSpeedtestRunsStandalone,
-  listSpeedtestSchedulesStandalone,
-  runRouteTraceStandalone,
-  runSpeedtestStandalone,
-  saveSpeedtestScheduleStandalone,
-  subscribeStandaloneRouteTraceProgress,
-  subscribeStandaloneSpeedtestProgress,
-  subscribeStandaloneSpeedtestQueue,
-  toggleSpeedtestScheduleStandalone,
-} from '../speedtest-standalone';
 import { callBackend, detectRuntimeMode, subscribeEvent } from './shared';
+
+type SpeedtestStandaloneModule = typeof import('../speedtest-standalone');
+
+let speedtestStandaloneMod: SpeedtestStandaloneModule | null = null;
+let speedtestStandalonePromise: Promise<SpeedtestStandaloneModule> | null = null;
+
+function loadSpeedtestStandalone(): Promise<SpeedtestStandaloneModule> {
+  if (speedtestStandaloneMod) return Promise.resolve(speedtestStandaloneMod);
+  if (!speedtestStandalonePromise) {
+    speedtestStandalonePromise = import('../speedtest-standalone').then((mod) => {
+      speedtestStandaloneMod = mod;
+      return mod;
+    });
+  }
+  return speedtestStandalonePromise;
+}
+
+function subscribeStandaloneSpeedtest<T>(
+  pick: (mod: SpeedtestStandaloneModule) => (cb: (payload: T) => void) => () => void,
+  cb: (payload: T) => void,
+): () => void {
+  if (speedtestStandaloneMod) {
+    return pick(speedtestStandaloneMod)(cb);
+  }
+  let cancelled = false;
+  let unsub = () => {};
+  void loadSpeedtestStandalone().then((mod) => {
+    if (cancelled) return;
+    unsub = pick(mod)(cb);
+  });
+  return () => {
+    cancelled = true;
+    unsub();
+  };
+}
 
 export const SpeedtestApi = {
   async getQueueState(): Promise<SpeedtestQueueStateDTO> {
@@ -39,21 +56,21 @@ export const SpeedtestApi = {
       const res = await callBackend<SpeedtestQueueStateDTO>('SpeedtestService.GetQueueState', {}, []);
       return res ?? { running: false, active: null, queued: [] };
     }
-    return getQueueStateStandalone();
+    return (await loadSpeedtestStandalone()).getQueueStateStandalone();
   },
 
   async enqueueSpeedtests(req: EnqueueSpeedtestsRequest): Promise<SpeedtestQueueStateDTO> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SpeedtestQueueStateDTO>('SpeedtestService.EnqueueSpeedtests', req, [req]);
     }
-    return enqueueSpeedtestsStandalone(req);
+    return (await loadSpeedtestStandalone()).enqueueSpeedtestsStandalone(req);
   },
 
   async runSpeedtest(req: RunSpeedtestRequest): Promise<SpeedtestRunDTO> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SpeedtestRunDTO>('SpeedtestService.RunSpeedtest', req, [req]);
     }
-    return runSpeedtestStandalone(req);
+    return (await loadSpeedtestStandalone()).runSpeedtestStandalone(req);
   },
 
   async cancelSpeedtest(jobOrNodeId = ''): Promise<SpeedtestQueueStateDTO> {
@@ -64,7 +81,7 @@ export const SpeedtestApi = {
         [jobOrNodeId],
       );
     }
-    return cancelSpeedtestStandalone(jobOrNodeId);
+    return (await loadSpeedtestStandalone()).cancelSpeedtestStandalone(jobOrNodeId);
   },
 
   async listSpeedtestRuns(filter: SpeedtestRunFilter = {}): Promise<SpeedtestRunDTO[]> {
@@ -72,7 +89,7 @@ export const SpeedtestApi = {
       const res = await callBackend<SpeedtestRunDTO[]>('SpeedtestService.ListSpeedtestRuns', filter, [filter]);
       return res ?? [];
     }
-    return listSpeedtestRunsStandalone(filter);
+    return (await loadSpeedtestStandalone()).listSpeedtestRunsStandalone(filter);
   },
 
   async getSpeedtestAnalytics(nodeId = '', hostId = ''): Promise<SpeedtestAnalyticsDTO> {
@@ -83,7 +100,7 @@ export const SpeedtestApi = {
         [nodeId, hostId],
       );
     }
-    return getSpeedtestAnalyticsStandalone(nodeId, hostId);
+    return (await loadSpeedtestStandalone()).getSpeedtestAnalyticsStandalone(nodeId, hostId);
   },
 
   async listSchedules(): Promise<SpeedtestScheduleDTO[]> {
@@ -91,14 +108,14 @@ export const SpeedtestApi = {
       const res = await callBackend<SpeedtestScheduleDTO[]>('SpeedtestService.ListSpeedtestSchedules', {}, []);
       return res ?? [];
     }
-    return listSpeedtestSchedulesStandalone();
+    return (await loadSpeedtestStandalone()).listSpeedtestSchedulesStandalone();
   },
 
   async saveSchedule(inReq: SaveSpeedtestScheduleInput): Promise<SpeedtestScheduleDTO> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SpeedtestScheduleDTO>('SpeedtestService.SaveSpeedtestSchedule', inReq, [inReq]);
     }
-    return saveSpeedtestScheduleStandalone(inReq);
+    return (await loadSpeedtestStandalone()).saveSpeedtestScheduleStandalone(inReq);
   },
 
   async toggleSchedule(id: string, enabled: boolean): Promise<SpeedtestScheduleDTO> {
@@ -109,7 +126,7 @@ export const SpeedtestApi = {
         [id, enabled],
       );
     }
-    return toggleSpeedtestScheduleStandalone(id, enabled);
+    return (await loadSpeedtestStandalone()).toggleSpeedtestScheduleStandalone(id, enabled);
   },
 
   async deleteSchedule(id: string): Promise<void> {
@@ -117,14 +134,17 @@ export const SpeedtestApi = {
       await callBackend<{ ok: boolean }>('SpeedtestService.DeleteSpeedtestSchedule', { id }, [id]);
       return;
     }
-    return deleteSpeedtestScheduleStandalone(id);
+    return (await loadSpeedtestStandalone()).deleteSpeedtestScheduleStandalone(id);
   },
 
   async triggerScheduleNow(id: string): Promise<SpeedtestQueueStateDTO> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<SpeedtestQueueStateDTO>('SpeedtestService.TriggerSpeedtestScheduleNow', { id }, [id]);
     }
-    return enqueueSpeedtestsStandalone({ nodeIds: ['pnode_self_1'], triggerSource: 'cron' });
+    return (await loadSpeedtestStandalone()).enqueueSpeedtestsStandalone({
+      nodeIds: ['pnode_self_1'],
+      triggerSource: 'cron',
+    });
   },
 
   async listRouteTargets(): Promise<RouteTargetDTO[]> {
@@ -132,14 +152,14 @@ export const SpeedtestApi = {
       const res = await callBackend<RouteTargetDTO[]>('SpeedtestService.ListRouteTargets', {}, []);
       return res ?? [];
     }
-    return listRouteTargetsStandalone();
+    return (await loadSpeedtestStandalone()).listRouteTargetsStandalone();
   },
 
   async runRouteTrace(inReq: RunRouteTraceInput): Promise<RouteTraceRunDTO> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<RouteTraceRunDTO>('SpeedtestService.RunRouteTrace', inReq, [inReq]);
     }
-    return runRouteTraceStandalone(inReq);
+    return (await loadSpeedtestStandalone()).runRouteTraceStandalone(inReq);
   },
 
   async listRouteTraceRuns(targetId = '', hostId = '', limit = 20): Promise<RouteTraceRunDTO[]> {
@@ -151,45 +171,39 @@ export const SpeedtestApi = {
       );
       return res ?? [];
     }
-    return listRouteTraceRunsStandalone(targetId, hostId, limit);
+    return (await loadSpeedtestStandalone()).listRouteTraceRunsStandalone(targetId, hostId, limit);
   },
 
   subscribeSpeedtestProgress(onProgress: (ev: SpeedtestV2Progress) => void): () => void {
-    const unsubStandalone = subscribeStandaloneSpeedtestProgress(onProgress);
-    const unsubBackend = subscribeEvent<SpeedtestV2Progress>('speedtest:progress', (data) => {
+    if (detectRuntimeMode() === 'standalone') {
+      return subscribeStandaloneSpeedtest((m) => m.subscribeStandaloneSpeedtestProgress, onProgress);
+    }
+    return subscribeEvent<SpeedtestV2Progress>('speedtest:progress', (data) => {
       if (data && typeof data === 'object') {
         onProgress(data);
       }
     });
-    return () => {
-      unsubStandalone();
-      unsubBackend();
-    };
   },
 
   subscribeSpeedtestQueue(onQueue: (st: SpeedtestQueueStateDTO) => void): () => void {
-    const unsubStandalone = subscribeStandaloneSpeedtestQueue(onQueue);
-    const unsubBackend = subscribeEvent<SpeedtestQueueStateDTO>('speedtest:queue', (data) => {
+    if (detectRuntimeMode() === 'standalone') {
+      return subscribeStandaloneSpeedtest((m) => m.subscribeStandaloneSpeedtestQueue, onQueue);
+    }
+    return subscribeEvent<SpeedtestQueueStateDTO>('speedtest:queue', (data) => {
       if (data && typeof data === 'object') {
         onQueue(data);
       }
     });
-    return () => {
-      unsubStandalone();
-      unsubBackend();
-    };
   },
 
   subscribeRouteTraceProgress(onProgress: (ev: RouteTraceProgress) => void): () => void {
-    const unsubStandalone = subscribeStandaloneRouteTraceProgress(onProgress);
-    const unsubBackend = subscribeEvent<RouteTraceProgress>('routetrace:progress', (data) => {
+    if (detectRuntimeMode() === 'standalone') {
+      return subscribeStandaloneSpeedtest((m) => m.subscribeStandaloneRouteTraceProgress, onProgress);
+    }
+    return subscribeEvent<RouteTraceProgress>('routetrace:progress', (data) => {
       if (data && typeof data === 'object') {
         onProgress(data);
       }
     });
-    return () => {
-      unsubStandalone();
-      unsubBackend();
-    };
   },
 };

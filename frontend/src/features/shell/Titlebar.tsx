@@ -20,7 +20,7 @@ import {
   MenuSeparator,
   MenuTrigger,
 } from '@/components/ui';
-import { detectRuntimeMode } from '@/lib/bridge';
+import { detectRuntimeMode } from '@/lib/bridge/shared';
 import { stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
 import type { ProxyRuntimeStatus } from '@/lib/proxy-types';
 import { TitlebarProxyChip } from '@/features/proxy/TitlebarProxyChip';

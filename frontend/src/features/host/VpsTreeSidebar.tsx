@@ -31,8 +31,8 @@ import {
   getHostMergedTagTokens,
   type AutoTagTone,
   type HostDisplayTag,
-  type HostRecord,
-} from '@/lib/bridge';
+} from '@/lib/host-tags';
+import type { HostRecord } from '@/lib/bridge/types';
 import { formatHostPort } from '@/lib/host-format';
 import { resolveEffectiveLocale, translate } from '@/lib/i18n';
 import { formatBps, type HostTelemetryFrame } from '@/lib/probe-types';

@@ -13,34 +13,26 @@ import {
   Input,
   TooltipProvider,
 } from '@/components/ui';
-import {
-  detectRuntimeMode,
-  HostsApi,
-  I18nApi,
-  LogsApi,
-  ProbeApi,
-  ProxyApi,
-  SettingsApi,
-  ShellApi,
-  SshApi,
-  UpdaterApi,
-  VaultApi,
-  type ActiveSessionInfo,
-  type BackupSnapshotInfo,
-  type CredentialMeta,
-  type FlowListItemDTO,
-  type GuardChoice,
-  type HostRecord,
-  type LogEntry,
-  type MonitorCFSMThemeId,
-  type MonitorDashboardLayout,
-  type ProxyRuntimeStatus,
-  type ProxyTrafficSample,
-  type QuitGuardStatus,
-  type SetupInboxStatus,
-  type SshStreamChunk,
-  type UpdaterStatus,
-} from '@/lib/bridge';
+import { detectRuntimeMode, LogsApi } from '@/lib/bridge/shared';
+import { HostsApi, ProbeApi, SshApi } from '@/lib/bridge/host';
+import { ProxyApi } from '@/lib/bridge/proxy';
+import { I18nApi, SettingsApi, VaultApi } from '@/lib/bridge/settings';
+import { ShellApi, UpdaterApi } from '@/lib/bridge/system';
+import type {
+  ActiveSessionInfo,
+  BackupSnapshotInfo,
+  CredentialMeta,
+  GuardChoice,
+  HostRecord,
+  LogEntry,
+  QuitGuardStatus,
+  SshStreamChunk,
+  UpdaterStatus,
+} from '@/lib/bridge/types';
+import type { FlowListItemDTO } from '@/lib/flow-types';
+import type { MonitorCFSMThemeId, MonitorDashboardLayout } from '@/lib/probe-types';
+import type { ProxyRuntimeStatus, ProxyTrafficSample } from '@/lib/proxy-types';
+import type { SetupInboxStatus } from '@/lib/settings-schema';
 import {
   ensureLocaleLoaded,
   hasCjk,

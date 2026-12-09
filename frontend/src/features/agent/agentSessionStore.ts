@@ -5,9 +5,10 @@ import type {
   AgentSession,
   UIMessage,
 } from '@/lib/agent-types';
-import type { HostRecord } from '@/lib/bridge';
+import type { HostRecord } from '@/lib/bridge/types';
 import type { AgentQueuedPrompt } from './AgentComposer';
-import { NEW_CHAT_QUEUE_KEY } from './agentDrawerHelpers';
+
+export const NEW_CHAT_QUEUE_KEY = '__new_chat__';
 
 export type SessionDateGroupKind =
   | 'pinned'
