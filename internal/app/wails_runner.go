@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -487,6 +488,50 @@ func trayWindowBackgroundColour(deps *Deps) application.RGBA {
 	return application.NewRGB(247, 248, 250)
 }
 
+const (
+	trayToggleDedupWindow  = 120 * time.Millisecond
+	trayHideReopenCooldown = 220 * time.Millisecond
+)
+
+type trayPopoverToggleGuard struct {
+	lastTriggerMs atomic.Int64
+	lastHideMs    atomic.Int64
+}
+
+func (g *trayPopoverToggleGuard) MarkHidden(now time.Time) {
+	if g == nil {
+		return
+	}
+	g.lastHideMs.Store(now.UnixMilli())
+}
+
+func (g *trayPopoverToggleGuard) ShouldToggle(now time.Time) bool {
+	if g == nil {
+		return true
+	}
+	nowMs := now.UnixMilli()
+	if lastHide := g.lastHideMs.Load(); lastHide != 0 {
+		if delta := nowMs - lastHide; delta >= 0 && delta < trayHideReopenCooldown.Milliseconds() {
+			return false
+		}
+	}
+	for {
+		lastTrigger := g.lastTriggerMs.Load()
+		if lastTrigger != 0 {
+			if delta := nowMs - lastTrigger; delta >= 0 && delta < trayToggleDedupWindow.Milliseconds() {
+				return false
+			}
+		}
+		if g.lastTriggerMs.CompareAndSwap(lastTrigger, nowMs) {
+			return true
+		}
+	}
+}
+
+func shouldUseNativeTrayMenuFallback(goos string) bool {
+	return goos == "linux"
+}
+
 func trayPopoverWindowOptions(deps *Deps) application.WebviewWindowOptions {
 	return application.WebviewWindowOptions{
 		Name:                       "routehelm-tray",
@@ -668,6 +713,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 	var mainVisible atomic.Bool
 	var trayVisible atomic.Bool
 	var quitting atomic.Bool
+	var toggleGuard trayPopoverToggleGuard
 
 	syncProxyWindowVisibility := func() {
 		if deps != nil && deps.Proxy != nil {
@@ -680,6 +726,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		tw := trayWin
 		winMu.Unlock()
 		if tw != nil {
+			toggleGuard.MarkHidden(time.Now())
 			tw.Hide()
 		}
 		trayVisible.Store(false)
@@ -808,6 +855,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			if ev != nil {
 				ev.Cancel()
 			}
+			toggleGuard.MarkHidden(time.Now())
 			tw.Hide()
 			trayVisible.Store(false)
 			syncProxyWindowVisibility()
@@ -822,10 +870,12 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		syncProxyWindowVisibility()
 	})
 	tw.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+		toggleGuard.MarkHidden(time.Now())
 		trayVisible.Store(false)
 		syncProxyWindowVisibility()
 	})
 	tw.OnWindowEvent(events.Common.WindowLostFocus, func(_ *application.WindowEvent) {
+		toggleGuard.MarkHidden(time.Now())
 		if !tw.IsVisible() {
 			trayVisible.Store(false)
 			syncProxyWindowVisibility()
@@ -927,6 +977,9 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		},
 	}
 	rebuildTrayMenu := func(force bool) {
+		if !shouldUseNativeTrayMenuFallback(runtime.GOOS) {
+			return
+		}
 		locale, labels := resolveTrayMenuLabels(deps)
 		snap := resolveTrayProxySnapshot(deps)
 		sig := buildTrayMenuSignature(locale, labels, snap)
@@ -956,9 +1009,18 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 
 	rebuildTrayMenu(true)
 	refreshTrayTooltip(true)
+	systray.OnClick(func() {
+		hideTrayPopover()
+		openMainWindow()
+	})
 	systray.OnDoubleClick(func() {
 		hideTrayPopover()
 		openMainWindow()
+	})
+	systray.OnRightClick(func() {
+		if toggleGuard.ShouldToggle(time.Now()) {
+			systray.ToggleWindow()
+		}
 	})
 
 	if deps != nil && deps.ProxySvc != nil {

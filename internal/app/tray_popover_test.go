@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 	"unicode"
 
 	"routehelm/internal/config"
@@ -341,5 +342,76 @@ func TestShellServiceTrayAndWindowRPCs(t *testing.T) {
 	}
 	if quitCalls != 2 {
 		t.Fatalf("expected HTTP QuitApp to invoke quitFn, got quitCalls=%d", quitCalls)
+	}
+}
+
+func TestTrayPopoverToggleGuard(t *testing.T) {
+	base := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	t.Run("deduplicates rapid trigger pair", func(t *testing.T) {
+		var guard trayPopoverToggleGuard
+		if !guard.ShouldToggle(base) {
+			t.Fatalf("expected initial trigger to succeed")
+		}
+		if guard.ShouldToggle(base.Add(5 * time.Millisecond)) {
+			t.Fatalf("expected duplicate trigger within 120ms to be suppressed")
+		}
+		if guard.ShouldToggle(base.Add(119 * time.Millisecond)) {
+			t.Fatalf("expected trigger at 119ms to be suppressed")
+		}
+		if !guard.ShouldToggle(base.Add(120 * time.Millisecond)) {
+			t.Fatalf("expected trigger at 120ms boundary to succeed")
+		}
+	})
+
+	t.Run("suppresses reopen during hide cooldown", func(t *testing.T) {
+		var guard trayPopoverToggleGuard
+		if !guard.ShouldToggle(base) {
+			t.Fatalf("expected initial open trigger to succeed")
+		}
+		hideAt := base.Add(1 * time.Second)
+		guard.MarkHidden(hideAt)
+		if guard.ShouldToggle(hideAt.Add(40 * time.Millisecond)) {
+			t.Fatalf("expected mouse-up reopen 40ms after hide to be suppressed")
+		}
+		if guard.ShouldToggle(hideAt.Add(219 * time.Millisecond)) {
+			t.Fatalf("expected reopen 219ms after hide to be suppressed")
+		}
+		if !guard.ShouldToggle(hideAt.Add(220 * time.Millisecond)) {
+			t.Fatalf("expected reopen 220ms after hide to succeed")
+		}
+		if guard.ShouldToggle(hideAt.Add(225 * time.Millisecond)) {
+			t.Fatalf("expected duplicate right-click event 5ms after reopen to be suppressed")
+		}
+	})
+
+	t.Run("allows sequential toggles spaced 250ms apart", func(t *testing.T) {
+		var guard trayPopoverToggleGuard
+		now := base
+		for i := 0; i < 6; i++ {
+			if !guard.ShouldToggle(now) {
+				t.Fatalf("expected sequential toggle %d at %v to succeed", i, now)
+			}
+			if i%2 == 1 {
+				guard.MarkHidden(now.Add(5 * time.Millisecond))
+			}
+			now = now.Add(250 * time.Millisecond)
+		}
+	})
+}
+
+func TestShouldUseNativeTrayMenuFallback(t *testing.T) {
+	cases := []struct {
+		goos string
+		want bool
+	}{
+		{goos: "windows", want: false},
+		{goos: "darwin", want: false},
+		{goos: "linux", want: true},
+	}
+	for _, tc := range cases {
+		if got := shouldUseNativeTrayMenuFallback(tc.goos); got != tc.want {
+			t.Fatalf("shouldUseNativeTrayMenuFallback(%q) = %v, want %v", tc.goos, got, tc.want)
+		}
 	}
 }
