@@ -2136,7 +2136,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
         ]}
       />,
     );
-    expect(screen.getByTestId('agent-workflow-draft-card')).toBeInTheDocument();
+    expect(await screen.findByTestId('agent-workflow-draft-card')).toBeInTheDocument();
     expect(screen.getByTestId('agent-workflow-draft-card').textContent).toContain('Nginx 校验重载流程');
 
     // AgentDrawer uses FlowApi.listFlows(), shows activeFlow @flow:<slug> pill & handles agent_rescue seed!

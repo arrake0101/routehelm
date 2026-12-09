@@ -13,7 +13,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -52,15 +52,29 @@ import {
   type HITLApprovalCard,
   type Settings,
 } from '@/lib/settings-schema';
-import { AgentSettingsTab, type HighRiskPatchOptions } from './AgentSettingsTab';
+import type { HighRiskPatchOptions } from './AgentSettingsTab';
 import { AppearanceTab } from './AppearanceTab';
-import { ConnectorsTab } from './ConnectorsTab';
-import { GeneralI18nTab } from './GeneralI18nTab';
 import { HitlDiffModal } from './HitlDiffModal';
-import { LocalProxySettingsTab } from './LocalProxySettingsTab';
-import { ProbeHubTab } from './ProbeHubTab';
 import { SettingsJsonEditor } from './SettingsJsonEditor';
-import { VaultTab } from './VaultTab';
+
+const LazyAgentSettingsTab = lazy(() =>
+  import('./AgentSettingsTab').then((m) => ({ default: m.AgentSettingsTab })),
+);
+const LazyConnectorsTab = lazy(() =>
+  import('./ConnectorsTab').then((m) => ({ default: m.ConnectorsTab })),
+);
+const LazyGeneralI18nTab = lazy(() =>
+  import('./GeneralI18nTab').then((m) => ({ default: m.GeneralI18nTab })),
+);
+const LazyLocalProxySettingsTab = lazy(() =>
+  import('./LocalProxySettingsTab').then((m) => ({ default: m.LocalProxySettingsTab })),
+);
+const LazyProbeHubTab = lazy(() =>
+  import('./ProbeHubTab').then((m) => ({ default: m.ProbeHubTab })),
+);
+const LazyVaultTab = lazy(() =>
+  import('./VaultTab').then((m) => ({ default: m.VaultTab })),
+);
 
 export type SettingsTabId =
   | 'appearance'
@@ -492,7 +506,7 @@ export function SettingsWorkspace({
   onProxyStatusMutated,
 }: SettingsWorkspaceProps): React.ReactElement {
   const [viewMode, setViewMode] = useState<'form' | 'json'>('form');
-  const [rawJson, setRawJson] = useState(() => JSON.stringify(settings, null, 2));
+  const [rawJson, setRawJson] = useState('');
   const [localSaved, setLocalSaved] = useState<Settings>(settings);
   const [localDirty, setLocalDirty] = useState(false);
   const [hitlCard, setHitlCard] = useState<HITLApprovalCard | null>(null);
@@ -537,17 +551,32 @@ export function SettingsWorkspace({
     onSettingsUpdated(next, previewOnly);
   };
 
-  const committedJson = useMemo(() => JSON.stringify(committedSettings, null, 2), [committedSettings]);
+  const committedJson = useMemo(
+    () => (viewMode === 'json' ? JSON.stringify(committedSettings, null, 2) : ''),
+    [committedSettings, viewMode],
+  );
   const lastCommittedJsonRef = useRef(committedJson);
   const jsonDirtyRef = useRef(false);
   const prevExternalHitlRef = useRef(externalHitlCard);
   const lastAppliedInitialTabRef = useRef<SettingsTabId | undefined>(undefined);
 
+  const switchViewMode = (nextMode: 'form' | 'json') => {
+    if (nextMode === 'json' && viewMode !== 'json') {
+      const nextSerialized = JSON.stringify(settings, null, 2);
+      jsonDirtyRef.current = false;
+      setRawJson(nextSerialized);
+      lastCommittedJsonRef.current = JSON.stringify(committedSettings, null, 2);
+    } else if (nextMode !== 'json') {
+      jsonDirtyRef.current = false;
+    }
+    setViewMode(nextMode);
+  };
+
   useEffect(() => {
     if (initialTab && initialTab !== lastAppliedInitialTabRef.current) {
       lastAppliedInitialTabRef.current = initialTab;
       if (initialTab !== activeTab) {
-        onChangeTab(initialTab);
+        startTransition(() => onChangeTab(initialTab));
       }
     }
   }, [initialTab, activeTab, onChangeTab]);
@@ -555,8 +584,6 @@ export function SettingsWorkspace({
   useEffect(() => {
     if (viewMode !== 'json') {
       jsonDirtyRef.current = false;
-      setRawJson(JSON.stringify(settings, null, 2));
-      lastCommittedJsonRef.current = committedJson;
       return;
     }
     if (committedJson !== lastCommittedJsonRef.current) {
@@ -565,7 +592,7 @@ export function SettingsWorkspace({
         setRawJson(committedJson);
       }
     }
-  }, [settings, committedJson, viewMode]);
+  }, [committedJson, viewMode]);
 
   // Also re-sync rawJson when parent-managed HITL card closes (e.g. user rejected high-risk JSON edit)
   useEffect(() => {
@@ -579,8 +606,11 @@ export function SettingsWorkspace({
   }, [externalHitlCard, committedJson, viewMode]);
 
   const jsonCheck = useMemo(() => {
+    if (viewMode !== 'json') {
+      return validateSettingsClient(settings);
+    }
     try {
-      const parsed = JSON.parse(rawJson);
+      const parsed = rawJson ? JSON.parse(rawJson) : settings;
       return validateSettingsClient(parsed);
     } catch (e) {
       return {
@@ -588,7 +618,7 @@ export function SettingsWorkspace({
         errors: [e instanceof Error ? e.message : 'Invalid JSON syntax'],
       };
     }
-  }, [rawJson]);
+  }, [viewMode, rawJson, settings]);
 
   const handleLowRiskPreview = async (ops: Array<{ path: string; value: unknown }>) => {
     setWorkspaceError('');
@@ -663,7 +693,9 @@ export function SettingsWorkspace({
       try {
         const saved = await SettingsApi.get();
         emitSettingsUpdate(saved, false);
-        setRawJson(JSON.stringify(saved, null, 2));
+        if (viewMode === 'json') {
+          setRawJson(JSON.stringify(saved, null, 2));
+        }
       } catch (e) {
         setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
@@ -677,7 +709,9 @@ export function SettingsWorkspace({
       try {
         const prev = await SettingsApi.undoLast();
         emitSettingsUpdate(prev, false);
-        setRawJson(JSON.stringify(prev, null, 2));
+        if (viewMode === 'json') {
+          setRawJson(JSON.stringify(prev, null, 2));
+        }
       } catch (e) {
         setWorkspaceError(e instanceof Error ? e.message : String(e));
       }
@@ -761,7 +795,9 @@ export function SettingsWorkspace({
         setHitlCard(null);
         onClearExternalHitlCard?.();
         jsonDirtyRef.current = false;
-        setRawJson(JSON.stringify(next, null, 2));
+        if (viewMode === 'json') {
+          setRawJson(JSON.stringify(next, null, 2));
+        }
         emitSettingsUpdate(next, false);
         onRefreshVault();
       } catch (e) {
@@ -784,7 +820,9 @@ export function SettingsWorkspace({
         onClearExternalHitlCard?.();
         const saved = await SettingsApi.get();
         jsonDirtyRef.current = false;
-        setRawJson(JSON.stringify(saved, null, 2));
+        if (viewMode === 'json') {
+          setRawJson(JSON.stringify(saved, null, 2));
+        }
         emitSettingsUpdate(saved, false);
       } catch (e) {
         if (cleanup) await cleanup();
@@ -830,7 +868,7 @@ export function SettingsWorkspace({
                 type="button"
                 aria-label={t(item.labelKey)}
                 aria-current={active ? 'page' : undefined}
-                onClick={() => onChangeTab(item.id)}
+                onClick={() => startTransition(() => onChangeTab(item.id))}
                 data-testid={item.testId ?? `settings-nav-${item.id}`}
                 className={[
                   'flex w-full cursor-pointer items-center gap-2 rounded-[var(--rh-radius-md)] border px-2.5 py-2 text-left text-[12.5px] font-medium transition-colors',
@@ -867,7 +905,7 @@ export function SettingsWorkspace({
           ) : (
             <button
               type="button"
-              onClick={() => setViewMode('json')}
+              onClick={() => switchViewMode('json')}
               title={jsonCheck.errors.join(' | ')}
               aria-label={`${t('core.settings.schema.invalid')}: ${jsonCheck.errors.join('; ')}`}
               data-testid="settings-schema-badge"
@@ -898,7 +936,7 @@ export function SettingsWorkspace({
 
           <Tabs
             value={viewMode}
-            onValueChange={(val) => setViewMode(val as 'form' | 'json')}
+            onValueChange={(val) => switchViewMode(val as 'form' | 'json')}
           >
             <TabsList variant="segmented" aria-label={t('core.settings.viewModeAria')}>
               <TabsTab value="form" variant="segmented" data-testid="view-mode-form">
@@ -943,7 +981,7 @@ export function SettingsWorkspace({
                   size="xs"
                   variant="outline"
                   data-testid="settings-schema-jump-json"
-                  onClick={() => setViewMode('json')}
+                  onClick={() => switchViewMode('json')}
                 >
                   {t('core.settings.view.json')}
                 </Button>
@@ -1042,73 +1080,83 @@ export function SettingsWorkspace({
                 />
               )}
               {activeTab === 'agent' && (
-                <AgentSettingsTab
-                  settings={settings}
-                  locale={effectiveLocale}
-                  onProposeHighRiskPatch={(ops, options) => handleProposeHighRisk(ops, options)}
-                  onLowRiskPatch={(ops) => handleLowRiskImmediate(ops)}
-                />
+                <Suspense fallback={null}>
+                  <LazyAgentSettingsTab
+                    settings={settings}
+                    locale={effectiveLocale}
+                    onProposeHighRiskPatch={(ops, options) => handleProposeHighRisk(ops, options)}
+                    onLowRiskPatch={(ops) => handleLowRiskImmediate(ops)}
+                  />
+                </Suspense>
               )}
               {activeTab === 'connectors' && (
-                <ConnectorsTab
-                  settings={settings}
-                  locale={effectiveLocale}
-                  onConnectorsMutated={async () => {
-                    const fresh = await SettingsApi.get();
-                    emitSettingsUpdate(fresh, false);
-                    onRefreshVault();
-                  }}
-                />
+                <Suspense fallback={null}>
+                  <LazyConnectorsTab
+                    settings={settings}
+                    locale={effectiveLocale}
+                    onConnectorsMutated={async () => {
+                      const fresh = await SettingsApi.get();
+                      emitSettingsUpdate(fresh, false);
+                      onRefreshVault();
+                    }}
+                  />
+                </Suspense>
               )}
               {activeTab === 'probeHub' && (
-                <ProbeHubTab
-                  settings={settings}
-                  locale={effectiveLocale}
-                  hosts={hosts}
-                  hubStatus={probeHubStatus}
-                  onHubMutated={async () => {
-                    const fresh = await SettingsApi.get();
-                    emitSettingsUpdate(fresh, false);
-                    onRefreshVault();
-                  }}
-                  onOpenMonitorDashboard={onOpenMonitorDashboard}
-                  onOpenThemeStore={onOpenThemeStore}
-                />
+                <Suspense fallback={null}>
+                  <LazyProbeHubTab
+                    settings={settings}
+                    locale={effectiveLocale}
+                    hosts={hosts}
+                    hubStatus={probeHubStatus}
+                    onHubMutated={async () => {
+                      const fresh = await SettingsApi.get();
+                      emitSettingsUpdate(fresh, false);
+                      onRefreshVault();
+                    }}
+                    onOpenMonitorDashboard={onOpenMonitorDashboard}
+                    onOpenThemeStore={onOpenThemeStore}
+                  />
+                </Suspense>
               )}
               {activeTab === 'localProxy' && (
                 <div className="p-4">
-                  <LocalProxySettingsTab
-                    locale={effectiveLocale}
-                    api={ProxyApi}
-                    syncedSettings={committedSettings.localProxy ?? settings.localProxy}
-                    onStatusMutated={onProxyStatusMutated}
-                    onSettingsSaved={async () => {
-                      await runSerializedCommitted(async () => {
-                        const fresh = await SettingsApi.get().catch(() => null);
-                        if (!fresh) return;
-                        if (dirtyPreview) {
-                          setLocalSaved(fresh);
-                          emitSettingsUpdate(
-                            {
-                              ...fresh,
-                              appearance: latestPreviewSettingsRef.current.appearance,
-                            },
-                            true,
-                          );
-                        } else {
-                          emitSettingsUpdate(fresh, false);
-                        }
-                      });
-                    }}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyLocalProxySettingsTab
+                      locale={effectiveLocale}
+                      api={ProxyApi}
+                      syncedSettings={committedSettings.localProxy ?? settings.localProxy}
+                      onStatusMutated={onProxyStatusMutated}
+                      onSettingsSaved={async () => {
+                        await runSerializedCommitted(async () => {
+                          const fresh = await SettingsApi.get().catch(() => null);
+                          if (!fresh) return;
+                          if (dirtyPreview) {
+                            setLocalSaved(fresh);
+                            emitSettingsUpdate(
+                              {
+                                ...fresh,
+                                appearance: latestPreviewSettingsRef.current.appearance,
+                              },
+                              true,
+                            );
+                          } else {
+                            emitSettingsUpdate(fresh, false);
+                          }
+                        });
+                      }}
+                    />
+                  </Suspense>
                 </div>
               )}
               {activeTab === 'vault' && (
-                <VaultTab
-                  credentials={credentials}
-                  locale={effectiveLocale}
-                  onRefresh={onRefreshVault}
-                />
+                <Suspense fallback={null}>
+                  <LazyVaultTab
+                    credentials={credentials}
+                    locale={effectiveLocale}
+                    onRefresh={onRefreshVault}
+                  />
+                </Suspense>
               )}
               {activeTab === 'general' && (
                 <div className="flex flex-col">
@@ -1118,28 +1166,30 @@ export function SettingsWorkspace({
                     onRefreshHosts={onRefreshHosts}
                     onProxyStatusMutated={onProxyStatusMutated}
                   />
-                  <GeneralI18nTab
-                    settings={settings}
-                    locales={locales}
-                    effectiveLocale={effectiveLocale}
-                    updaterStatus={updaterStatus}
-                    snapshots={snapshots}
-                    updaterBusy={updaterBusy}
-                    updaterError={updaterError}
-                    onClearUpdaterError={onClearUpdaterError}
-                    onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
-                    onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
-                    onLocalesReloaded={onLocalesReloaded}
-                    onCheckUpdates={onCheckUpdates}
-                    onDownloadUpdate={onDownloadUpdate}
-                    onCancelDownload={onCancelDownload}
-                    onSkipVersion={onSkipVersion}
-                    onToggleInstallOnQuit={onToggleInstallOnQuit}
-                    onRestartAndUpdate={onRestartAndUpdate}
-                    onCancelWait={onCancelWait}
-                    onCreateSnapshot={onCreateSnapshot}
-                    onRollbackSnapshot={onRollbackSnapshot}
-                  />
+                  <Suspense fallback={null}>
+                    <LazyGeneralI18nTab
+                      settings={settings}
+                      locales={locales}
+                      effectiveLocale={effectiveLocale}
+                      updaterStatus={updaterStatus}
+                      snapshots={snapshots}
+                      updaterBusy={updaterBusy}
+                      updaterError={updaterError}
+                      onClearUpdaterError={onClearUpdaterError}
+                      onLowRiskPatch={(ops) => void handleLowRiskImmediate(ops)}
+                      onHighRiskPatch={(ops) => void handleProposeHighRisk(ops)}
+                      onLocalesReloaded={onLocalesReloaded}
+                      onCheckUpdates={onCheckUpdates}
+                      onDownloadUpdate={onDownloadUpdate}
+                      onCancelDownload={onCancelDownload}
+                      onSkipVersion={onSkipVersion}
+                      onToggleInstallOnQuit={onToggleInstallOnQuit}
+                      onRestartAndUpdate={onRestartAndUpdate}
+                      onCancelWait={onCancelWait}
+                      onCreateSnapshot={onCreateSnapshot}
+                      onRollbackSnapshot={onRollbackSnapshot}
+                    />
+                  </Suspense>
                 </div>
               )}
             </>

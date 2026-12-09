@@ -177,7 +177,7 @@ function localizePublishAction(locale: string, action: PublishAction): string {
 }
 
 function cloneSubProfile(p: SubscriptionProfile): SubscriptionProfile {
-  return JSON.parse(JSON.stringify(p)) as SubscriptionProfile;
+  return structuredClone(p);
 }
 
 function formatShortTime(iso?: string): string {

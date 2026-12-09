@@ -7,7 +7,7 @@ import {
   UploadCloudIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { memo, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, memo, startTransition, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   AlertDescription,
@@ -31,9 +31,16 @@ import type {
   SubscriptionSource,
 } from '@/lib/subscription-types';
 import { NodesPoolTab } from './NodesPoolTab';
-import { PublishTab } from './PublishTab';
-import { RoutingTab } from './RoutingTab';
-import { SourcesTab } from './SourcesTab';
+
+const LazyPublishTab = lazy(() =>
+  import('./PublishTab').then((m) => ({ default: m.PublishTab })),
+);
+const LazyRoutingTab = lazy(() =>
+  import('./RoutingTab').then((m) => ({ default: m.RoutingTab })),
+);
+const LazySourcesTab = lazy(() =>
+  import('./SourcesTab').then((m) => ({ default: m.SourcesTab })),
+);
 
 export type SubscriptionTabKey = 'nodes' | 'sources' | 'routing' | 'publish';
 
@@ -304,7 +311,7 @@ function SubscriptionWorkbenchImpl({
       {/* 4-Tab Route A Navigation */}
       <Tabs
         value={activeTab}
-        onValueChange={(v) => setActiveTab(v as SubscriptionTabKey)}
+        onValueChange={(v) => startTransition(() => setActiveTab(v as SubscriptionTabKey))}
         className="flex min-h-0 flex-1 flex-col overflow-hidden"
       >
         <TabsList className="mb-3 w-fit shrink-0" data-testid="sub-workbench-tabs">
@@ -339,59 +346,71 @@ function SubscriptionWorkbenchImpl({
             onDeleteNode={handleDeleteNode}
             onImportText={handleImportText}
             onJumpToHost={onJumpToHost}
-            onOpenSources={() => setActiveTab('sources')}
+            onOpenSources={() => startTransition(() => setActiveTab('sources'))}
           />
         </TabsPanel>
 
         <TabsPanel value="sources" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <SourcesTab
-            locale={locale}
-            sources={sources}
-            loading={loading}
-            onSaveSource={handleSaveSource}
-            onDeleteSource={handleDeleteSource}
-            onSyncSource={handleSyncSource}
-          />
+          {activeTab === 'sources' && (
+            <Suspense fallback={null}>
+              <LazySourcesTab
+                locale={locale}
+                sources={sources}
+                loading={loading}
+                onSaveSource={handleSaveSource}
+                onDeleteSource={handleDeleteSource}
+                onSyncSource={handleSyncSource}
+              />
+            </Suspense>
+          )}
         </TabsPanel>
 
         <TabsPanel value="routing" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <RoutingTab
-            locale={locale}
-            profiles={routingProfiles}
-            nodes={nodes}
-            loading={loading}
-            onSaveProfile={handleSaveRouting}
-            onDeleteProfile={handleDeleteRouting}
-          />
+          {activeTab === 'routing' && (
+            <Suspense fallback={null}>
+              <LazyRoutingTab
+                locale={locale}
+                profiles={routingProfiles}
+                nodes={nodes}
+                loading={loading}
+                onSaveProfile={handleSaveRouting}
+                onDeleteProfile={handleDeleteRouting}
+              />
+            </Suspense>
+          )}
         </TabsPanel>
 
         <TabsPanel value="publish" className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          <PublishTab
-            locale={locale}
-            profiles={subscriptionProfiles}
-            routingProfiles={routingProfiles}
-            nodes={nodes}
-            sources={sources}
-            hosts={hosts}
-            strictNodeCount={
-              nodes.filter((n) => n.tier === 'strict' && n.status !== 'dead' && n.status !== 'disabled').length
-            }
-            publishLogs={publishLogs}
-            loading={loading}
-            onSaveProfile={handleSaveSubProfile}
-            onDeleteProfile={handleDeleteSubProfile}
-            onPreviewCompile={(pid) => SubscriptionsApi.previewCompile(pid)}
-            onTestConnectivity={(pid) => SubscriptionsApi.testProfileConnectivity(pid)}
-            onPublishSubscription={handlePublish}
-            onInitPublishHost={(hid, confirmed) =>
-              SubscriptionsApi.initPublishHost(hid, confirmed)
-            }
-            onRotatePublishToken={handleRotate}
-            onRevokeSubscription={handleRevoke}
-            onExportLocal={handleExportLocal}
-            onRevealPublishURL={(pid) => SubscriptionsApi.revealPublishURL(pid)}
-            onAskAgent={onAskAgentForProfile}
-          />
+          {activeTab === 'publish' && (
+            <Suspense fallback={null}>
+              <LazyPublishTab
+                locale={locale}
+                profiles={subscriptionProfiles}
+                routingProfiles={routingProfiles}
+                nodes={nodes}
+                sources={sources}
+                hosts={hosts}
+                strictNodeCount={
+                  nodes.filter((n) => n.tier === 'strict' && n.status !== 'dead' && n.status !== 'disabled').length
+                }
+                publishLogs={publishLogs}
+                loading={loading}
+                onSaveProfile={handleSaveSubProfile}
+                onDeleteProfile={handleDeleteSubProfile}
+                onPreviewCompile={(pid) => SubscriptionsApi.previewCompile(pid)}
+                onTestConnectivity={(pid) => SubscriptionsApi.testProfileConnectivity(pid)}
+                onPublishSubscription={handlePublish}
+                onInitPublishHost={(hid, confirmed) =>
+                  SubscriptionsApi.initPublishHost(hid, confirmed)
+                }
+                onRotatePublishToken={handleRotate}
+                onRevokeSubscription={handleRevoke}
+                onExportLocal={handleExportLocal}
+                onRevealPublishURL={(pid) => SubscriptionsApi.revealPublishURL(pid)}
+                onAskAgent={onAskAgentForProfile}
+              />
+            </Suspense>
+          )}
         </TabsPanel>
       </Tabs>
     </div>

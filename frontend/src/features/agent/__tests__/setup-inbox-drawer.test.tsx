@@ -589,7 +589,7 @@ describe('P2.5 SetupInboxBar, InlineSetupWizardCard, Real AgentDrawer Reuse & Bu
     assertStrictAsciiMono(container);
   });
 
-  it('AgentMessageList renders system_init_check and setup_wizard_card, and AgentHistoryView exposes setup category filter', () => {
+  it('AgentMessageList renders system_init_check and setup_wizard_card, and AgentHistoryView exposes setup category filter', async () => {
     const onOpenConfigDrawer = vi.fn();
     const onOpenSettingsAi = vi.fn();
     const inbox = makeReadyInbox();
@@ -645,7 +645,7 @@ describe('P2.5 SetupInboxBar, InlineSetupWizardCard, Real AgentDrawer Reuse & Bu
     const initCard = screen.getByTestId('agent-system-init-card');
     expect(initCard).toHaveAttribute('data-llm-ready', 'true');
     expect(initCard.textContent).not.toContain('只读体检 · 0 Token');
-    expect(screen.getByTestId('inline-setup-wizard-card')).toHaveAttribute(
+    expect(await screen.findByTestId('inline-setup-wizard-card')).toHaveAttribute(
       'data-target-id',
       'cloudflare',
     );

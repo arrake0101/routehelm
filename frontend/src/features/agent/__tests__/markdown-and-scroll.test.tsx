@@ -392,7 +392,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     });
   });
 
-  it('renders 5 unmistakable Agent turn phases (waiting -> thinking -> tool-calling -> streaming -> completed) with distinct visual chrome', () => {
+  it('renders 5 unmistakable Agent turn phases (waiting -> thinking -> tool-calling -> streaming -> completed) with distinct visual chrome', async () => {
     const userMsg: UIMessage = {
       id: 'msg-u-5state',
       sessionId: 'sess-5state',
@@ -471,7 +471,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       'data-message-status',
       'tool-calling',
     );
-    expect(screen.getByTestId('agent-tool-trace-trigger')).toHaveAttribute('aria-expanded', 'false');
+    expect(await screen.findByTestId('agent-tool-trace-trigger')).toHaveAttribute('aria-expanded', 'false');
     expect(screen.getByTestId('agent-tool-live-row').textContent).toContain('connector_http_call');
     expect(screen.queryByTestId('agent-msg-actions-msg-a-5state')).not.toBeInTheDocument();
 

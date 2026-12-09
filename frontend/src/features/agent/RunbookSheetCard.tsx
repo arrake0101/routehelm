@@ -6,7 +6,7 @@ import {
   type RunbookStepVisualState,
 } from '@/components/runbook/RunbookStepStatusIcon';
 import { RunbookThroughputBars } from '@/components/runbook/RunbookThroughputBars';
-import type { UIMessage, UIMessagePart } from '@/lib/agent-types';
+import type { UIMessagePart } from '@/lib/agent-types';
 import {
   FlowApi,
   LogsApi,
@@ -31,9 +31,25 @@ import {
   sanitizeCommercialFlowText,
   toStrictAsciiMono,
 } from '@/lib/runbook-utils';
-import { AgentWorkflowCardContext } from './ToolTraceCollapsible';
+import {
+  AgentWorkflowCardContext,
+  findPendingRunbookChoice,
+  isHostCreatedInlinePart,
+  isRepairDiffCardPart,
+  isRunbookSheetPart,
+  parseRunbookChoiceReply,
+  type PendingRunbookChoiceTarget,
+} from './agentCardShared';
 
 export { toStrictAsciiMono } from '@/lib/runbook-utils';
+export {
+  findPendingRunbookChoice,
+  isHostCreatedInlinePart,
+  isRepairDiffCardPart,
+  isRunbookSheetPart,
+  parseRunbookChoiceReply,
+  type PendingRunbookChoiceTarget,
+};
 
 const MAX_LIVE_LOG_CHARS = 12_000;
 
@@ -58,170 +74,6 @@ function numVal(rec: Record<string, unknown> | null, ...keys: string[]): number 
     const v = rec[k];
     if (typeof v === 'number' && Number.isFinite(v)) return v;
   }
-  return null;
-}
-
-export function isHostCreatedInlinePart(call: UIMessagePart, res?: UIMessagePart): boolean {
-  if (call.toolName !== 'vps_create_host') return false;
-  if (!res || res.status === 'error' || call.status === 'error') return false;
-  const r = asRecord(res.result);
-  if (!r) return false;
-  const status = strVal(r, 'status');
-  const hostId = strVal(r, 'hostId', 'id');
-  return status === 'created' && Boolean(hostId);
-}
-
-export function isRunbookSheetPart(call: UIMessagePart, res?: UIMessagePart): boolean {
-  if (call.toolName !== 'flow_run') return false;
-  const args = asRecord(call.args);
-  const argSlug = strVal(args, 'slug', 'id');
-  const rawRes = asRecord(res?.result);
-  const unwrapped = asRecord(rawRes?.result) ?? rawRes;
-  if (rawRes?.needsTrust === true || rawRes?.trustRequired === true) {
-    return false;
-  }
-  const runRec = asRecord(unwrapped?.run);
-  const slug = strVal(runRec, 'slug') || strVal(rawRes, 'slug') || argSlug;
-  if (slug === 'vps-onboarding') {
-    return true;
-  }
-  const hostsRec = asRecord(unwrapped?.hosts);
-  if (hostsRec) {
-    for (const hv of Object.values(hostsRec)) {
-      const hr = asRecord(hv);
-      if (hr && Array.isArray(hr.steps) && hr.steps.length > 0) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-export function isRepairDiffCardPart(
-  call: UIMessagePart,
-  res?: UIMessagePart,
-  hasRunbookInTurn = false,
-): boolean {
-  const callId = call.toolCallId || res?.toolCallId || '';
-  if (callId.startsWith('flow_distill_')) return false;
-
-  const args = asRecord(call.args);
-  const resObj = asRecord(res?.result);
-  if (args?.undo === true || resObj?.undo === true) return false;
-
-  const name = (call.toolName || res?.toolName || '').trim();
-  if (name === 'flow_repair' || name === 'runbook_repair' || name === 'auto_repair') {
-    return true;
-  }
-  if (name !== 'flow_upsert') return false;
-
-  const hasExplicitRepairFlag = Boolean(
-    resObj?.repair === true ||
-      args?.repair === true ||
-      strVal(resObj, 'repairTitle') ||
-      strVal(args, 'repairTitle'),
-  );
-  return hasRunbookInTurn || hasExplicitRepairFlag;
-}
-
-export interface PendingRunbookChoiceTarget {
-  messageId: string;
-  toolCallId: string;
-  slug: string;
-  runId: string;
-  hostId: string;
-  stepId: string;
-}
-
-export function findPendingRunbookChoice(
-  messages: UIMessage[],
-): PendingRunbookChoiceTarget | null {
-  const latestAssistant = [...messages].reverse().find((m) => m.role === 'assistant');
-  if (!latestAssistant) return null;
-
-  const parts = Array.isArray(latestAssistant.parts) ? latestAssistant.parts : [];
-  const resultsByCallId = new Map<string, UIMessagePart>();
-  for (const p of parts) {
-    if (p.type === 'tool-result' && p.toolCallId) {
-      resultsByCallId.set(p.toolCallId, p);
-    }
-  }
-
-  const candidates: Array<{ call: UIMessagePart; res?: UIMessagePart }> = [];
-  const seen = new Set<string>();
-  for (const p of parts) {
-    if (p.type === 'tool-call') {
-      const res = p.toolCallId ? resultsByCallId.get(p.toolCallId) : undefined;
-      if (p.toolCallId) seen.add(p.toolCallId);
-      candidates.push({ call: p, res });
-    } else if (p.type === 'tool-result') {
-      if (p.toolCallId && seen.has(p.toolCallId)) continue;
-      candidates.push({
-        call: {
-          type: 'tool-call',
-          toolCallId: p.toolCallId,
-          toolName: p.toolName,
-          status: p.status === 'error' ? 'error' : 'ok',
-        },
-        res: p,
-      });
-    }
-  }
-
-  for (let j = candidates.length - 1; j >= 0; j -= 1) {
-    const { call, res } = candidates[j];
-    if (!isRunbookSheetPart(call, res)) continue;
-    const flowRes = unwrapFlowRunResult(res?.result);
-    if (!flowRes?.hosts) continue;
-    for (const hostRes of Object.values(flowRes.hosts)) {
-      const waitingStep = (hostRes.steps ?? []).find((st) =>
-        isFlowStatusWaitingChoice(st.status),
-      );
-      if (waitingStep) {
-        const args = asRecord(call.args);
-        return {
-          messageId: latestAssistant.id,
-          toolCallId: call.toolCallId || res?.toolCallId || '',
-          slug: flowRes.run?.slug || strVal(args, 'slug', 'id') || 'vps-onboarding',
-          runId: flowRes.run?.id || '',
-          hostId: hostRes.hostId || '',
-          stepId: waitingStep.stepId,
-        };
-      }
-    }
-  }
-  return null;
-}
-
-const CHOICE_QUESTION_OR_HEDGE_RE =
-  /[?？]|(?:吗|呢|么|是否|会不会|会覆盖|怎么样|如何|还是|或者|如果|假如|要是|请问|能否|可以吗)|\b(?:what|why|how|when|where|which|whether|will|would|should|could|can i|is it|does it|if|or)\b/i;
-
-const REINSTALL_NEGATION_RE =
-  /(?:不(?:要|用|想|必|需要)?|别|无需|免得|拒绝|先别)\s*(?:备份并重新部署|备份重装|重装|重新部署|覆盖部署|重新安装|覆盖)|\b(?:don'?t|dont|do\s+not|never|avoid|skip|no|not)\s+(?:re-?install|re-?provision|overwrite|clean\s+install|backup\s*(?:&|and)\s*re-?provision)\b/i;
-
-const REUSE_NEGATION_RE =
-  /(?:不(?:要|用|想|必|需要)?|别|无需|先别)\s*(?:直接测速|沿用|复用|保留现有)|\b(?:don'?t|dont|do\s+not|never|avoid|skip|no|not)\s+(?:reuse|keep\s+existing|benchmark\s+existing)\b/i;
-
-const REUSE_INTENT_RE =
-  /(?:直接测速|沿用|复用|保留现有|不改动|测速现有|\breuse\b|\bbenchmark\s+existing\b|\bkeep\s+existing\b)/i;
-
-const REINSTALL_INTENT_RE =
-  /(?:备份并重新部署|备份重装|重新部署|覆盖部署|重新安装|重装|\bre-?install\b|\bre-?provision\b|\bclean\s+install\b|\bbackup\s*(?:&|and)\s*re-?provision\b)/i;
-
-export function parseRunbookChoiceReply(text: string): 'reuse' | 'reinstall' | null {
-  const trimmed = text.trim();
-  if (!trimmed || trimmed.length > 48 || /[\r\n]/.test(trimmed)) return null;
-  if (CHOICE_QUESTION_OR_HEDGE_RE.test(trimmed)) return null;
-
-  const negatesReinstall = REINSTALL_NEGATION_RE.test(trimmed);
-  const negatesReuse = REUSE_NEGATION_RE.test(trimmed);
-  const wantsReuse = !negatesReuse && REUSE_INTENT_RE.test(trimmed);
-  const wantsReinstall = !negatesReinstall && REINSTALL_INTENT_RE.test(trimmed);
-
-  // Ambiguous (both positive without negation) -> pass through to normal conversation
-  if (wantsReuse && wantsReinstall) return null;
-  if (wantsReuse) return 'reuse';
-  if (wantsReinstall) return 'reinstall';
   return null;
 }
 

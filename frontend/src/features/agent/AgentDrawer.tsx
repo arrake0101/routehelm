@@ -67,9 +67,12 @@ import {
   useAgentStoreSelector,
   type TruncatedNoticeState,
 } from './agentSessionStore';
-import { AgentHitlActionContext } from './HitlApprovalCard';
-import { findPendingRunbookChoice, parseRunbookChoiceReply } from './RunbookSheetCard';
-import { AgentWorkflowCardContext } from './ToolTraceCollapsible';
+import {
+  AgentHitlActionContext,
+  AgentWorkflowCardContext,
+  findPendingRunbookChoice,
+  parseRunbookChoiceReply,
+} from './agentCardShared';
 import { useAgentDrawerContextSync } from './useAgentDrawerContextSync';
 import { useAgentDrawerSubscriptions } from './useAgentDrawerSubscriptions';
 import { useAgentHitlActions } from './useAgentHitlActions';

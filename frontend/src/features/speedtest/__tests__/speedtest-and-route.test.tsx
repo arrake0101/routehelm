@@ -137,7 +137,7 @@ describe('Unified Panel · Side-by-Side Two-Column Speedtest & Route Workbench',
     assertZeroCjkInMono(container);
   });
 
-  it('renders live ChatSpeedtestCard and ChatRouteTraceCard inline when Agent invokes speedtest_run or route_trace_run', () => {
+  it('renders live ChatSpeedtestCard and ChatRouteTraceCard inline when Agent invokes speedtest_run or route_trace_run', async () => {
     const messages: UIMessage[] = [
       {
         id: 'msg-user-1',
@@ -251,8 +251,8 @@ describe('Unified Panel · Side-by-Side Two-Column Speedtest & Route Workbench',
       />,
     );
 
-    expect(screen.getByTestId('chat-speedtest-card')).toBeInTheDocument();
-    expect(screen.getByTestId('chat-routetrace-card')).toBeInTheDocument();
+    expect(await screen.findByTestId('chat-speedtest-card')).toBeInTheDocument();
+    expect(await screen.findByTestId('chat-routetrace-card')).toBeInTheDocument();
     expect(container.textContent).toContain('342.8 Mbps');
     expect(container.textContent).toContain('CN2 GIA (AS4809)');
 

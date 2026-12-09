@@ -54,7 +54,7 @@ import {
   type Settings,
 } from '@/lib/settings-schema';
 import { ModelPickerPopover } from './ModelPickerPopover';
-import { toStrictAsciiMono } from './RunbookSheetCard';
+import { toStrictAsciiMono } from '@/lib/runbook-utils';
 
 export type CanonicalAutonomyMode = AgentAutonomyMode;
 export { normalizeAgentAutonomy };
