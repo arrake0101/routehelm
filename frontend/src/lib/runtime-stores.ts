@@ -39,16 +39,31 @@ let panelServersDirtyWhileHidden = false;
 let monitorMetaDirtyWhileHidden = false;
 const probeStagesDirtyWhileHidden = new Set<string>();
 
+function syncWindowHiddenAttribute(): void {
+  if (typeof document === 'undefined' || !document.documentElement) return;
+  if (document.hidden) {
+    document.documentElement.setAttribute('data-window-hidden', 'true');
+  } else {
+    document.documentElement.removeAttribute('data-window-hidden');
+  }
+}
+
 function ensureVisibilityListener(): void {
   if (visibilityBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') {
     return;
   }
   visibilityBound = true;
+  syncWindowHiddenAttribute();
   document.addEventListener('visibilitychange', () => {
+    syncWindowHiddenAttribute();
     if (!document.hidden) {
       flushHiddenRuntimeStores();
     }
   });
+}
+
+if (typeof document !== 'undefined') {
+  ensureVisibilityListener();
 }
 
 // --- 1. Live Logs External Store ---
@@ -1227,4 +1242,5 @@ export function resetRuntimeStores(): void {
   panelServersDirtyWhileHidden = false;
   monitorMetaDirtyWhileHidden = false;
   probeStagesDirtyWhileHidden.clear();
+  syncWindowHiddenAttribute();
 }

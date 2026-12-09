@@ -778,6 +778,10 @@ html, body {
   animation-delay: 0.32s;
 }
 
+[data-window-hidden="true"] .rh-thinking-dot {
+  animation-play-state: paused !important;
+}
+
 /* Tablet Breakpoint (720x800) */
 @media (max-width: 1024px) {
   html, body {

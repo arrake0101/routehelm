@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -659,5 +661,29 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
       resetHostTerminal(hostId);
       globalThis.ResizeObserver = origRO;
     }
+  });
+
+  it('R8: toggles [data-window-hidden="true"] on visibilitychange, pauses infinite CSS animations when hidden, and drops permanent will-change', () => {
+    expect(document.documentElement.getAttribute('data-window-hidden')).toBeNull();
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(document.documentElement.getAttribute('data-window-hidden')).toBe('true');
+
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(document.documentElement.getAttribute('data-window-hidden')).toBeNull();
+
+    const stylesDir = path.resolve(__dirname, '../../../styles');
+    const appCss = fs.readFileSync(path.join(stylesDir, 'app.css'), 'utf8');
+    const shellCss = fs.readFileSync(path.join(stylesDir, 'shell.css'), 'utf8');
+
+    expect(appCss).not.toMatch(/will-change\s*:/);
+    expect(appCss).toContain('[data-window-hidden="true"] .rh-live-ping-ring');
+    expect(appCss).toContain('[data-window-hidden="true"] .animate-ping');
+    expect(appCss).toContain('[data-window-hidden="true"] .animate-pulse');
+    expect(appCss).toContain('animation-play-state: paused !important;');
+    expect(shellCss).toContain('[data-window-hidden="true"] .rh-thinking-dot');
+    expect(shellCss).toContain('animation-play-state: paused !important;');
   });
 });

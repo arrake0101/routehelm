@@ -187,7 +187,6 @@
   transform-box: fill-box;
   transform-origin: center;
   animation: rh-live-ping 2.2s cubic-bezier(0, 0, 0.2, 1) infinite;
-  will-change: transform, opacity;
 }
 
 .rh-tick-flash {
@@ -206,6 +205,20 @@
 
 .rh-bar-fill {
   transition: width 0.35s ease;
+}
+
+/* Pause infinite CSS animations while window is hidden/minimized to tray */
+[data-window-hidden="true"] .rh-text-shimmer,
+[data-window-hidden="true"] .rh-loader-typing-dot,
+[data-window-hidden="true"] .rh-loader-wave-bar,
+[data-window-hidden="true"] .rh-loader-dot,
+[data-window-hidden="true"] .rh-live-ping-ring,
+[data-window-hidden="true"] .rh-spin,
+[data-window-hidden="true"] .animate-ping,
+[data-window-hidden="true"] .animate-pulse,
+[data-window-hidden="true"] .animate-spin,
+[data-window-hidden="true"] .animate-bounce {
+  animation-play-state: paused !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
