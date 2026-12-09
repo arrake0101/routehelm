@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1294,8 +1296,32 @@ func writeFileAtomic(dstPath string, data []byte, perm os.FileMode) error {
 }
 
 func cloneSettings(s Settings) Settings {
-	raw, _ := json.Marshal(s)
-	var out Settings
-	_ = json.Unmarshal(raw, &out)
+	out := s
+	out.Appearance.Overrides = maps.Clone(s.Appearance.Overrides)
+	out.Terminal.Snippets = slices.Clone(s.Terminal.Snippets)
+	if s.Export != nil {
+		cp := *s.Export
+		out.Export = &cp
+	}
+	if s.Agent.Providers != nil {
+		out.Agent.Providers = make(map[string]ProviderConfig, len(s.Agent.Providers))
+		for k, p := range s.Agent.Providers {
+			p.Models = slices.Clone(p.Models)
+			out.Agent.Providers[k] = p
+		}
+	}
+	if s.Connectors != nil {
+		out.Connectors = make([]ConnectorConfig, len(s.Connectors))
+		for i, c := range s.Connectors {
+			c.AllowedHosts = slices.Clone(c.AllowedHosts)
+			c.DefaultHeaders = maps.Clone(c.DefaultHeaders)
+			c.SecretPaths = slices.Clone(c.SecretPaths)
+			c.Endpoints = slices.Clone(c.Endpoints)
+			c.Scopes = slices.Clone(c.Scopes)
+			c.MissingScopes = slices.Clone(c.MissingScopes)
+			out.Connectors[i] = c
+		}
+	}
+	out.LocalProxy.TunExcludeProcesses = slices.Clone(s.LocalProxy.TunExcludeProcesses)
 	return out
 }
