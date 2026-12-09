@@ -195,6 +195,7 @@ func TestServerRejectsMalformedFramesAndStaysHealthy(t *testing.T) {
 		{"cl_and_te", "POST /v1/start HTTP/1.1\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n", statusBadRequest},
 		{"unsupported_te", "POST /v1/start HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n", statusBadRequest},
 		{"oversized_cl", "POST /v1/start HTTP/1.1\r\nContent-Length: 999999\r\n\r\n", statusPayloadTooLarge},
+		{"chunked_int64_overflow", "POST /v1/start HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n7fffffffffffffff\r\n", statusPayloadTooLarge},
 		{"oversized_start_line", "GET /" + strings.Repeat("a", ipcMaxStartLineBytes+64) + " HTTP/1.1\r\n\r\n", statusBadRequest},
 	}
 

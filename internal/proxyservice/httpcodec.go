@@ -168,7 +168,7 @@ func readHTTPLine(br *bufio.Reader, maxBytes int) (string, error) {
 	var buf []byte
 	for {
 		frag, err := br.ReadSlice('\n')
-		if len(buf)+len(frag) > maxBytes {
+		if len(frag) > maxBytes-len(buf) {
 			return "", fmt.Errorf("%w: line exceeds %d bytes", errMalformedHTTP, maxBytes)
 		}
 		if len(frag) > 0 {
@@ -301,7 +301,7 @@ func readChunkedBody(br *bufio.Reader, maxBody int64) ([]byte, error) {
 			}
 			return nil, fmt.Errorf("%w: too many chunk trailers", errMalformedHTTP)
 		}
-		if int64(out.Len())+chunkLen > maxBody {
+		if chunkLen > maxBody-int64(out.Len()) {
 			return nil, errBodyTooLarge
 		}
 		if _, err := io.CopyN(&out, br, chunkLen); err != nil {
