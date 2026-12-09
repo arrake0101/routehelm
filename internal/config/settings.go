@@ -130,6 +130,8 @@ type ProbeHubSettings struct {
 	LocalThemeURL         string `json:"localThemeUrl,omitempty"`
 }
 
+const DefaultProbeHubDashboardTheme = "sao"
+
 func DefaultProbeHubSettings() ProbeHubSettings {
 	return ProbeHubSettings{
 		Mode:                  "auto",
@@ -137,6 +139,7 @@ func DefaultProbeHubSettings() ProbeHubSettings {
 		FallbackPort:          19080,
 		AutoLinkSubscriptions: true,
 		MonthlyQuotaWarnPct:   95,
+		DashboardTheme:        DefaultProbeHubDashboardTheme,
 	}
 }
 

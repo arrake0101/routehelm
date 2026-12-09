@@ -258,60 +258,59 @@ describe('Wave 30 Native CF-Server-Monitor ProbeApi & Schema Contract', () => {
     expect(classifyPath('probeHub.endpoint')).toBe('high');
   });
 
-  it('standalone CFSM theme catalog has all 19 real themes (15 bundled, 4 on-demand) and supports getLocalPanelInfo/setLocalCFSMTheme', async () => {
+  it('standalone CFSM theme catalog has all 19 real themes (1 bundled sao, 18 on-demand) and supports getLocalPanelInfo/setLocalCFSMTheme', async () => {
     const initialThemes = await ProbeApi.listCFSMThemes();
     expect(initialThemes.themes).toHaveLength(19);
-    expect(initialThemes.themes.filter((t) => t.bundled)).toHaveLength(15);
-    expect(initialThemes.themes.filter((t) => !t.bundled).map((t) => t.id)).toEqual([
-      'pulse',
-      'stardew-monitor',
-      'emerald-light',
-      'cfsmonond',
-    ]);
+    expect(initialThemes.themes.filter((t) => t.bundled).map((t) => t.id)).toEqual(['sao']);
+    expect(initialThemes.themes.filter((t) => !t.bundled)).toHaveLength(18);
+    expect(initialThemes.themes.find((t) => t.id === 'official-default')?.bundled).toBe(false);
 
     const initialLocal = await ProbeApi.getLocalPanelInfo();
-    expect(initialLocal.activeThemeId).toBe('official-default');
-    expect(initialLocal.iframeUrl).toBe('/__cfsm_preview/official-default/?v=1');
-    expect(initialLocal.bundledThemes).toHaveLength(15);
+    expect(initialLocal.activeThemeId).toBe('sao');
+    expect(initialLocal.iframeUrl).toBe('/__cfsm_preview/sao/?v=1');
+    expect(initialLocal.bundledThemes).toEqual(['sao']);
 
     const switched = await ProbeApi.setLocalCFSMTheme({
-      themeId: 'luminaplus',
+      themeId: 'sao',
       themeOptions: { layout: 'compact' },
       persist: true,
     });
     expect(switched.applied).toBe(true);
-    expect(switched.info.activeThemeId).toBe('luminaplus');
+    expect(switched.info.activeThemeId).toBe('sao');
     expect(switched.info.themeSource).toBe('bundled');
-    expect(switched.info.iframeUrl).toBe('/__cfsm_preview/luminaplus/?v=2');
+    expect(switched.info.iframeUrl).toBe('/__cfsm_preview/sao/?v=2');
     const mirrored = JSON.parse(
       window.localStorage.getItem('rh-cfsm-standalone-theme-options') || '{}',
     ) as Record<string, Record<string, unknown>>;
-    expect(mirrored.luminaplus).toEqual({ layout: 'compact' });
+    expect(mirrored.sao).toEqual({ layout: 'compact' });
 
-    const aliased = await ProbeApi.setLocalCFSMTheme({ themeId: 'atlas', persist: true });
-    expect(aliased.info.activeThemeId).toBe('emerald');
-    expect(aliased.info.iframeUrl).toBe('/__cfsm_preview/emerald/?v=3');
+    // Non-bundled on-demand theme gracefully falls back to bundled SAO in standalone preview.
+    const onDemandSwitch = await ProbeApi.setLocalCFSMTheme({ themeId: 'atlas', persist: true });
+    expect(onDemandSwitch.info.configuredTheme).toBe('emerald');
+    expect(onDemandSwitch.info.activeThemeId).toBe('sao');
+    expect(onDemandSwitch.info.iframeUrl).toBe('/__cfsm_preview/sao/?v=3');
+    expect(onDemandSwitch.message).toContain('SAO');
 
     await ProbeApi.setLocalCFSMTheme({ themeId: 'sync', persist: true });
 
-    const horizon = initialThemes.themes.find((t) => t.id === 'horizon')!;
+    const saoEntry = initialThemes.themes.find((t) => t.id === 'sao')!;
     await ProbeApi.applyCFSMTheme({
-      themeUrl: horizon.themeUrl,
+      themeUrl: saoEntry.themeUrl,
       siteTitle: 'RouteHelm Edge Grid',
       saveAsDefault: true,
     });
     const syncedLocal = await ProbeApi.getLocalPanelInfo();
-    expect(syncedLocal.activeThemeId).toBe('horizon');
-    expect(syncedLocal.iframeUrl).toContain('/__cfsm_preview/horizon/');
+    expect(syncedLocal.activeThemeId).toBe('sao');
+    expect(syncedLocal.iframeUrl).toContain('/__cfsm_preview/sao/');
 
     const snap = await ProbeApi.getMonitorSnapshot();
-    expect(snap.activeThemeUrl).toBe(horizon.themeUrl);
-    expect(snap.activeThemeName).toBe('Horizon');
+    expect(snap.activeThemeUrl).toBe(saoEntry.themeUrl);
+    expect(snap.activeThemeName).toBe('SAO');
     expect(snap.siteTitle).toBe('RouteHelm Edge Grid');
 
     resetRuntimeStores();
     applyMonitorSnapshot(snap);
-    expect(getMonitorMetaSnapshot().activeThemeUrl).toBe(horizon.themeUrl);
+    expect(getMonitorMetaSnapshot().activeThemeUrl).toBe(saoEntry.themeUrl);
 
     await ProbeApi.applyCFSMTheme({
       themeUrl: '',

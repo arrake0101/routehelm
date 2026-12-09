@@ -38,27 +38,27 @@ func TestManifestContainsAll19Themes(t *testing.T) {
 	}
 
 	wantBundled := map[string]bool{
+		"sao": true,
+	}
+	wantOnDemand := map[string]bool{
 		"official-default":  true,
 		"emerald":           true,
+		"pulse":             true,
 		"luminaplus":        true,
 		"horizon":           true,
 		"junimo":            true,
 		"shadcn":            true,
 		"glassmorphism":     true,
 		"win2000":           true,
-		"sao":               true,
 		"anotherluminaplus": true,
 		"hahaha":            true,
 		"crt":               true,
 		"ascii-pond":        true,
 		"luminalite":        true,
+		"stardew-monitor":   true,
+		"emerald-light":     true,
+		"cfsmonond":         true,
 		"glyphscape":        true,
-	}
-	wantOnDemand := map[string]bool{
-		"pulse":           true,
-		"stardew-monitor": true,
-		"emerald-light":   true,
-		"cfsmonond":       true,
 	}
 
 	bundledCount := 0
@@ -86,13 +86,16 @@ func TestManifestContainsAll19Themes(t *testing.T) {
 			if HasTheme(entry.ID) {
 				t.Errorf("HasTheme(%q) returned true for non-bundled theme", entry.ID)
 			}
+			if entry.FileCount != 0 || entry.RawBytes != 0 {
+				t.Errorf("non-bundled theme %q expected fileCount=0 rawBytes=0, got %d / %d", entry.ID, entry.FileCount, entry.RawBytes)
+			}
 			if _, _, ok := OpenThemeFile(entry.ID, "index.html"); ok {
 				t.Errorf("OpenThemeFile(%q, index.html) unexpectedly succeeded for non-bundled theme", entry.ID)
 			}
 		}
 	}
-	if bundledCount != 15 || onDemandCount != 4 {
-		t.Fatalf("expected 15 bundled + 4 on-demand themes, got %d + %d", bundledCount, onDemandCount)
+	if bundledCount != 1 || onDemandCount != 18 {
+		t.Fatalf("expected 1 bundled (sao) + 18 on-demand themes, got %d + %d", bundledCount, onDemandCount)
 	}
 
 	m.Themes[0].Name = "mutated"
@@ -167,30 +170,25 @@ func TestSharedAssetsLoadCleanly(t *testing.T) {
 		t.Fatalf("failed loading shared /os-icons/os-debian.svg: ok=%v ct=%q len=%d", ok, ct, len(osIcon))
 	}
 
-	worldJSON, ct, ok := OpenSharedFile("files/world.zh.json")
-	if !ok || ct != "application/json; charset=utf-8" || !json.Valid(worldJSON) {
-		t.Fatalf("failed loading shared files/world.zh.json: ok=%v ct=%q len=%d", ok, ct, len(worldJSON))
+	favicon, ct, ok := OpenSharedFile("/favicon.ico")
+	if !ok || ct != "image/x-icon" || len(favicon) == 0 {
+		t.Fatalf("failed loading shared /favicon.ico: ok=%v ct=%q len=%d", ok, ct, len(favicon))
 	}
 
-	var foundJS, foundCSS bool
-	for _, p := range ListBundlePaths() {
-		if !strings.HasPrefix(p, "shared/static/") {
-			continue
-		}
-		rel := strings.TrimPrefix(p, "shared/")
-		data, mediaType, ok := OpenSharedFile(rel)
-		if !ok || len(data) == 0 {
-			t.Fatalf("OpenSharedFile(%q) failed", rel)
-		}
-		if strings.HasSuffix(rel, ".js") && mediaType == "application/javascript; charset=utf-8" {
-			foundJS = true
-		}
-		if strings.HasSuffix(rel, ".css") && mediaType == "text/css; charset=utf-8" {
-			foundCSS = true
-		}
+	manifestRaw, ct, ok := OpenSharedFile("manifest.json")
+	if !ok || ct != "application/json; charset=utf-8" || !json.Valid(manifestRaw) {
+		t.Fatalf("failed loading shared manifest.json: ok=%v ct=%q len=%d", ok, ct, len(manifestRaw))
 	}
-	if !foundJS || !foundCSS {
-		t.Fatalf("expected built official panel JS and CSS under shared/static/, got js=%v css=%v", foundJS, foundCSS)
+
+	// Only sao + essential shared assets (flags, os-icons, root favicon/manifest) are bundled;
+	// non-bundled themes and large optional official-panel directories (static, files, mikus) are on-demand.
+	for _, p := range ListBundlePaths() {
+		if strings.HasPrefix(p, "themes/") && !strings.HasPrefix(p, "themes/sao/") {
+			t.Fatalf("unexpected non-sao theme file in slim bundle: %q", p)
+		}
+		if strings.HasPrefix(p, "shared/static/") || strings.HasPrefix(p, "shared/files/") || strings.HasPrefix(p, "shared/mikus/") {
+			t.Fatalf("unexpected on-demand shared file in slim bundle: %q", p)
+		}
 	}
 }
 
@@ -222,8 +220,8 @@ func TestPathTraversalRejected(t *testing.T) {
 		"..",
 	}
 	for _, rel := range badRelPaths {
-		if _, _, ok := OpenThemeFile("emerald", rel); ok {
-			t.Errorf("OpenThemeFile(emerald, %q) should reject traversal", rel)
+		if _, _, ok := OpenThemeFile("sao", rel); ok {
+			t.Errorf("OpenThemeFile(sao, %q) should reject traversal", rel)
 		}
 		if _, _, ok := OpenSharedFile(rel); ok {
 			t.Errorf("OpenSharedFile(%q) should reject traversal", rel)
@@ -262,66 +260,53 @@ func TestRHP2LazyPerChunkDecodingAndDedup(t *testing.T) {
 		t.Fatalf("expected 0 decoded chunks after index parse, got %d", got)
 	}
 
-	// Opening official-default/index.html must decode ONLY its single tiny chunk.
-	html, ok := store.readFile("themes/official-default/index.html")
+	// Opening sao/index.html must decode ONLY its single chunk.
+	html, ok := store.readFile("themes/sao/index.html")
 	if !ok || len(html) == 0 {
-		t.Fatalf("readFile(themes/official-default/index.html) failed")
+		t.Fatalf("readFile(themes/sao/index.html) failed")
 	}
 	if got := store.decodedChunkCount(); got != 1 {
-		t.Fatalf("expected exactly 1 decoded chunk after opening official-default/index.html, got %d", got)
+		t.Fatalf("expected exactly 1 decoded chunk after opening sao/index.html, got %d", got)
 	}
 
-	// Opening a deduplicated Inter woff2 (stored RAW) must decode 0 additional compressed chunks,
-	// and all 5 theme copies must point to the exact same (chunkIdx, blobOff, blobLen).
+	// Opening bundled SAO woff2 fonts (stored RAW) must decode 0 additional compressed chunks.
 	fontPaths := []string{
-		"themes/anotherluminaplus/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
-		"themes/junimo/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
-		"themes/luminalite/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
-		"themes/luminaplus/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
 		"themes/sao/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+		"themes/sao/assets/inter-latin-wght-normal-Dx4kXJAl.woff2",
 	}
-	firstLoc, ok := store.entries[fontPaths[0]]
-	if !ok {
-		t.Fatalf("missing expected font entry %s", fontPaths[0])
-	}
-	firstBytes, ok := store.readFile(fontPaths[0])
-	if !ok || len(firstBytes) == 0 {
-		t.Fatalf("readFile(%s) failed", fontPaths[0])
-	}
-	for _, p := range fontPaths[1:] {
+	for _, p := range fontPaths {
 		loc, ok := store.entries[p]
 		if !ok {
-			t.Fatalf("missing deduplicated font entry %s", p)
+			t.Fatalf("missing expected font entry %s", p)
 		}
-		if loc != firstLoc {
-			t.Fatalf("expected %s to share content-addressed blob %+v, got %+v", p, firstLoc, loc)
+		if store.chunks[loc.chunkIdx].codec != rhp2CodecRaw {
+			t.Fatalf("expected %s to be stored RAW, got codec=%d", p, store.chunks[loc.chunkIdx].codec)
 		}
 		gotBytes, ok := store.readFile(p)
-		if !ok || !bytes.Equal(gotBytes, firstBytes) {
-			t.Fatalf("content mismatch for deduplicated font %s", p)
+		if !ok || len(gotBytes) == 0 {
+			t.Fatalf("readFile(%s) failed", p)
 		}
 	}
 	if got := store.decodedChunkCount(); got != 1 {
 		t.Fatalf("expected RAW woff2 reads not to decode compressed chunks, decoded=%d", got)
 	}
 
-	// Deduplicated compressible JS must also share the same content-addressed entry.
-	r1, ok1 := store.entries["themes/anotherluminaplus/assets/react-CXxcg5zG.js"]
-	r2, ok2 := store.entries["themes/luminalite/assets/react-CXxcg5zG.js"]
-	if !ok1 || !ok2 || r1 != r2 {
-		t.Fatalf("expected react-CXxcg5zG.js to be deduplicated: ok=(%v,%v) loc=(%+v,%+v)", ok1, ok2, r1, r2)
-	}
-
-	// Concurrent reads across multiple themes must be race-free.
+	// Concurrent reads across sao theme and shared assets must be race-free.
 	var wg sync.WaitGroup
-	for _, id := range []string{"official-default", "emerald", "horizon", "crt", "win2000"} {
-		themeID := id
+	for _, p := range []string{
+		"themes/sao/index.html",
+		"themes/sao/assets/index-VP840kAr.js",
+		"shared/flags/jp.svg",
+		"shared/os-icons/os-debian.svg",
+		"shared/favicon.ico",
+	} {
+		targetPath := p
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for i := 0; i < 4; i++ {
-				if data, ok := store.readFile("themes/" + themeID + "/index.html"); !ok || len(data) == 0 {
-					t.Errorf("concurrent read failed for %s", themeID)
+				if data, ok := store.readFile(targetPath); !ok || len(data) == 0 {
+					t.Errorf("concurrent read failed for %s", targetPath)
 				}
 			}
 		}()
@@ -538,8 +523,6 @@ func TestCFSMAssets_ByteIdenticalRoundTrip(t *testing.T) {
 	}
 	themeCounts := map[string]int{}
 	themeBytes := map[string]int64{}
-	var sharedStaticCount int
-	var sharedStaticBytes int64
 
 	for _, fullPath := range allPaths {
 		var data []byte
@@ -563,10 +546,6 @@ func TestCFSMAssets_ByteIdenticalRoundTrip(t *testing.T) {
 			if !ok {
 				t.Fatalf("OpenSharedFile(%q) failed", rel)
 			}
-			if strings.HasPrefix(fullPath, "shared/static/") {
-				sharedStaticCount++
-				sharedStaticBytes += int64(len(data))
-			}
 		} else {
 			t.Fatalf("unexpected bundle path prefix: %q", fullPath)
 		}
@@ -574,14 +553,13 @@ func TestCFSMAssets_ByteIdenticalRoundTrip(t *testing.T) {
 
 	for _, entry := range ThemeList() {
 		if !entry.Bundled {
+			if themeCounts[entry.ID] != 0 {
+				t.Errorf("non-bundled theme %q unexpectedly present in bundle with %d files", entry.ID, themeCounts[entry.ID])
+			}
 			continue
 		}
 		gotCount := themeCounts[entry.ID]
 		gotBytes := themeBytes[entry.ID]
-		if entry.ID == "official-default" {
-			gotCount += sharedStaticCount
-			gotBytes += sharedStaticBytes
-		}
 		if gotCount != entry.FileCount || gotBytes != entry.RawBytes {
 			t.Errorf("theme %q manifest stats mismatch: decoded (%d files, %d B) vs manifest (%d files, %d B)",
 				entry.ID, gotCount, gotBytes, entry.FileCount, entry.RawBytes)
@@ -589,16 +567,16 @@ func TestCFSMAssets_ByteIdenticalRoundTrip(t *testing.T) {
 	}
 }
 
-func BenchmarkCFSMAssets_OpenOfficialIndex(b *testing.B) {
+func BenchmarkCFSMAssets_OpenDefaultSAOIndex(b *testing.B) {
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		store, err := parseBundleStore(embeddedBundle)
 		if err != nil {
 			b.Fatalf("parseBundleStore: %v", err)
 		}
-		data, ok := store.readFile("themes/official-default/index.html")
+		data, ok := store.readFile("themes/sao/index.html")
 		if !ok || len(data) == 0 {
-			b.Fatalf("readFile(themes/official-default/index.html) failed")
+			b.Fatalf("readFile(themes/sao/index.html) failed")
 		}
 	}
 }

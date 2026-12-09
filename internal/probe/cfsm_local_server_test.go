@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -77,8 +78,67 @@ func doCFSMJSONRequest(t *testing.T, method, rawURL, token string, body any) (*h
 	return resp, data
 }
 
+func seedCachedManifestTheme(t *testing.T, cacheDir, themeID string, extraFiles map[string][]byte) {
+	t.Helper()
+	if strings.EqualFold(themeID, cfsmOfficialDefaultThemeID) {
+		dir, err := officialDefaultCacheDir(cacheDir)
+		if err != nil {
+			t.Fatalf("officialDefaultCacheDir: %v", err)
+		}
+		files := map[string][]byte{
+			"index.html":               []byte(`<!doctype html><html><head><title>Official</title><link rel="stylesheet" href="/static/index-bpukd00e.css"><script type="module" src="/static/index-Be3Uayyy.js"></script></head><body><div id="app"></div></body></html>`),
+			"static/index-bpukd00e.css": []byte(`@import"https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap";@property --ring-value{syntax:"<number>";}body{color:#fff}`),
+			"static/index-Be3Uayyy.js": []byte(`console.log("official");`),
+		}
+		for k, v := range extraFiles {
+			files[k] = v
+		}
+		relList := make([]string, 0, len(files))
+		for rel, body := range files {
+			absPath, cleanRel, ok := resolveSafeCacheFilePath(dir, rel)
+			if !ok {
+				t.Fatalf("resolveSafeCacheFilePath(%s): invalid", rel)
+			}
+			if err := writeAtomicCacheFile(absPath, body); err != nil {
+				t.Fatalf("writeAtomicCacheFile(%s): %v", rel, err)
+			}
+			relList = append(relList, cleanRel)
+		}
+		recordOfficialDefaultMetaFiles(cacheDir, "https://official.example.test", relList)
+		return
+	}
+
+	m, ok := findManifestThemeByIDOrURL(themeID, "")
+	if !ok || strings.TrimSpace(m.ThemeURL) == "" {
+		t.Fatalf("seedCachedManifestTheme: unknown manifest theme %q", themeID)
+	}
+	dir, rawBase, err := themeCacheDirForURL(cacheDir, m.ThemeURL)
+	if err != nil {
+		t.Fatalf("themeCacheDirForURL(%s): %v", themeID, err)
+	}
+	files := map[string][]byte{
+		"index.html":    []byte(fmt.Sprintf(`<!doctype html><html><head><title>%s</title><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap"><script src="./assets/app.js"></script></head><body><div id="app">%s</div></body></html>`, m.Name, m.ID)),
+		"assets/app.js": []byte(fmt.Sprintf(`window.__CFSM_THEME=%q;`, m.ID)),
+	}
+	for k, v := range extraFiles {
+		files[k] = v
+	}
+	relList := make([]string, 0, len(files))
+	for rel, body := range files {
+		absPath, cleanRel, ok := resolveSafeCacheFilePath(dir, rel)
+		if !ok {
+			t.Fatalf("resolveSafeCacheFilePath(%s): invalid", rel)
+		}
+		if err := writeAtomicCacheFile(absPath, body); err != nil {
+			t.Fatalf("writeAtomicCacheFile(%s): %v", rel, err)
+		}
+		relList = append(relList, cleanRel)
+	}
+	recordCachedThemeMetaFiles(cacheDir, m.ID, m.ThemeURL, rawBase, relList)
+}
+
 func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
-	srv, _, cfgMgr, _, _, _, _ := newTestLocalServer(t)
+	srv, _, cfgMgr, _, _, _, cacheDir := newTestLocalServer(t)
 
 	info, err := srv.GetLocalPanelInfo()
 	if err != nil {
@@ -93,11 +153,11 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 	if !strings.Contains(info.IframeURL, "rh_tok="+info.Token) {
 		t.Fatalf("expected rh_tok in IframeURL, got %q", info.IframeURL)
 	}
-	if info.ActiveThemeID != "official-default" || info.ThemeSource != "official" {
-		t.Fatalf("expected official-default/official, got id=%q src=%q", info.ActiveThemeID, info.ThemeSource)
+	if info.ActiveThemeID != "sao" || info.ThemeSource != "bundled" {
+		t.Fatalf("expected sao/bundled default, got id=%q src=%q", info.ActiveThemeID, info.ThemeSource)
 	}
-	if len(info.BundledThemes) != 15 {
-		t.Fatalf("expected 15 bundled themes, got %d (%+v)", len(info.BundledThemes), info.BundledThemes)
+	if len(info.BundledThemes) != 1 || info.BundledThemes[0] != "sao" {
+		t.Fatalf("expected only sao bundled, got %d (%+v)", len(info.BundledThemes), info.BundledThemes)
 	}
 
 	// Missing/invalid token must return 401 on protected routes.
@@ -213,7 +273,10 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 		t.Fatalf("head shim missing URL/XHR/storage hardening to prevent spurious 401 -> /admin redirects")
 	}
 
-	// Switch across bundled themes and legacy aliases.
+	// Switch across bundled default (sao), cached on-demand themes, and legacy aliases.
+	for _, id := range []string{"luminaplus", "emerald", "crt", "horizon", "official-default"} {
+		seedCachedManifestTheme(t, cacheDir, id, nil)
+	}
 	ctx := context.Background()
 	assetRe := regexp.MustCompile(`(?:src|href)=["'](/assets/[^"']+)["']`)
 
@@ -222,11 +285,13 @@ func TestCFSMLocalServer_BundledThemes_And_Security(t *testing.T) {
 		wantID     string
 		wantSource string
 	}{
-		{"luminaplus", "luminaplus", "bundled"},
-		{"atlas", "emerald", "bundled"},
-		{"crt", "crt", "bundled"},
-		{"horizon", "horizon", "bundled"},
-		{"routehelm", "official-default", "official"},
+		{"sao", "sao", "bundled"},
+		{"routehelm", "sao", "bundled"},
+		{"luminaplus", "luminaplus", "cached"},
+		{"atlas", "emerald", "cached"},
+		{"crt", "crt", "cached"},
+		{"horizon", "horizon", "cached"},
+		{"official", "official-default", "cached"},
 	} {
 		res, rev, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: tc.reqID})
 		if err != nil {
@@ -729,10 +794,12 @@ func TestCFSMLocalServer_RemoteCFSMRawFusion_And_HistoryPassthrough(t *testing.T
 }
 
 func TestCFSMLocalServer_LoadOptimizations_FontStrip_Prefetch_And_CacheHeaders(t *testing.T) {
-	srv, hm, _, _, _, _, _ := newTestLocalServer(t)
+	srv, hm, _, _, _, _, cacheDir := newTestLocalServer(t)
 	ctx := context.Background()
+	seedCachedManifestTheme(t, cacheDir, "horizon", nil)
+	seedCachedManifestTheme(t, cacheDir, "official-default", nil)
 
-	// 1. Switch to horizon (whose raw HTML contains Google Fonts <link> tags + unhashed /assets/app.js).
+	// 1. Switch to horizon (whose cached HTML contains Google Fonts <link> tags + unhashed /assets/app.js).
 	res, _, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: "horizon"})
 	if err != nil {
 		t.Fatalf("SetLocalCFSMTheme(horizon): %v", err)
@@ -830,14 +897,14 @@ func TestCFSMLocalServer_LoadOptimizations_FontStrip_Prefetch_And_CacheHeaders(t
 		t.Fatalf("expected 304 Not Modified when ETag matches, got %d", resp304.StatusCode)
 	}
 
-	// Switch to luminaplus and verify a content-hashed asset preserves public max-age=3600.
-	resLum, _, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: "luminaplus"})
+	// Switch to bundled sao and verify a content-hashed asset preserves public max-age=3600.
+	resSao, _, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: "sao"})
 	if err != nil {
-		t.Fatalf("SetLocalCFSMTheme(luminaplus): %v", err)
+		t.Fatalf("SetLocalCFSMTheme(sao): %v", err)
 	}
-	rHashed, _ := doCFSMJSONRequest(t, http.MethodGet, resLum.Info.BaseURL+"/assets/Instance-CnsZ1jie.css", "", nil)
+	rHashed, _ := doCFSMJSONRequest(t, http.MethodGet, resSao.Info.BaseURL+"/assets/charts-CnsZ1jie.css", "", nil)
 	if rHashed.StatusCode != http.StatusOK {
-		t.Fatalf("GET hashed luminaplus CSS status=%d", rHashed.StatusCode)
+		t.Fatalf("GET hashed sao CSS status=%d", rHashed.StatusCode)
 	}
 	if gotCC := rHashed.Header.Get("Cache-Control"); gotCC != "public, max-age=3600" {
 		t.Fatalf("expected public max-age=3600 for hashed asset, got %q", gotCC)
@@ -1005,17 +1072,17 @@ func TestCFSMLocalServer_ConcurrentThemeSwitch_LatestWins(t *testing.T) {
 		t.Fatalf("timed out waiting for slow remote theme prefetch to start")
 	}
 
-	// Click #2: user quickly switches to bundled 'crt' while Click #1 is still downloading.
-	crtRes, crtRev, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{
-		ThemeID: "crt",
+	// Click #2: user quickly switches to bundled 'sao' while Click #1 is still downloading.
+	saoRes, saoRev, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{
+		ThemeID: "sao",
 	})
 	if err != nil {
 		close(releaseFetch)
-		t.Fatalf("SetLocalCFSMTheme(crt): %v", err)
+		t.Fatalf("SetLocalCFSMTheme(sao): %v", err)
 	}
-	if !crtRes.Applied || crtRev == 0 || crtRes.Info.ActiveThemeID != "crt" {
+	if !saoRes.Applied || saoRev == 0 || saoRes.Info.ActiveThemeID != "sao" {
 		close(releaseFetch)
-		t.Fatalf("expected crt switch to succeed immediately, got res=%+v rev=%d", crtRes, crtRev)
+		t.Fatalf("expected sao switch to succeed immediately, got res=%+v rev=%d", saoRes, saoRev)
 	}
 
 	// Now let Click #1 finish downloading. It must NOT overwrite config, overrides, or revision.
@@ -1027,22 +1094,22 @@ func TestCFSMLocalServer_ConcurrentThemeSwitch_LatestWins(t *testing.T) {
 	if stale.res.Applied || stale.rev != 0 {
 		t.Fatalf("expected superseded slow switch to return Applied=false rev=0, got res=%+v rev=%d", stale.res, stale.rev)
 	}
-	if stale.res.Info.ActiveThemeID != "crt" {
-		t.Fatalf("expected superseded switch info to reflect active crt theme, got %+v", stale.res.Info)
+	if stale.res.Info.ActiveThemeID != "sao" {
+		t.Fatalf("expected superseded switch info to reflect active sao theme, got %+v", stale.res.Info)
 	}
 
-	// Verify persisted config and server state remain on 'crt'.
+	// Verify persisted config and server state remain on 'sao'.
 	ph := cfgMgr.Get().ProbeHub
-	if ph.DashboardTheme != "crt" || strings.Contains(ph.LocalThemeURL, "slow-theme") {
+	if ph.DashboardTheme != "sao" || strings.Contains(ph.LocalThemeURL, "slow-theme") {
 		t.Fatalf("persisted config was overwritten by stale theme switch: %+v", ph)
 	}
 	info, err := srv.GetLocalPanelInfo()
 	if err != nil {
 		t.Fatalf("GetLocalPanelInfo: %v", err)
 	}
-	if info.ActiveThemeID != "crt" || info.Revision != crtRes.Info.Revision {
-		t.Fatalf("server active theme/revision drifted after superseded switch: got (%s, rev=%d), want (crt, rev=%d)",
-			info.ActiveThemeID, info.Revision, crtRes.Info.Revision)
+	if info.ActiveThemeID != "sao" || info.Revision != saoRes.Info.Revision {
+		t.Fatalf("server active theme/revision drifted after superseded switch: got (%s, rev=%d), want (sao, rev=%d)",
+			info.ActiveThemeID, info.Revision, saoRes.Info.Revision)
 	}
 }
 
@@ -1332,6 +1399,11 @@ func newTestLocalServerWithEmitter(t *testing.T, emitFn func(event string, data 
 	hm := NewHubManager(cfgMgr, st, v, nil, emitFn, nil)
 	hm.SetCacheDir(cacheDir)
 	t.Cleanup(func() { hm.Close() })
+
+	// Pre-seed on-demand themes used by cloud <-> local sync tests so tests run deterministically offline.
+	for _, id := range []string{"horizon", "emerald", "crt", "luminaplus", "official-default"} {
+		seedCachedManifestTheme(t, cacheDir, id, nil)
+	}
 
 	srv := NewCFSMLocalServer(CFSMLocalServerConfig{
 		Hub:      hm,
@@ -2034,5 +2106,293 @@ func TestCFSMLocalServer_LocalToCloud_OfflineReadOnlyFallback_And_OptionsSync(t 
 	mu.Unlock()
 	if catHits < 1 {
 		t.Fatalf("expected ListCFSMThemes to fetch remote /theme catalog after options push (hits=%d)", catHits)
+	}
+}
+
+type rewriteHostRoundTripper struct {
+	targetBase *url.URL
+	inner      http.RoundTripper
+}
+
+func (rt *rewriteHostRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	cp := req.Clone(req.Context())
+	cp.URL.Scheme = rt.targetBase.Scheme
+	cp.URL.Host = rt.targetBase.Host
+	cp.Host = rt.targetBase.Host
+	return rt.inner.RoundTrip(cp)
+}
+
+type alwaysFailRoundTripper struct{}
+
+func (alwaysFailRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("simulated offline network failure")
+}
+
+func TestCFSMLocalServer_OfficialDefault_DynamicDownload_And_DiskCache(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("downloads built dashboard, lazy static chunks, and on-demand public files, then serves offline", func(t *testing.T) {
+		cfgMgr, st, v := setupWave30BTestEnv(t)
+		homeDir := t.TempDir()
+		cacheDir := filepath.Join(homeDir, "cache")
+
+		var htmlHits, jsHits, lazyHits, filesHits atomic.Int32
+		mux := http.NewServeMux()
+		mux.HandleFunc("/dashboard.html", func(w http.ResponseWriter, r *http.Request) {
+			htmlHits.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html><head><title>Official Panel</title><meta name="apiBase" content="https://mock.invalid"><script type="module" src="./static/index-abc12345.js"></script><link rel="stylesheet" href="./static/index-11223344.css"><style>body{background-image:url('https://cdn.nodeimage.com/demo.webp') !important;}</style></head><body><div id="app"></div><script>(function(){window.__CF$cv$params={r:'abc'};var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js';})();</script></body></html>`))
+		})
+		mux.HandleFunc("/static/index-abc12345.js", func(w http.ResponseWriter, r *http.Request) {
+			jsHits.Add(1)
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte(`import("./Dashboard-def67890.js");console.log("official-entry");`))
+		})
+		mux.HandleFunc("/static/index-11223344.css", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/css")
+			_, _ = w.Write([]byte(`@import"https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap";body{background:#111}`))
+		})
+		mux.HandleFunc("/static/Dashboard-def67890.js", func(w http.ResponseWriter, r *http.Request) {
+			lazyHits.Add(1)
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = w.Write([]byte(`export const dashboardReady = true;`))
+		})
+		mux.HandleFunc("/files/world.zh.json", func(w http.ResponseWriter, r *http.Request) {
+			filesHits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"type":"FeatureCollection","features":[]}`))
+		})
+		mockSrv := httptest.NewServer(mux)
+		defer mockSrv.Close()
+
+		hm := NewHubManager(cfgMgr, st, v, nil, nil, nil)
+		hm.SetCacheDir(cacheDir)
+		t.Cleanup(func() { hm.Close() })
+
+		srv := NewCFSMLocalServer(CFSMLocalServerConfig{
+			Hub:                    hm,
+			Config:                 cfgMgr,
+			Store:                  st,
+			HomeDir:                homeDir,
+			CacheDir:               cacheDir,
+			HTTPClient:             mockSrv.Client(),
+			OfficialDefaultBaseURL: mockSrv.URL,
+			UpstreamPublicBaseURL:  mockSrv.URL,
+		})
+		t.Cleanup(func() { _ = srv.Close() })
+
+		// Switching to official-default fetches index + static entry + lazy chunk into disk cache.
+		res, rev, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: "official-default"})
+		if err != nil {
+			t.Fatalf("SetLocalCFSMTheme(official-default): %v", err)
+		}
+		if !res.Applied || rev == 0 || res.Info.ActiveThemeID != "official-default" || res.Info.ThemeSource != "cached" {
+			t.Fatalf("unexpected official-default switch result: res=%+v rev=%d", res, rev)
+		}
+		if res.DownloadedFiles < 4 {
+			t.Fatalf("expected >=4 downloaded files (html + js + css + lazy chunk), got %d", res.DownloadedFiles)
+		}
+		if htmlHits.Load() != 1 || jsHits.Load() != 1 || lazyHits.Load() != 1 {
+			t.Fatalf("expected single fetch of html/js/lazy chunk, got html=%d js=%d lazy=%d", htmlHits.Load(), jsHits.Load(), lazyHits.Load())
+		}
+
+		// Verify /files/world.zh.json fetches on demand and caches cleanly.
+		rWorld, worldBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/files/world.zh.json", "", nil)
+		if rWorld.StatusCode != http.StatusOK || !strings.Contains(string(worldBody), "FeatureCollection") || filesHits.Load() != 1 {
+			t.Fatalf("GET /files/world.zh.json failed: status=%d hits=%d body=%s", rWorld.StatusCode, filesHits.Load(), string(worldBody))
+		}
+
+		// Close upstream completely — everything must now serve 100% offline from disk cache!
+		mockSrv.Close()
+
+		rIdx, idxBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.IframeURL, "", nil)
+		if rIdx.StatusCode != http.StatusOK {
+			t.Fatalf("offline GET official-default index failed: status=%d", rIdx.StatusCode)
+		}
+		htmlStr := string(idxBody)
+		if strings.Contains(htmlStr, "__CF$cv$params") || strings.Contains(htmlStr, "cdn.nodeimage.com") {
+			t.Fatalf("expected demo wallpaper CSS and Cloudflare challenge script to be stripped: %s", htmlStr)
+		}
+		if !strings.Contains(htmlStr, `src="/static/index-abc12345.js"`) || !strings.Contains(htmlStr, `<meta name="apiBase" content="">`) {
+			t.Fatalf("expected rewritten /static/ asset path and empty apiBase meta: %s", htmlStr)
+		}
+
+		rLazy, lazyBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/static/Dashboard-def67890.js", "", nil)
+		if rLazy.StatusCode != http.StatusOK || !strings.Contains(string(lazyBody), "dashboardReady") {
+			t.Fatalf("offline GET /static/Dashboard-def67890.js failed: status=%d body=%s", rLazy.StatusCode, string(lazyBody))
+		}
+		rCSS, cssBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/static/index-11223344.css", "", nil)
+		if rCSS.StatusCode != http.StatusOK || strings.Contains(string(cssBody), "fonts.googleapis.com") {
+			t.Fatalf("offline GET sanitized /static/index-11223344.css failed: status=%d body=%s", rCSS.StatusCode, string(cssBody))
+		}
+		rWorldCached, _ := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/files/world.zh.json", "", nil)
+		if rWorldCached.StatusCode != http.StatusOK {
+			t.Fatalf("offline cached GET /files/world.zh.json failed: status=%d", rWorldCached.StatusCode)
+		}
+	})
+
+	t.Run("rejects unbuilt Vite dev HTML source", func(t *testing.T) {
+		if _, err := sanitizeOfficialDefaultRemoteHTML(`<!doctype html><html><body><div id="app"></div><script type="module" src="/src/frontend/main.js"></script></body></html>`); err == nil {
+			t.Fatalf("expected Vite dev HTML to be rejected")
+		}
+	})
+}
+
+func TestCFSMLocalServer_CommunityTheme_DynamicDownload_ByManifestID_And_OfflineServe(t *testing.T) {
+	cfgMgr, st, v := setupWave30BTestEnv(t)
+	homeDir := t.TempDir()
+	cacheDir := filepath.Join(homeDir, "cache")
+
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/Tokinx/cf-server-monitor-theme-emerald/build/index.html", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><title>Emerald</title><script type="module" src="./assets/emerald-main.js"></script></head><body><div id="app">Emerald Live</div></body></html>`))
+	})
+	mux.HandleFunc("/Tokinx/cf-server-monitor-theme-emerald/build/assets/emerald-main.js", func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/javascript")
+		_, _ = w.Write([]byte(`window.__EMERALD_DYNAMIC = true;`))
+	})
+	mockRawGH := httptest.NewServer(mux)
+	defer mockRawGH.Close()
+
+	parsedMock, err := url.Parse(mockRawGH.URL)
+	if err != nil {
+		t.Fatalf("parse mock URL: %v", err)
+	}
+	mockClient := &http.Client{
+		Transport: &rewriteHostRoundTripper{
+			targetBase: parsedMock,
+			inner:      mockRawGH.Client().Transport,
+		},
+	}
+
+	hm := NewHubManager(cfgMgr, st, v, nil, nil, nil)
+	hm.SetCacheDir(cacheDir)
+	t.Cleanup(func() { hm.Close() })
+
+	srv := NewCFSMLocalServer(CFSMLocalServerConfig{
+		Hub:        hm,
+		Config:     cfgMgr,
+		Store:      st,
+		HomeDir:    homeDir,
+		CacheDir:   cacheDir,
+		HTTPClient: mockClient,
+	})
+	t.Cleanup(func() { _ = srv.Close() })
+
+	ctx := context.Background()
+	res, _, err := srv.SetLocalCFSMTheme(ctx, SetLocalCFSMThemeRequest{ThemeID: "emerald"})
+	if err != nil {
+		t.Fatalf("SetLocalCFSMTheme(emerald): %v", err)
+	}
+	if !res.Applied || res.Info.ActiveThemeID != "emerald" || res.Info.ThemeSource != "cached" || res.DownloadedFiles != 2 {
+		t.Fatalf("unexpected dynamic emerald switch result: %+v", res)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 upstream fetches, got %d", hits.Load())
+	}
+
+	// Shut down upstream mock — cached emerald must still serve cleanly offline.
+	mockRawGH.Close()
+	rIdx, idxBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.IframeURL, "", nil)
+	if rIdx.StatusCode != http.StatusOK || !strings.Contains(string(idxBody), "Emerald Live") {
+		t.Fatalf("offline emerald index failed: status=%d body=%s", rIdx.StatusCode, string(idxBody))
+	}
+	rJS, jsBody := doCFSMJSONRequest(t, http.MethodGet, res.Info.BaseURL+"/assets/emerald-main.js", "", nil)
+	if rJS.StatusCode != http.StatusOK || !strings.Contains(string(jsBody), "__EMERALD_DYNAMIC") {
+		t.Fatalf("offline emerald JS failed: status=%d body=%s", rJS.StatusCode, string(jsBody))
+	}
+}
+
+func TestCFSMLocalServer_OfflineMigrationFallbackToBundledSAO(t *testing.T) {
+	assetRe := regexp.MustCompile(`(?:src|href)=["'](/assets/[^"']+)["']`)
+
+	for _, savedTheme := range []string{"official-default", "emerald"} {
+		t.Run("saved_"+savedTheme+"_offline_falls_back_to_sao", func(t *testing.T) {
+			cfgMgr, st, v := setupWave30BTestEnv(t)
+			homeDir := t.TempDir()
+			cacheDir := filepath.Join(homeDir, "cache")
+
+			if _, _, err := cfgMgr.PatchWithRev(config.PatchRequest{
+				Caller: "user",
+				Ops: []config.PatchOp{
+					{Path: "probeHub.dashboardTheme", Value: savedTheme},
+				},
+			}); err != nil {
+				t.Fatalf("patch saved theme %s: %v", savedTheme, err)
+			}
+
+			hm := NewHubManager(cfgMgr, st, v, nil, nil, nil)
+			hm.SetCacheDir(cacheDir)
+			t.Cleanup(func() { hm.Close() })
+
+			srv := NewCFSMLocalServer(CFSMLocalServerConfig{
+				Hub:                    hm,
+				Config:                 cfgMgr,
+				Store:                  st,
+				HomeDir:                homeDir,
+				CacheDir:               cacheDir,
+				HTTPClient:             &http.Client{Transport: alwaysFailRoundTripper{}},
+				OfficialDefaultBaseURL: "https://offline.example.test",
+			})
+			t.Cleanup(func() { _ = srv.Close() })
+
+			info, err := srv.GetLocalPanelInfo()
+			if err != nil {
+				t.Fatalf("GetLocalPanelInfo: %v", err)
+			}
+			if info.ActiveThemeID != savedTheme || info.ThemeSource != "remote" {
+				t.Fatalf("expected uncached saved theme %s/remote, got %s/%s", savedTheme, info.ActiveThemeID, info.ThemeSource)
+			}
+
+			// Loading iframe while offline must fall back cleanly to bundled SAO (no blank screen!).
+			rIdx, idxBody := doCFSMJSONRequest(t, http.MethodGet, info.IframeURL, "", nil)
+			if rIdx.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 fallback index for %s offline, got %d", savedTheme, rIdx.StatusCode)
+			}
+			if gotFB := rIdx.Header.Get("X-RH-CFSM-Theme-Fallback"); gotFB != "sao" {
+				t.Fatalf("expected X-RH-CFSM-Theme-Fallback=sao, got %q", gotFB)
+			}
+			if gotReq := rIdx.Header.Get("X-RH-CFSM-Requested-Theme"); gotReq != savedTheme {
+				t.Fatalf("expected X-RH-CFSM-Requested-Theme=%s, got %q", savedTheme, gotReq)
+			}
+			htmlStr := string(idxBody)
+			if !strings.Contains(htmlStr, "CFSM-Theme-SAO") || !strings.Contains(htmlStr, "rh-cfsm-theme-fallback") {
+				t.Fatalf("expected bundled SAO HTML with rh-cfsm-theme-fallback shim")
+			}
+
+			// Every /assets/* referenced by fallback SAO HTML MUST load with 200 (zero 404s / blank screen).
+			matches := assetRe.FindAllStringSubmatch(htmlStr, -1)
+			if len(matches) == 0 {
+				t.Fatalf("expected SAO fallback HTML to reference /assets/* files")
+			}
+			for _, m := range matches {
+				assetPath := m[1]
+				reqAsset, _ := http.NewRequest(http.MethodGet, info.BaseURL+assetPath, nil)
+				reqAsset.Header.Set("Referer", info.IframeURL)
+				respAsset, err := http.DefaultClient.Do(reqAsset)
+				if err != nil {
+					t.Fatalf("GET fallback asset %s: %v", assetPath, err)
+				}
+				body, _ := io.ReadAll(respAsset.Body)
+				respAsset.Body.Close()
+				if respAsset.StatusCode != http.StatusOK || len(body) == 0 {
+					t.Fatalf("expected 200 non-empty fallback SAO asset %s for saved %s offline, got status=%d len=%d", assetPath, savedTheme, respAsset.StatusCode, len(body))
+				}
+			}
+
+			// Shared flags & OS icons must also serve offline.
+			rFlag, flagBody := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/flags/jp.svg", "", nil)
+			if rFlag.StatusCode != http.StatusOK || len(flagBody) == 0 {
+				t.Fatalf("GET /flags/jp.svg offline failed: status=%d", rFlag.StatusCode)
+			}
+			rOS, osBody := doCFSMJSONRequest(t, http.MethodGet, info.BaseURL+"/os-icons/os-debian.svg", "", nil)
+			if rOS.StatusCode != http.StatusOK || len(osBody) == 0 {
+				t.Fatalf("GET /os-icons/os-debian.svg offline failed: status=%d", rOS.StatusCode)
+			}
+		})
 	}
 }

@@ -91,7 +91,9 @@ function lucideDirectImportsPlugin(): Plugin {
 const vitePort = Number(process.env.WAILS_VITE_PORT) || 9245;
 
 const CFSM_PREVIEW_THEME_ALIASES: Record<string, string> = {
-  routehelm: 'official-default',
+  default: 'sao',
+  routehelm: 'sao',
+  official: 'official-default',
   lumina: 'luminaplus',
   atlas: 'emerald',
 };
@@ -585,7 +587,7 @@ function cfsmPreviewPlugin(): Plugin {
   const bundlePath = path.resolve(__dirname, '../internal/probe/cfsmassets/cfsm_bundle.rhpack.gz');
   let bundleCache: Map<string, Buffer> | null = null;
   let sharedLowerIndex: Map<string, string> | null = null;
-  let lastPreviewThemeId = 'official-default';
+  let lastPreviewThemeId = 'sao';
 
   const getBundle = (): Map<string, Buffer> => {
     if (!bundleCache) {
@@ -603,7 +605,7 @@ function cfsmPreviewPlugin(): Plugin {
   const resolveThemeId = (rawId: string): string => {
     const lower = rawId.trim().toLowerCase();
     const mapped = CFSM_PREVIEW_THEME_ALIASES[lower] ?? lower;
-    if (!CFSM_SAFE_THEME_ID_RE.test(mapped)) return 'official-default';
+    if (!CFSM_SAFE_THEME_ID_RE.test(mapped)) return 'sao';
     return mapped;
   };
 
@@ -745,7 +747,7 @@ function cfsmPreviewPlugin(): Plugin {
       const rest = previewMatch[2] || '';
       const resolvedId = files.has(`themes/${requestedId}/index.html`)
         ? requestedId
-        : 'official-default';
+        : 'sao';
 
       if (rest === '' || rest === 'index.html') {
         lastPreviewThemeId = resolvedId;

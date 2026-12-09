@@ -121,19 +121,19 @@ export function resetCachedLocalPanelInfo(): void {
 }
 
 function buildStandaloneOptimisticInfo(settings: Settings): LocalPanelInfoDTO {
-  const configured = (settings.probeHub?.dashboardTheme || 'sync').trim().toLowerCase() || 'sync';
+  const configured = (settings.probeHub?.dashboardTheme || 'sao').trim().toLowerCase() || 'sao';
   const canonical =
-    configured === 'sync' ? 'official-default' : resolveCanonicalCFSMThemeId(configured);
-  const resolvedId = BUNDLED_THEME_ID_SET.has(canonical) ? canonical : 'official-default';
+    configured === 'sync' ? 'sao' : resolveCanonicalCFSMThemeId(configured);
+  const resolvedId = BUNDLED_THEME_ID_SET.has(canonical) ? canonical : 'sao';
   return {
     baseUrl: '',
     token: '',
     iframeUrl: `/__cfsm_preview/${resolvedId}/?v=1`,
     activeThemeId: resolvedId,
-    activeThemeUrl: settings.probeHub?.localThemeUrl || '',
+    activeThemeUrl: settings.probeHub?.localThemeUrl || THEME_BY_ID.get(resolvedId)?.themeUrl || '',
     configuredTheme: configured,
     siteTitle: '',
-    themeSource: resolvedId === 'official-default' ? 'official' : 'bundled',
+    themeSource: 'bundled',
     bundledThemes: BUNDLED_THEMES.map((t) => t.id),
     cachedThemes: [],
     revision: 1,
@@ -1025,9 +1025,9 @@ function MonitorDashboardImpl({
 
   const staticMetaByHost = useMemo(() => buildHostStaticMetaMap(hosts, locale), [hosts, locale]);
 
-  const activeThemeId = localPanelInfo?.activeThemeId || 'official-default';
+  const activeThemeId = localPanelInfo?.activeThemeId || 'sao';
   const configuredTheme =
-    localPanelInfo?.configuredTheme || settings.probeHub?.dashboardTheme || 'sync';
+    localPanelInfo?.configuredTheme || settings.probeHub?.dashboardTheme || 'sao';
   const cachedThemeSet = useMemo(
     () => new Set<string>(localPanelInfo?.cachedThemes ?? []),
     [localPanelInfo?.cachedThemes],
@@ -1199,6 +1199,17 @@ function MonitorDashboardImpl({
             .catch(() => {
               setIframeReloadNonce((v) => v + 1);
             });
+        }
+        return;
+      }
+
+      if (type === 'rh-cfsm-theme-fallback') {
+        const requested = typeof data.requestedTheme === 'string' ? data.requestedTheme.trim() : '';
+        const fallback = typeof data.fallbackTheme === 'string' ? data.fallbackTheme.trim() : 'sao';
+        if (requested) {
+          const reqLabel = getThemeDisplayLabel(requested, bridgeInputsRef.current.locale);
+          const fbLabel = getThemeDisplayLabel(fallback, bridgeInputsRef.current.locale);
+          setNoticeMsg(`${reqLabel} unavailable offline; showing bundled ${fbLabel}`);
         }
         return;
       }
@@ -1680,7 +1691,11 @@ function MonitorDashboardImpl({
                         <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                           {isSelected && <CheckIcon className="h-3 w-3" />}
                         </span>
-                        <span className="truncate">{theme.name}</span>
+                        <span className="truncate">
+                          {theme.official
+                            ? t('core.monitor.themeStore.officialDefault')
+                            : theme.name}
+                        </span>
                       </span>
                       <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
                         {cachedThemeSet.has(theme.id)

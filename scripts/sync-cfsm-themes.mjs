@@ -24,6 +24,7 @@ const UPSTREAM_PANEL = {
   license: 'MIT',
   licenseUrl:
     'https://raw.githubusercontent.com/huilang-me/CF-Server-Monitor/9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c/LICENSE',
+  bundled: false,
   description: {
     'zh-CN': '官方内置 CF-Server-Monitor Web 面板（Vue 3 + Chart.js，含完整内置配色与图标资源）。',
     en: 'Official built-in CF-Server-Monitor Web UI (Vue 3 + Chart.js with full bundled flags and OS icons).',
@@ -44,7 +45,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/Tokinx/cf-server-monitor-theme-emerald/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Emerald', 'Earth'],
     description: {
       'zh-CN': '翡翠配色的 CF Server Monitor 主题。',
@@ -82,7 +83,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/volcano-1025/CFSM-Theme-LuminaPlus/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['LuminaPlus', 'Cards', 'Realtime'],
     description: {
       'zh-CN':
@@ -102,7 +103,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/akasls/Horizon-CF-Server-Monitor/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Horizon', 'Flat', 'Clean'],
     description: {
       'zh-CN': '为 CF-Server-Monitor 设计的扁平、简洁、现代且精确的仪表盘主题。',
@@ -120,7 +121,7 @@ const PINNED_THEMES = [
     commit: 'eccf70118eb3fa339e342a5624d582e5fedf6c84',
     license: 'Apache-2.0',
     licenseUrl: 'https://raw.githubusercontent.com/huilang-me/cfsm-junimo/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Junimo', 'Game', 'Stardew Valley'],
     description: {
       'zh-CN': '一款灵感来源于游戏《星露谷物语》的主题。',
@@ -138,7 +139,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/LanHuangJG/cf-server-monitor-theme-shadcn/master/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['shadcn', 'React', 'Cards', 'Realtime'],
     description: {
       'zh-CN':
@@ -157,7 +158,7 @@ const PINNED_THEMES = [
     commit: 'c377ebdd2bcd7db18f0ffe83c6fe6221cd5b451e',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/allury/CFSM-Glassmorphism/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Glassmorphism', 'Earth', 'Charts', 'Realtime'],
     description: {
       'zh-CN':
@@ -177,7 +178,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/finch-xu/CF-Server-Monitor-theme-win2000/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Win2000', 'Retro', 'Classic'],
     description: {
       'zh-CN':
@@ -215,7 +216,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['AnotherLuminaPlus', 'Cards', 'Realtime', 'Charts'],
     description: {
       'zh-CN':
@@ -234,7 +235,7 @@ const PINNED_THEMES = [
     commit: '1c90a37edc3dde909a8d5054f5c94f47455e1b8e',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-theme-hahaha/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Handwritten', 'Paper', 'Earth', 'Realtime'],
     description: {
       'zh-CN':
@@ -253,7 +254,7 @@ const PINNED_THEMES = [
     commit: 'cab34ee94adbae5b4c6901890895f2c3c2ef992c',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/huilang-me/CFSM-CRT/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Terminal', 'Monospace', 'Retro', 'Realtime'],
     description: {
       'zh-CN':
@@ -271,7 +272,7 @@ const PINNED_THEMES = [
     commit: '8504b066f18d9a61bdbef3966d3d1dfab7121fd6',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-ascii-pond/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['ASCII', 'Koi', 'Paper', 'Realtime'],
     description: {
       'zh-CN': '字符锦鲤与纸面监控主题，支持游鱼背景、水庭布局、深浅配色、实时数据和合并线路延迟。',
@@ -289,7 +290,7 @@ const PINNED_THEMES = [
     commit: '3595a050aa32b50f0c99894dc65078bcc7ac658f',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/G1oow/CFSM-Theme-LuminaLite/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['LuminaLite', 'Cards', 'Charts', 'Realtime'],
     description: {
       'zh-CN':
@@ -364,7 +365,7 @@ const PINNED_THEMES = [
     commit: '49fd47e1cf0438eaf3937171fafd604bc4ee0045',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/Sa3ura/cfsm-theme-glyphscape/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['ASCII', 'Koi', 'Globe', 'Realtime'],
     description: {
       'zh-CN':
@@ -396,8 +397,16 @@ const IGNORED_ROOT_FILES = new Set([
   'preview.svg',
 ]);
 
-const SHARED_DIRS = ['static', 'flags', 'os-icons', 'files', 'mikus'];
+// Shared static assets kept offline for bundled `sao` and dynamically downloaded themes.
+// Large optional official-panel assets (`static/`, `files/`, `mikus/`) are downloaded on demand.
+const SHARED_DIRS = ['flags', 'os-icons'];
 const SHARED_ROOT_FILES = ['favicon.ico', 'favicon.png', 'manifest.json'];
+const BUNDLED_THEME_ID_SET = new Set([
+  ...(UPSTREAM_PANEL.bundled ? [UPSTREAM_PANEL.id] : []),
+  ...PINNED_THEMES.filter((t) => t.bundled).map((t) => t.id),
+]);
+const BUNDLED_SHARED_DIR_SET = new Set(SHARED_DIRS);
+const BUNDLED_SHARED_ROOT_SET = new Set(SHARED_ROOT_FILES);
 
 function parseArgs(argv) {
   let workDir = path.join(os.tmpdir(), 'routehelm-cfsm-sync');
@@ -918,7 +927,7 @@ async function main() {
 
   const storeById = await fetchStoreOverlay();
 
-  console.log(`[1/4] Fetching & building ${UPSTREAM_PANEL.repo}@${UPSTREAM_PANEL.commit.slice(0, 12)}...`);
+  console.log(`[1/4] Fetching shared assets from ${UPSTREAM_PANEL.repo}@${UPSTREAM_PANEL.commit.slice(0, 12)}...`);
   const panelStageDir = path.join(workDir, 'panel-src');
   let panelRoot = '';
   if (!forceRebuild && fs.existsSync(panelStageDir)) {
@@ -927,7 +936,7 @@ async function main() {
       .filter((ent) => ent.isDirectory());
     if (existing.length > 0) {
       const cand = path.join(panelStageDir, existing[0].name);
-      if (fs.existsSync(path.join(cand, 'dist', 'dashboard.html'))) {
+      if (fs.existsSync(path.join(cand, 'public', 'flags'))) {
         panelRoot = cand;
       }
     }
@@ -939,14 +948,6 @@ async function main() {
       panelStageDir,
       path.join(tarCacheDir, `panel-${UPSTREAM_PANEL.commit}.tar.gz`),
     );
-    const npmEnv = {
-      ...process.env,
-      npm_config_cache: npmCacheDir,
-      NPM_CONFIG_CACHE: npmCacheDir,
-      CI: 'true',
-    };
-    runNpm(['ci', '--no-audit', '--no-fund'], panelRoot, npmEnv);
-    runNpm(['run', 'build:frontend'], panelRoot, npmEnv);
   }
 
   const versionJson = JSON.parse(fs.readFileSync(path.join(panelRoot, 'version.json'), 'utf8'));
@@ -956,24 +957,11 @@ async function main() {
     .replace(/\r\n/g, '\n')
     .trim();
 
-  const panelDistDir = path.join(panelRoot, 'dist');
-  const dashboardHtmlPath = path.join(panelDistDir, 'dashboard.html');
-  if (!fs.existsSync(dashboardHtmlPath)) {
-    throw new Error('Official panel build did not produce dist/dashboard.html');
-  }
-  const dashboardHtmlBytes = fs.readFileSync(dashboardHtmlPath);
-
+  const panelPublicDir = path.join(panelRoot, 'public');
   const archiveEntries = [];
-  archiveEntries.push({
-    rel: 'themes/official-default/index.html',
-    data: dashboardHtmlBytes,
-  });
-
-  let officialFileCount = 1;
-  let officialRawBytes = dashboardHtmlBytes.length;
 
   for (const dirName of SHARED_DIRS) {
-    const dirPath = path.join(panelDistDir, dirName);
+    const dirPath = path.join(panelPublicDir, dirName);
     if (!fs.existsSync(dirPath)) continue;
     const files = collectFiles(dirPath);
     for (const f of files) {
@@ -981,15 +969,11 @@ async function main() {
         rel: `shared/${dirName}/${f.rel}`,
         data: f.data,
       });
-      if (dirName === 'static') {
-        officialFileCount += 1;
-        officialRawBytes += f.data.length;
-      }
     }
   }
 
   for (const rootFile of SHARED_ROOT_FILES) {
-    const full = path.join(panelDistDir, rootFile);
+    const full = path.join(panelPublicDir, rootFile);
     if (!fs.existsSync(full)) continue;
     archiveEntries.push({
       rel: `shared/${rootFile}`,
@@ -1008,18 +992,18 @@ async function main() {
       branch: UPSTREAM_PANEL.branch,
       commit: UPSTREAM_PANEL.commit,
       license: UPSTREAM_PANEL.license,
-      bundled: true,
+      bundled: false,
       official: true,
       themeUrl: '',
       previewUrl: '',
-      fileCount: officialFileCount,
-      rawBytes: officialRawBytes,
+      fileCount: 0,
+      rawBytes: 0,
     },
   ];
 
   const notices = [
     {
-      name: 'CF-Server-Monitor (Official Default)',
+      name: 'CF-Server-Monitor (Shared Flags & OS Icons)',
       repo: `https://github.com/${UPSTREAM_PANEL.repo}`,
       commit: UPSTREAM_PANEL.commit,
       license: UPSTREAM_PANEL.license,
@@ -1048,7 +1032,7 @@ async function main() {
         repo: theme.repo,
         branch: theme.branch,
         commit: theme.commit,
-        license: '',
+        license: theme.license || '',
         bundled: false,
         official: false,
         themeUrl,
@@ -1181,12 +1165,29 @@ async function main() {
   );
 }
 
+function isIncludedInSlimBundle(rel) {
+  if (UNREFERENCED_BUNDLE_PATHS.has(rel)) return false;
+  if (rel.startsWith('themes/')) {
+    const themeId = rel.split('/')[1];
+    return BUNDLED_THEME_ID_SET.has(themeId);
+  }
+  if (rel.startsWith('shared/')) {
+    const parts = rel.split('/');
+    if (parts.length === 2) {
+      return BUNDLED_SHARED_ROOT_SET.has(parts[1]);
+    }
+    return BUNDLED_SHARED_DIR_SET.has(parts[1]);
+  }
+  return false;
+}
+
 function repackExistingBundle() {
   const bundlePath = path.join(outDir, 'cfsm_bundle.rhpack.gz');
   const manifestPath = path.join(outDir, 'manifest.json');
+  const noticesPath = path.join(outDir, 'THIRD_PARTY_NOTICES.txt');
   const prevBuf = fs.readFileSync(bundlePath);
   const entries = decodeRHPArchive(prevBuf);
-  const filtered = entries.filter((e) => !UNREFERENCED_BUNDLE_PATHS.has(e.rel));
+  const filtered = entries.filter((e) => isIncludedInSlimBundle(e.rel));
   const dropped = entries.length - filtered.length;
   const { rawBytes, uniqueBlobs, chunkCount, entryCount, packed } = encodeRHP2(filtered);
 
@@ -1204,18 +1205,15 @@ function repackExistingBundle() {
         statsByTheme.set(themeId, cur);
       }
     }
-    // Official-default counts its index.html plus shared/static/ files.
-    const officialStats = statsByTheme.get('official-default') || { fileCount: 0, rawBytes: 0 };
-    for (const e of filtered) {
-      if (e.rel.startsWith('shared/static/')) {
-        officialStats.fileCount += 1;
-        officialStats.rawBytes += e.data.length;
-      }
-    }
-    statsByTheme.set('official-default', officialStats);
 
     for (const t of manifest.themes || []) {
-      if (!t.bundled) continue;
+      const keepBundled = BUNDLED_THEME_ID_SET.has(t.id);
+      t.bundled = keepBundled;
+      if (!keepBundled) {
+        t.fileCount = 0;
+        t.rawBytes = 0;
+        continue;
+      }
       const st = statsByTheme.get(t.id);
       if (st) {
         t.fileCount = st.fileCount;
@@ -1225,8 +1223,34 @@ function repackExistingBundle() {
     fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
   }
 
+  if (fs.existsSync(noticesPath)) {
+    const keepRepos = new Set([
+      `https://github.com/${UPSTREAM_PANEL.repo}`,
+      ...PINNED_THEMES.filter((t) => t.bundled).map((t) => `https://github.com/${t.repo}`),
+    ]);
+    const rawNotices = fs.readFileSync(noticesPath, 'utf8').replace(/\r\n/g, '\n');
+    const sep = '--------------------------------------------------------------------------------\n';
+    const firstSep = rawNotices.indexOf(sep);
+    if (firstSep > 0) {
+      const header = rawNotices.slice(0, firstSep);
+      const rest = rawNotices.slice(firstSep);
+      const sectionRe =
+        /--------------------------------------------------------------------------------\nComponent:[^\n]+\nSource:\s+([^\n]+)\nCommit:[^\n]+\nLicense:[^\n]+\n--------------------------------------------------------------------------------\n[\s\S]*?(?=\n--------------------------------------------------------------------------------\nComponent:|\s*$)/g;
+      const keptSections = [];
+      for (const m of rest.matchAll(sectionRe)) {
+        const src = String(m[1] || '').trim();
+        if (keepRepos.has(src)) {
+          keptSections.push(m[0].trimEnd());
+        }
+      }
+      if (keptSections.length > 0) {
+        fs.writeFileSync(noticesPath, `${header}${keptSections.join('\n\n')}\n`, 'utf8');
+      }
+    }
+  }
+
   console.log(
-    `[repack] ${prevBuf.length} B -> ${packed.length} B (${entryCount} files, ${dropped} unreferenced dropped, ` +
+    `[repack] ${prevBuf.length} B -> ${packed.length} B (${entryCount} files, ${dropped} dropped, ` +
       `${uniqueBlobs} unique blobs, ${chunkCount} chunks, ${rawBytes} B raw)`,
   );
 }

@@ -563,20 +563,21 @@ func TestCuratedCFSMThemesManifestAndAliases(t *testing.T) {
 			unbundledCount++
 		}
 	}
-	if bundledCount != 15 || unbundledCount != 4 {
-		t.Fatalf("expected 15 bundled + 4 on-demand themes, got bundled=%d unbundled=%d", bundledCount, unbundledCount)
+	if bundledCount != 1 || unbundledCount != 18 {
+		t.Fatalf("expected 1 bundled (sao) + 18 on-demand themes, got bundled=%d unbundled=%d", bundledCount, unbundledCount)
 	}
 
 	aliasCases := map[string]string{
-		"":                 "official-default",
-		"routehelm":        "official-default",
-		"default":          "official-default",
-		"lumina":           "luminaplus",
-		"atlas":            "emerald",
-		"sync":             "sync",
-		"custom":           "custom",
-		"LuminaPlus":       "luminaplus",
-		"stardew-monitor":  "stardew-monitor",
+		"":                "sao",
+		"routehelm":       "sao",
+		"default":         "sao",
+		"official":        "official-default",
+		"lumina":          "luminaplus",
+		"atlas":           "emerald",
+		"sync":            "sync",
+		"custom":          "custom",
+		"LuminaPlus":      "luminaplus",
+		"stardew-monitor": "stardew-monitor",
 	}
 	for in, want := range aliasCases {
 		if got := NormalizeCFSMThemeID(in); got != want {
