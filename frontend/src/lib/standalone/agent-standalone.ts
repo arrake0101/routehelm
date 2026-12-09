@@ -23,6 +23,7 @@ import type { AgentSessionUpdatedPayload } from '../bridge/types';
 import { previewPromptAirlockStandalone } from '../airlock-preview';
 import { emitStandalone, LogsApi } from '../bridge/shared';
 import { buildStandaloneSetupInbox } from '../bridge/setup-helpers';
+import { AgentApi } from '../bridge/agent';
 import { ConnectorsApi } from '../bridge/connectors';
 import { VaultApi } from '../bridge/settings';
 import { HostsApi } from '../bridge/host';
@@ -291,7 +292,7 @@ export const standaloneAgentApi = {
           source: 'agent',
         } satisfies AgentSessionUpdatedPayload);
       }
-      const detail = await standaloneAgentApi.getSession(existing.id);
+      const detail = await AgentApi.getSession(existing.id);
       return {
         sessionId: existing.id,
         created: false,
@@ -318,7 +319,7 @@ export const standaloneAgentApi = {
     standalone.agentSessions = [sess, ...standalone.agentSessions];
     standalone.agentMessages.set(sess.id, [initMsg]);
     emitStandalone('agent:session', { action: 'created', session: sess });
-    const detail = await standaloneAgentApi.getSession(sess.id);
+    const detail = await AgentApi.getSession(sess.id);
     return {
       sessionId: sess.id,
       created: true,
@@ -408,7 +409,7 @@ export const standaloneAgentApi = {
   },
 
   async forkSession(sessionId: string, messageId: string, newTitle = ''): Promise<AgentSessionDetail> {
-    const src = await standaloneAgentApi.getSession(sessionId);
+    const src = await AgentApi.getSession(sessionId);
     const idx = src.messages.findIndex((m) => m.id === messageId);
     const sliced = idx >= 0 ? src.messages.slice(0, idx + 1) : src.messages;
     const now = new Date().toISOString();
@@ -429,11 +430,11 @@ export const standaloneAgentApi = {
       sliced.map((m, i) => ({ ...m, id: `msg-fork-${i}-${Date.now()}`, sessionId: forked.id })),
     );
     emitStandalone('agent:session', { action: 'forked', session: forked });
-    return standaloneAgentApi.getSession(forked.id);
+    return AgentApi.getSession(forked.id);
   },
 
   async rewindSession(sessionId: string, fromMessageId: string): Promise<AgentSessionDetail> {
-    const detail = await standaloneAgentApi.getSession(sessionId);
+    const detail = await AgentApi.getSession(sessionId);
     const msgs = detail.messages;
     const idx = msgs.findIndex((m) => m.id === fromMessageId);
     if (idx < 0) {
@@ -452,11 +453,11 @@ export const standaloneAgentApi = {
       };
     }
     emitStandalone('agent:session', { action: 'rewound', sessionId });
-    return standaloneAgentApi.getSession(sessionId);
+    return AgentApi.getSession(sessionId);
   },
 
   async compactSession(sessionId: string): Promise<AgentSessionDetail> {
-    const detail = await standaloneAgentApi.getSession(sessionId);
+    const detail = await AgentApi.getSession(sessionId);
     const msgs = detail.messages;
     const kept = msgs.slice(-4);
     const summary = `Compacted ${Math.max(0, msgs.length - kept.length)} older messages.`;
@@ -469,11 +470,11 @@ export const standaloneAgentApi = {
       };
     }
     standalone.agentMessages.set(sessionId, kept);
-    return standaloneAgentApi.getSession(sessionId);
+    return AgentApi.getSession(sessionId);
   },
 
   async exportSession(sessionId: string, format: 'md' | 'json'): Promise<AgentExportResult> {
-    const detail = await standaloneAgentApi.getSession(sessionId);
+    const detail = await AgentApi.getSession(sessionId);
     if (format === 'json') {
       return {
         sessionId,
@@ -521,7 +522,7 @@ export const standaloneAgentApi = {
     );
     let sessId = input.sessionId ?? '';
     if (!sessId) {
-      const created = await standaloneAgentApi.createSession({
+      const created = await AgentApi.createSession({
         title: prompt.slice(0, 42) || 'Agent Session',
         category: input.category ?? (hostIds.length > 1 ? 'multihost' : 'manual'),
         hostIds,
@@ -810,7 +811,7 @@ export const standaloneAgentApi = {
     const effectiveGrant = Boolean(
       grantSessionHost && cur.riskTier === 'L1' && cur.canGrantSessionHost,
     );
-    const next = await standaloneAgentApi.approveHitl(approvalId, editedCommand);
+    const next = await AgentApi.approveHitl(approvalId, editedCommand);
     if (effectiveGrant) {
       LogsApi.publishLocal(
         'agent_audit',
@@ -825,16 +826,16 @@ export const standaloneAgentApi = {
   async approveHitlBatch(ids: string[], grantSessionHost = false): Promise<AgentHITLState[]> {
     const results: AgentHITLState[] = [];
     for (const id of ids) {
-      const res = await standaloneAgentApi.approveHitlWithScope(id, '', grantSessionHost);
+      const res = await AgentApi.approveHitlWithScope(id, '', grantSessionHost);
       results.push(res);
     }
     return results;
   },
 
-  async rejectHitlBatch(ids: string[]): Promise<AgentHITLState[]> {
+  async rejectHitlBatch(ids: string[], reason = 'rejected'): Promise<AgentHITLState[]> {
     const results: AgentHITLState[] = [];
     for (const id of ids) {
-      const res = await standaloneAgentApi.rejectHitl(id);
+      const res = await AgentApi.rejectHitl(id, reason);
       results.push(res);
     }
     return results;

@@ -313,7 +313,7 @@ export const AgentApi = {
         )) ?? []
       );
     }
-    return (await loadStandalone()).rejectHitlBatch(ids);
+    return (await loadStandalone()).rejectHitlBatch(ids, reason);
   },
 
   async retryMultiHost(approvalId: string, hostId: string): Promise<AgentHITLState> {

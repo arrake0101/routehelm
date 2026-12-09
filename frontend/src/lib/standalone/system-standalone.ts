@@ -11,6 +11,7 @@ import type {
   UpdaterStatus,
 } from '../bridge/types';
 import { emitStandalone, loadStandaloneRuntime, LogsApi } from '../bridge/shared';
+import { ShellApi, UpdaterApi } from '../bridge/system';
 import { applyStandalonePatch, standalone } from '../standalone-bridge-state';
 
 export const standaloneShellApi = {
@@ -208,7 +209,7 @@ export const standaloneShellApi = {
   },
 
   async quitApp(): Promise<void> {
-    const st = await standaloneShellApi.canQuit();
+    const st = await ShellApi.canQuit();
     if (!st.allowed) {
       emitStandalone('shell:quit_blocked', st);
     }
@@ -272,7 +273,7 @@ export const standaloneUpdaterApi = {
     );
     emitStandalone('updater:event', standalone.updaterStatus);
     if (u.downloadPolicy === 'auto-download' && !skipped) {
-      return standaloneUpdaterApi.startDownload();
+      return UpdaterApi.startDownload();
     }
     return { ...standalone.updaterStatus };
   },
@@ -341,11 +342,11 @@ export const standaloneUpdaterApi = {
   },
 
   async checkRestartGuard(): Promise<QuitGuardStatus> {
-    return standaloneShellApi.canQuit();
+    return ShellApi.canQuit();
   },
 
   async prepareInstall(choice: GuardChoice = ''): Promise<UpdaterStatus> {
-    const guard = await standaloneShellApi.canQuit();
+    const guard = await ShellApi.canQuit();
     if (!guard.allowed && !choice) {
       standalone.updaterStatus = {
         ...standalone.updaterStatus,
@@ -358,7 +359,7 @@ export const standaloneUpdaterApi = {
       throw err;
     }
     if (choice === 'install_on_quit') {
-      return standaloneUpdaterApi.setInstallOnQuit(true);
+      return UpdaterApi.setInstallOnQuit(true);
     }
     if (choice === 'wait_completion' && !guard.allowed) {
       standalone.updaterStatus = {
@@ -370,7 +371,7 @@ export const standaloneUpdaterApi = {
       emitStandalone('updater:event', standalone.updaterStatus);
       return { ...standalone.updaterStatus };
     }
-    const snap = await standaloneUpdaterApi.createSnapshot(choice === 'force_snapshot_restart' ? 'pre_upgrade_force' : 'pre_upgrade');
+    const snap = await UpdaterApi.createSnapshot(choice === 'force_snapshot_restart' ? 'pre_upgrade_force' : 'pre_upgrade');
     standalone.updaterStatus = {
       ...standalone.updaterStatus,
       state: 'applied',

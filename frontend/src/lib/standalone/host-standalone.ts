@@ -26,6 +26,7 @@ import type {
 } from '../bridge/types';
 import { emitStandalone, loadStandaloneRuntime, LogsApi } from '../bridge/shared';
 import { defaultSftpFs, makeSeededProbe, scrubStandalone, standalone } from '../standalone-bridge-state';
+import { HostsApi } from '../bridge/host';
 import { VaultApi } from '../bridge/settings';
 
 export const standaloneHostsApi = {
@@ -336,7 +337,7 @@ export const standaloneHostsApi = {
     if (!host) throw new Error(`Host not found: ${hostId}`);
     const now = new Date().toISOString();
     const prev = JSON.parse(host.probeJson || '{}') as Partial<ProbeSnapshot>;
-    const direct = await standaloneHostsApi.probePhysicalDirect(hostId, preferredNic);
+    const direct = await HostsApi.probePhysicalDirect(hostId, preferredNic);
     const updatedSnap: ProbeSnapshot = {
       ...(prev as ProbeSnapshot),
       hostId,
