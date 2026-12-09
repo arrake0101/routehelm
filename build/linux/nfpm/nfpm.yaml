@@ -10,7 +10,7 @@ version: "1.0.0"
 section: "default"
 priority: "extra"
 maintainer: ${GIT_COMMITTER_NAME} <${GIT_COMMITTER_EMAIL}>
-description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator"
+description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator (Slim — downloads official sing-box on demand)"
 vendor: "RouteHelm"
 homepage: "https://routehelm.io"
 license: "MIT"
@@ -25,14 +25,6 @@ contents:
     dst: "/usr/local/lib/routehelm/bin/routehelm-service"
     file_info:
       mode: 0755
-  - src: "./bin/bin/sing-box"
-    dst: "/usr/local/lib/routehelm/bin/sing-box"
-    file_info:
-      mode: 0755
-  - src: "./bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-    dst: "/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-    file_info:
-      mode: 0644
   - src: "./build/appicon.png"
     dst: "/usr/share/icons/hicolor/128x128/apps/routehelm.png"
   - src: "./build/linux/routehelm.desktop"

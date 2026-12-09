@@ -1,0 +1,65 @@
+# Offline Full Linux package configuration (bundles official sing-box + GPL-3.0 notice).
+# Keeps the same package name ("routehelm") as nfpm.yaml so Slim <-> Full upgrades replace cleanly in-place.
+# See https://nfpm.goreleaser.com
+
+name: "routehelm"
+arch: ${GOARCH}
+platform: "linux"
+version: "1.0.0"
+section: "default"
+priority: "extra"
+maintainer: ${GIT_COMMITTER_NAME} <${GIT_COMMITTER_EMAIL}>
+description: "RouteHelm Desktop Host Operations Workbench & Visual Workflow Orchestrator (Offline Full — bundles official sing-box)"
+vendor: "RouteHelm"
+homepage: "https://routehelm.io"
+license: "MIT"
+release: "1"
+
+contents:
+  - src: "./bin/routehelm"
+    dst: "/usr/local/bin/routehelm"
+    file_info:
+      mode: 0755
+  - src: "./bin/bin/routehelm-service"
+    dst: "/usr/local/lib/routehelm/bin/routehelm-service"
+    file_info:
+      mode: 0755
+  - src: "./bin/bin/sing-box"
+    dst: "/usr/local/lib/routehelm/bin/sing-box"
+    file_info:
+      mode: 0755
+  - src: "./bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+    dst: "/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+    file_info:
+      mode: 0644
+  - src: "./build/appicon.png"
+    dst: "/usr/share/icons/hicolor/128x128/apps/routehelm.png"
+  - src: "./build/linux/routehelm.desktop"
+    dst: "/usr/share/applications/routehelm.desktop"
+
+# Default dependencies for the GTK4 + WebKitGTK 6.0 stack (Ubuntu 24.04+ / Debian 13+)
+depends:
+  - libgtk-4-1
+  - libwebkitgtk-6.0-4
+
+# Distribution-specific overrides for different package formats
+overrides:
+  # RPM packages for Fedora / RHEL / AlmaLinux / Rocky Linux
+  rpm:
+    depends:
+      - gtk4
+      - webkitgtk6.0
+
+  # Arch Linux packages
+  archlinux:
+    depends:
+      - gtk4
+      - webkitgtk-6.0
+
+# scripts section to ensure desktop database is updated after install
+scripts:
+  postinstall: "./build/linux/nfpm/scripts/postinstall.sh"
+  preremove: "./build/linux/nfpm/scripts/preremove.sh"
+
+deb:
+  compression: xz

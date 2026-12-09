@@ -76,7 +76,11 @@ ManifestDPIAware true
 #!finalize 'signtool --file "%1"'
 
 Name "${INFO_PRODUCTNAME}"
-OutFile "..\..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe" # Name of the installer's file.
+!ifdef ARG_OUT_FILE
+    OutFile "${ARG_OUT_FILE}"
+!else
+    OutFile "..\..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe" # Name of the installer's file.
+!endif
 !if "${WAILS_INSTALL_SCOPE}" == "user"
     InstallDir "$LOCALAPPDATA\Programs\${INFO_PRODUCTNAME}"
 !else
@@ -98,12 +102,28 @@ Section
     !insertmacro wails.files
 
     !ifdef ARG_BUNDLE_BIN_DIR
-        ; Install external sidecar binaries and GPL-3.0 notice alongside the app binary
+        ; Always bundle routehelm-service.exe alongside the app binary.
+        ; Slim (default, -DRH_BUNDLE_SINGBOX=0) omits sing-box.exe/wintun.dll/GPL-3.0 notice;
+        ; Offline Full (-DRH_BUNDLE_SINGBOX=1) requires and bundles all official sing-box sidecars.
+        ; Upgrading Full -> Slim or Slim -> Slim overwrites only packaged binaries and NEVER deletes
+        ; user <DataDir>, <CacheDir>, or existing sidecars already present in $INSTDIR\bin.
         SetOutPath "$INSTDIR\bin"
-        File "${ARG_BUNDLE_BIN_DIR}\sing-box.exe"
-        File "${ARG_BUNDLE_BIN_DIR}\wintun.dll"
         File "${ARG_BUNDLE_BIN_DIR}\routehelm-service.exe"
-        File "${ARG_BUNDLE_BIN_DIR}\THIRD_PARTY_SINGBOX_LICENSE.txt"
+        !ifdef RH_BUNDLE_SINGBOX
+            !if "${RH_BUNDLE_SINGBOX}" == "1"
+                File "${ARG_BUNDLE_BIN_DIR}\sing-box.exe"
+                File "${ARG_BUNDLE_BIN_DIR}\wintun.dll"
+                File "${ARG_BUNDLE_BIN_DIR}\THIRD_PARTY_SINGBOX_LICENSE.txt"
+            !endif
+        !else
+            ; Backward-compatible fallback when RH_BUNDLE_SINGBOX is not explicitly passed:
+            ; include sing-box sidecars only if sing-box.exe exists in ARG_BUNDLE_BIN_DIR.
+            !if /FileExists "${ARG_BUNDLE_BIN_DIR}\sing-box.exe"
+                File "${ARG_BUNDLE_BIN_DIR}\sing-box.exe"
+                File "${ARG_BUNDLE_BIN_DIR}\wintun.dll"
+                File "${ARG_BUNDLE_BIN_DIR}\THIRD_PARTY_SINGBOX_LICENSE.txt"
+            !endif
+        !endif
         SetOutPath $INSTDIR
     !endif
 

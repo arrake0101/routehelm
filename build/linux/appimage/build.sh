@@ -8,6 +8,8 @@ set -euxo pipefail
 # Define variables
 APP_DIR="${APP_NAME}.AppDir"
 BUNDLE_BIN_DIR="${BUNDLE_BIN_DIR:-../../../bin/bin}"
+# Default to Slim (RH_BUNDLE_SINGBOX=0); set RH_BUNDLE_SINGBOX=1 for Offline Full AppImage.
+RH_BUNDLE_SINGBOX="${RH_BUNDLE_SINGBOX:-0}"
 
 # Create AppDir structure
 mkdir -p "${APP_DIR}/usr/bin"
@@ -15,16 +17,18 @@ cp -r "${APP_BINARY}" "${APP_DIR}/usr/bin/"
 cp "${ICON_PATH}" "${APP_DIR}/"
 cp "${DESKTOP_FILE}" "${APP_DIR}/"
 
-# Bundle external sidecars (sing-box, routehelm-service, GPL-3.0 notice) relative to os.Executable()
+# Bundle external sidecars relative to os.Executable():
+# - Always include routehelm-service when present.
+# - Include sing-box + GPL-3.0 notice only when RH_BUNDLE_SINGBOX=1 (Offline Full).
 if [[ -d "${BUNDLE_BIN_DIR}" ]]; then
     mkdir -p "${APP_DIR}/usr/bin/bin"
-    for sidecar in sing-box routehelm-service; do
-        if [[ -f "${BUNDLE_BIN_DIR}/${sidecar}" ]]; then
-            cp "${BUNDLE_BIN_DIR}/${sidecar}" "${APP_DIR}/usr/bin/bin/${sidecar}"
-            chmod 0755 "${APP_DIR}/usr/bin/bin/${sidecar}"
-        fi
-    done
-    if [[ -f "${BUNDLE_BIN_DIR}/THIRD_PARTY_SINGBOX_LICENSE.txt" ]]; then
+    if [[ -f "${BUNDLE_BIN_DIR}/routehelm-service" ]]; then
+        cp "${BUNDLE_BIN_DIR}/routehelm-service" "${APP_DIR}/usr/bin/bin/routehelm-service"
+        chmod 0755 "${APP_DIR}/usr/bin/bin/routehelm-service"
+    fi
+    if [[ "${RH_BUNDLE_SINGBOX}" == "1" ]]; then
+        cp "${BUNDLE_BIN_DIR}/sing-box" "${APP_DIR}/usr/bin/bin/sing-box"
+        chmod 0755 "${APP_DIR}/usr/bin/bin/sing-box"
         cp "${BUNDLE_BIN_DIR}/THIRD_PARTY_SINGBOX_LICENSE.txt" "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
         chmod 0644 "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
     fi

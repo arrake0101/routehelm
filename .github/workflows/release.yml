@@ -203,11 +203,12 @@ jobs:
               .replace(/(<key>CFBundleShortVersionString<\/key>\s*<string>)[^<]*(<\/string>)/, `$1${v}$2`);
             fs.writeFileSync(plistPath, plist);
 
-            // 5. build/linux/nfpm/nfpm.yaml
-            const nfpmPath = "build/linux/nfpm/nfpm.yaml";
-            const nfpm = fs.readFileSync(nfpmPath, "utf8")
-              .replace(/^version:\s*"[^"]*"/m, `version: "${v}"`);
-            fs.writeFileSync(nfpmPath, nfpm);
+            // 5. build/linux/nfpm/nfpm.yaml & nfpm-full.yaml
+            for (const nfpmPath of ["build/linux/nfpm/nfpm.yaml", "build/linux/nfpm/nfpm-full.yaml"]) {
+              const nfpm = fs.readFileSync(nfpmPath, "utf8")
+                .replace(/^version:\s*"[^"]*"/m, `version: "${v}"`);
+              fs.writeFileSync(nfpmPath, nfpm);
+            }
           '
 
       - name: Resolve updater public key ldflag (optional)
@@ -329,58 +330,99 @@ jobs:
             if (-not (Test-Path $req)) { throw "Missing required bundled sidecar file: $req" }
           }
 
-          # 1. Build NSIS setup installer (WebView2 runtime downloaded on demand when missing)
+          # 1. Build Slim (default) and Offline Full (-full) NSIS setup installers
+          #    (WebView2 runtime downloaded on demand when missing)
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y
             $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
           }
           $binFull = (Resolve-Path "bin/routehelm.exe").Path
           $bundleBinFull = (Resolve-Path "bin/bin").Path
+          $repoRoot = (Get-Location).Path
+          $slimNsisName = "RouteHelm_${env:VERSION}_x64-setup.exe"
+          $fullNsisName = "RouteHelm_${env:VERSION}_x64-full-setup.exe"
+          $slimNsisOut = Join-Path $repoRoot $slimNsisName
+          $fullNsisOut = Join-Path $repoRoot $fullNsisName
+          Remove-Item -Force -ErrorAction SilentlyContinue $slimNsisOut, $fullNsisOut
+
           Push-Location build/windows/nsis
-          makensis /INPUTCHARSET UTF8 "-DINFO_PRODUCTVERSION=${env:WIN_VERSION}" "-DARG_WAILS_AMD64_BINARY=$binFull" "-DARG_BUNDLE_BIN_DIR=$bundleBinFull" project.nsi
-          if ($LASTEXITCODE -ne 0) { throw "makensis failed!" }
-          Pop-Location
+          try {
+            # Slim (default): bundles routehelm.exe + bin/routehelm-service.exe only
+            makensis /INPUTCHARSET UTF8 "-DINFO_PRODUCTVERSION=${env:WIN_VERSION}" "-DARG_WAILS_AMD64_BINARY=$binFull" "-DARG_BUNDLE_BIN_DIR=$bundleBinFull" "-DRH_BUNDLE_SINGBOX=0" "-DARG_OUT_FILE=$slimNsisOut" project.nsi
+            if ($LASTEXITCODE -ne 0) { throw "makensis (slim) failed!" }
 
-          $rawNsis = Get-ChildItem "bin/*installer.exe" | Select-Object -First 1
-          if (-not $rawNsis) { throw "NSIS installer not found in bin/!" }
-          $nsisName = "RouteHelm_${env:VERSION}_x64-setup.exe"
-          Copy-Item -Force $rawNsis.FullName $nsisName
-
-          # 2. Build portable zip (with portable.flag and external bin/ sidecars for Scoop & green portable mode)
-          $stageDir = "portable-stage"
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageDir
-          New-Item -ItemType Directory -Force -Path $stageDir, "$stageDir/bin" | Out-Null
-          Copy-Item "bin/routehelm.exe" -Destination "$stageDir/routehelm.exe"
-          Copy-Item "bin/bin/sing-box.exe" -Destination "$stageDir/bin/sing-box.exe"
-          Copy-Item "bin/bin/wintun.dll" -Destination "$stageDir/bin/wintun.dll"
-          Copy-Item "bin/bin/routehelm-service.exe" -Destination "$stageDir/bin/routehelm-service.exe"
-          Copy-Item "bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" -Destination "$stageDir/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-          New-Item -ItemType File -Force -Path "$stageDir/portable.flag" | Out-Null
-          if (Test-Path "LICENSE") {
-            Copy-Item "LICENSE" -Destination "$stageDir/LICENSE"
+            # Offline Full (-full): bundles routehelm.exe + bin/{routehelm-service.exe,sing-box.exe,wintun.dll,THIRD_PARTY_SINGBOX_LICENSE.txt}
+            makensis /INPUTCHARSET UTF8 "-DINFO_PRODUCTVERSION=${env:WIN_VERSION}" "-DARG_WAILS_AMD64_BINARY=$binFull" "-DARG_BUNDLE_BIN_DIR=$bundleBinFull" "-DRH_BUNDLE_SINGBOX=1" "-DARG_OUT_FILE=$fullNsisOut" project.nsi
+            if ($LASTEXITCODE -ne 0) { throw "makensis (full) failed!" }
+          } finally {
+            Pop-Location
           }
+
+          if (-not (Test-Path $slimNsisOut) -or -not (Test-Path $fullNsisOut)) {
+            throw "Expected Slim and Full NSIS installers not found!"
+          }
+          if ((Get-Item $slimNsisOut).Length -ge (Get-Item $fullNsisOut).Length) {
+            throw "Expected Slim NSIS installer to be smaller than Offline Full installer!"
+          }
+
+          # 2. Build Slim (default) and Offline Full (-full) portable archives
+          #    Slim portable: routehelm.exe + bin/routehelm-service.exe + portable.flag + LICENSE
+          $slimStageDir = "portable-stage-slim"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $slimStageDir
+          New-Item -ItemType Directory -Force -Path $slimStageDir, "$slimStageDir/bin" | Out-Null
+          Copy-Item "bin/routehelm.exe" -Destination "$slimStageDir/routehelm.exe"
+          Copy-Item "bin/bin/routehelm-service.exe" -Destination "$slimStageDir/bin/routehelm-service.exe"
+          New-Item -ItemType File -Force -Path "$slimStageDir/portable.flag" | Out-Null
+          if (Test-Path "LICENSE") {
+            Copy-Item "LICENSE" -Destination "$slimStageDir/LICENSE"
+          }
+          foreach ($forbidden in @("$slimStageDir/bin/sing-box.exe", "$slimStageDir/bin/wintun.dll", "$slimStageDir/bin/THIRD_PARTY_SINGBOX_LICENSE.txt")) {
+            if (Test-Path $forbidden) { throw "Slim portable stage must not contain: $forbidden" }
+          }
+
+          #    Offline Full portable: Slim + bin/{sing-box.exe,wintun.dll,THIRD_PARTY_SINGBOX_LICENSE.txt}
+          $fullStageDir = "portable-stage-full"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $fullStageDir
+          New-Item -ItemType Directory -Force -Path $fullStageDir, "$fullStageDir/bin" | Out-Null
+          Copy-Item "bin/routehelm.exe" -Destination "$fullStageDir/routehelm.exe"
+          Copy-Item "bin/bin/routehelm-service.exe" -Destination "$fullStageDir/bin/routehelm-service.exe"
+          Copy-Item "bin/bin/sing-box.exe" -Destination "$fullStageDir/bin/sing-box.exe"
+          Copy-Item "bin/bin/wintun.dll" -Destination "$fullStageDir/bin/wintun.dll"
+          Copy-Item "bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" -Destination "$fullStageDir/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+          New-Item -ItemType File -Force -Path "$fullStageDir/portable.flag" | Out-Null
+          if (Test-Path "LICENSE") {
+            Copy-Item "LICENSE" -Destination "$fullStageDir/LICENSE"
+          }
+
           $sevenZip = ""
           $sevenZipCmd = Get-Command 7z -ErrorAction SilentlyContinue
           if ($sevenZipCmd) {
             $sevenZip = $sevenZipCmd.Source
           } elseif (Test-Path "C:\Program Files\7-Zip\7z.exe") {
             $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+          } else {
+            choco install 7zip -y
+            if (Test-Path "C:\Program Files\7-Zip\7z.exe") {
+              $sevenZip = "C:\Program Files\7-Zip\7z.exe"
+            } elseif (Get-Command 7z -ErrorAction SilentlyContinue) {
+              $sevenZip = (Get-Command 7z).Source
+            }
           }
+          if (-not $sevenZip) { throw "7-Zip (7z.exe) not found for Windows portable archive packaging!" }
 
           $zipName = "RouteHelm_${env:VERSION}_x64-portable.zip"
           $sevenZipName = "RouteHelm_${env:VERSION}_x64-portable.7z"
-          Remove-Item -Force -ErrorAction SilentlyContinue $zipName, $sevenZipName
-          $uploadAssets = @($nsisName, $zipName)
-          if ($sevenZip) {
-            & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zipName "$stageDir/*"
-            if ($LASTEXITCODE -ne 0) { throw "7z portable zip creation failed!" }
-            & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $sevenZipName "$stageDir/*"
-            if ($LASTEXITCODE -ne 0) { throw "7z portable BCJ2 7z creation failed!" }
-            $uploadAssets += $sevenZipName
-          } else {
-            Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
-          }
+          $fullSevenZipName = "RouteHelm_${env:VERSION}_x64-full-portable.7z"
+          Remove-Item -Force -ErrorAction SilentlyContinue $zipName, $sevenZipName, $fullSevenZipName
 
+          & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zipName "$slimStageDir/*"
+          if ($LASTEXITCODE -ne 0) { throw "7z slim portable zip creation failed!" }
+          & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $sevenZipName "$slimStageDir/*"
+          if ($LASTEXITCODE -ne 0) { throw "7z slim portable BCJ2 7z creation failed!" }
+          & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $fullSevenZipName "$fullStageDir/*"
+          if ($LASTEXITCODE -ne 0) { throw "7z full portable BCJ2 7z creation failed!" }
+
+          $uploadAssets = @($slimNsisName, $fullNsisName, $zipName, $sevenZipName, $fullSevenZipName)
           gh release upload "$env:TAG" @uploadAssets --clobber --repo "${env:GITHUB_REPOSITORY}"
           if ($LASTEXITCODE -ne 0) { throw "gh release upload failed!" }
 
@@ -410,6 +452,38 @@ jobs:
             echo "scripts/go-size-gcflags.mjs produced no flags!" >&2
             exit 1
           fi
+
+          build_dmg() {
+            local app_src="$1"
+            local dmg_out="$2"
+            local stage_dir
+            stage_dir="$(mktemp -d)"
+            ditto "$app_src" "$stage_dir/RouteHelm.app"
+            ln -s /Applications "$stage_dir/Applications"
+
+            local dmg_ok=0
+            for ATTEMPT in 1 2 3 4 5; do
+              rm -f "$dmg_out"
+              sync
+              if hdiutil create -volname "RouteHelm" \
+                -srcfolder "$stage_dir" \
+                -ov -format ULMO \
+                "$dmg_out"; then
+                dmg_ok=1
+                break
+              fi
+              echo "::warning::hdiutil create failed for ${dmg_out} (attempt ${ATTEMPT}/5); detaching stale volumes and retrying..."
+              hdiutil info | awk '/\/Volumes\/RouteHelm/ {print $1}' | while read -r DEV; do
+                [ -n "$DEV" ] && hdiutil detach -force "$DEV" >/dev/null 2>&1 || true
+              done
+              sleep 5
+            done
+            rm -rf "$stage_dir"
+            if [ "$dmg_ok" -ne 1 ]; then
+              echo "hdiutil create failed for ${dmg_out} after 5 attempts" >&2
+              exit 1
+            fi
+          }
 
           for TARGET in "arm64:aarch64:arm64" "amd64:x64:x86_64"; do
             IFS=":" read -r TARGET_GOARCH ARCH_LABEL CLANG_ARCH <<<"$TARGET"
@@ -444,60 +518,59 @@ jobs:
               fi
             done
 
-            APP_PATH="${OUT_DIR}/RouteHelm.app"
-            rm -rf "$APP_PATH"
-            mkdir -p "$APP_PATH/Contents/MacOS/bin" "$APP_PATH/Contents/Resources"
-            cp build/darwin/icons.icns "$APP_PATH/Contents/Resources/"
-            cp "${OUT_DIR}/routehelm" "$APP_PATH/Contents/MacOS/routehelm"
-            chmod 0755 "$APP_PATH/Contents/MacOS/routehelm"
-            cp "${OUT_DIR}/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/sing-box"
-            cp "${OUT_DIR}/bin/routehelm-service" "$APP_PATH/Contents/MacOS/bin/routehelm-service"
-            cp "${OUT_DIR}/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-            chmod 0755 "$APP_PATH/Contents/MacOS/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/routehelm-service"
-            chmod 0644 "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-            cp build/darwin/Info.plist "$APP_PATH/Contents/Info.plist"
+            # 1. Assemble & deep ad-hoc sign Slim (default) RouteHelm.app (routehelm + routehelm-service only)
+            SLIM_APP_PATH="${OUT_DIR}/slim/RouteHelm.app"
+            rm -rf "$SLIM_APP_PATH"
+            mkdir -p "$SLIM_APP_PATH/Contents/MacOS/bin" "$SLIM_APP_PATH/Contents/Resources"
+            cp build/darwin/icons.icns "$SLIM_APP_PATH/Contents/Resources/"
+            cp "${OUT_DIR}/routehelm" "$SLIM_APP_PATH/Contents/MacOS/routehelm"
+            cp "${OUT_DIR}/bin/routehelm-service" "$SLIM_APP_PATH/Contents/MacOS/bin/routehelm-service"
+            chmod 0755 "$SLIM_APP_PATH/Contents/MacOS/routehelm" "$SLIM_APP_PATH/Contents/MacOS/bin/routehelm-service"
+            cp build/darwin/Info.plist "$SLIM_APP_PATH/Contents/Info.plist"
 
-            # 1. Clean extended attributes and enforce strict deep ad-hoc signature seal (including bundled sidecars)
-            xattr -cr "$APP_PATH"
-            codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/sing-box"
-            codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/routehelm-service"
-            codesign --force --deep --sign - "$APP_PATH"
-            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+            test ! -e "$SLIM_APP_PATH/Contents/Resources/Assets.car"
+            test ! -e "$SLIM_APP_PATH/Contents/MacOS/bin/sing-box"
+            test ! -e "$SLIM_APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
 
-            # 2. Pack updater .app.tar.gz AFTER deep ad-hoc seal so signature matches sealed bundle
+            xattr -cr "$SLIM_APP_PATH"
+            codesign --force --sign - "$SLIM_APP_PATH/Contents/MacOS/bin/routehelm-service"
+            codesign --force --deep --sign - "$SLIM_APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$SLIM_APP_PATH"
+
+            # Pack in-app updater .app.tar.gz from sealed Slim bundle + Slim ULMO DMG
             TAR_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.app.tar.gz"
-            COPYFILE_DISABLE=1 GZIP=-9 tar -czf "$TAR_NAME" -C "$(dirname "$APP_PATH")" "RouteHelm.app"
+            COPYFILE_DISABLE=1 GZIP=-9 tar -czf "$TAR_NAME" -C "$(dirname "$SLIM_APP_PATH")" "RouteHelm.app"
 
-            # 3. Build clean LZMA-compressed ULMO DMG (macOS 10.15+, target >= 12.0) with /Applications drag target
-            DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.dmg"
-            STAGE_DIR="$(mktemp -d)"
-            ditto "$APP_PATH" "$STAGE_DIR/RouteHelm.app"
-            ln -s /Applications "$STAGE_DIR/Applications"
+            SLIM_DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.dmg"
+            build_dmg "$SLIM_APP_PATH" "$SLIM_DMG_NAME"
 
-            DMG_OK=0
-            for ATTEMPT in 1 2 3 4 5; do
-              rm -f "$DMG_NAME"
-              sync
-              if hdiutil create -volname "RouteHelm" \
-                -srcfolder "$STAGE_DIR" \
-                -ov -format ULMO \
-                "$DMG_NAME"; then
-                DMG_OK=1
-                break
-              fi
-              echo "::warning::hdiutil create failed for ${DMG_NAME} (attempt ${ATTEMPT}/5); detaching stale volumes and retrying..."
-              hdiutil info | awk '/\/Volumes\/RouteHelm/ {print $1}' | while read -r DEV; do
-                [ -n "$DEV" ] && hdiutil detach -force "$DEV" >/dev/null 2>&1 || true
-              done
-              sleep 5
-            done
-            rm -rf "$STAGE_DIR"
-            if [ "$DMG_OK" -ne 1 ]; then
-              echo "hdiutil create failed for ${DMG_NAME} after 5 attempts" >&2
-              exit 1
-            fi
+            # 2. Assemble & deep ad-hoc sign Offline Full (-full) RouteHelm.app (adds sing-box + GPL-3.0 notice)
+            FULL_APP_PATH="${OUT_DIR}/full/RouteHelm.app"
+            rm -rf "$FULL_APP_PATH"
+            mkdir -p "$FULL_APP_PATH/Contents/MacOS/bin" "$FULL_APP_PATH/Contents/Resources"
+            cp build/darwin/icons.icns "$FULL_APP_PATH/Contents/Resources/"
+            cp "${OUT_DIR}/routehelm" "$FULL_APP_PATH/Contents/MacOS/routehelm"
+            cp "${OUT_DIR}/bin/routehelm-service" "$FULL_APP_PATH/Contents/MacOS/bin/routehelm-service"
+            cp "${OUT_DIR}/bin/sing-box" "$FULL_APP_PATH/Contents/MacOS/bin/sing-box"
+            cp "${OUT_DIR}/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" "$FULL_APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            chmod 0755 "$FULL_APP_PATH/Contents/MacOS/routehelm" "$FULL_APP_PATH/Contents/MacOS/bin/routehelm-service" "$FULL_APP_PATH/Contents/MacOS/bin/sing-box"
+            chmod 0644 "$FULL_APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            cp build/darwin/Info.plist "$FULL_APP_PATH/Contents/Info.plist"
 
-            UPLOADS+=("$DMG_NAME" "$TAR_NAME")
+            test ! -e "$FULL_APP_PATH/Contents/Resources/Assets.car"
+            test -x "$FULL_APP_PATH/Contents/MacOS/bin/sing-box"
+            test -f "$FULL_APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+
+            xattr -cr "$FULL_APP_PATH"
+            codesign --force --sign - "$FULL_APP_PATH/Contents/MacOS/bin/sing-box"
+            codesign --force --sign - "$FULL_APP_PATH/Contents/MacOS/bin/routehelm-service"
+            codesign --force --deep --sign - "$FULL_APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$FULL_APP_PATH"
+
+            FULL_DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}-full.dmg"
+            build_dmg "$FULL_APP_PATH" "$FULL_DMG_NAME"
+
+            UPLOADS+=("$SLIM_DMG_NAME" "$TAR_NAME" "$FULL_DMG_NAME")
           done
 
           gh release upload "$TAG" "${UPLOADS[@]}" --clobber --repo "${GITHUB_REPOSITORY}"
@@ -551,12 +624,100 @@ jobs:
             -outputfile "${REPO_ROOT}/build/linux/routehelm.desktop" \
             -categories "Development;"
 
-          # 1. Build .deb package via nfpm (includes /usr/local/lib/routehelm/bin/ sidecars & preremove.sh)
+          recompress_deb() {
+            local deb_path="$1"
+            local deb_abs
+            deb_abs="$(realpath "$deb_path")"
+            local deb_tmp
+            deb_tmp="$(mktemp -d)"
+            (
+              cd "$deb_tmp"
+              ar x "$deb_abs"
+              if [ -f data.tar.xz ]; then
+                xz -dc data.tar.xz | xz --x86 --lzma2=preset=9 -T0 > data.tar.xz.new
+                mv -f data.tar.xz.new data.tar.xz
+                local control_tar
+                control_tar="$(ls -1 control.tar.* | head -n1)"
+                rm -f "$deb_abs"
+                ar rc "$deb_abs" debian-binary "$control_tar" data.tar.xz
+              fi
+            )
+            rm -rf "$deb_tmp"
+            dpkg-deb --info "$deb_path" >/dev/null
+            dpkg-deb --contents "$deb_path" >/dev/null
+          }
+
+          repack_appimage() {
+            local appdir="$1"
+            local appimg="$2"
+            if [ -n "$appdir" ] && command -v mksquashfs >/dev/null 2>&1; then
+              local offset
+              offset="$("$appimg" --appimage-offset 2>/dev/null || true)"
+              if [[ "$offset" =~ ^[0-9]+$ ]] && [ "$offset" -gt 0 ]; then
+                local appimg_tmp
+                appimg_tmp="$(mktemp -d)"
+                head -c "$offset" "$appimg" > "${appimg_tmp}/runtime.hdr"
+                mksquashfs "$appdir" "${appimg_tmp}/app.squashfs" -root-owned -noappend -comp xz -Xbcj x86 -b 1M >/dev/null
+                cat "${appimg_tmp}/runtime.hdr" "${appimg_tmp}/app.squashfs" > "${appimg_tmp}/repacked.AppImage"
+                chmod +x "${appimg_tmp}/repacked.AppImage"
+                local new_offset
+                new_offset="$("${appimg_tmp}/repacked.AppImage" --appimage-offset 2>/dev/null || true)"
+                if [ "$new_offset" = "$offset" ] && unsquashfs -l "${appimg_tmp}/app.squashfs" >/dev/null 2>&1; then
+                  mv -f "${appimg_tmp}/repacked.AppImage" "$appimg"
+                fi
+                rm -rf "$appimg_tmp"
+              fi
+            fi
+          }
+
+          # 1. Build Slim (default) & Offline Full (-full) .deb packages via nfpm
+          rm -rf "${REPO_ROOT}/bin/deb-slim" "${REPO_ROOT}/bin/deb-full"
+          mkdir -p "${REPO_ROOT}/bin/deb-slim" "${REPO_ROOT}/bin/deb-full"
+
           GIT_COMMITTER_NAME="RouteHelm" GIT_COMMITTER_EMAIL="release@routehelm.io" \
             wails3 tool package -name "routehelm" -format deb \
-            -config ./build/linux/nfpm/nfpm.yaml -out "${REPO_ROOT}/bin"
+            -config ./build/linux/nfpm/nfpm.yaml -out "${REPO_ROOT}/bin/deb-slim"
 
-          # 2. Build .AppImage package and inject external bin/ sidecars into usr/bin/bin/
+          GIT_COMMITTER_NAME="RouteHelm" GIT_COMMITTER_EMAIL="release@routehelm.io" \
+            wails3 tool package -name "routehelm" -format deb \
+            -config ./build/linux/nfpm/nfpm-full.yaml -out "${REPO_ROOT}/bin/deb-full"
+
+          shopt -s nullglob
+          SLIM_DEB_SRC=(bin/deb-slim/*.deb)
+          FULL_DEB_SRC=(bin/deb-full/*.deb)
+          if [ ${#SLIM_DEB_SRC[@]} -eq 0 ] || [ ${#FULL_DEB_SRC[@]} -eq 0 ]; then
+            echo "Linux .deb bundles not found!" >&2
+            ls -la bin/deb-slim bin/deb-full >&2
+            exit 1
+          fi
+
+          recompress_deb "${SLIM_DEB_SRC[0]}"
+          recompress_deb "${FULL_DEB_SRC[0]}"
+
+          SLIM_DEB_NAME="RouteHelm_${VERSION}_amd64.deb"
+          FULL_DEB_NAME="RouteHelm_${VERSION}_amd64-full.deb"
+          cp -f "${SLIM_DEB_SRC[0]}" "$SLIM_DEB_NAME"
+          cp -f "${FULL_DEB_SRC[0]}" "$FULL_DEB_NAME"
+
+          # Verify Slim .deb excludes sing-box & GPL-3.0 notice while including routehelm-service
+          SLIM_DEB_CONTENTS="$(dpkg-deb -c "$SLIM_DEB_NAME")"
+          grep -q '/usr/local/bin/routehelm' <<<"$SLIM_DEB_CONTENTS"
+          grep -q '/usr/local/lib/routehelm/bin/routehelm-service' <<<"$SLIM_DEB_CONTENTS"
+          if grep -q '/usr/local/lib/routehelm/bin/sing-box' <<<"$SLIM_DEB_CONTENTS" || \
+             grep -q '/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt' <<<"$SLIM_DEB_CONTENTS"; then
+            echo "Slim .deb unexpectedly contains sing-box or THIRD_PARTY_SINGBOX_LICENSE.txt!" >&2
+            exit 1
+          fi
+
+          # Verify Offline Full .deb includes all sidecars & GPL-3.0 notice
+          FULL_DEB_CONTENTS="$(dpkg-deb -c "$FULL_DEB_NAME")"
+          grep -q '/usr/local/lib/routehelm/bin/sing-box' <<<"$FULL_DEB_CONTENTS"
+          grep -q '/usr/local/lib/routehelm/bin/routehelm-service' <<<"$FULL_DEB_CONTENTS"
+          grep -q '/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt' <<<"$FULL_DEB_CONTENTS"
+
+          # 2. Build Slim (default) & Offline Full (-full) .AppImage packages
+          SLIM_APPIMG_NAME="RouteHelm_${VERSION}_amd64.AppImage"
+          FULL_APPIMG_NAME="RouteHelm_${VERSION}_amd64-full.AppImage"
           (
             cd "${REPO_ROOT}/build/linux/appimage"
             cp "${REPO_ROOT}/bin/routehelm" routehelm
@@ -576,99 +737,63 @@ jobs:
               exit 1
             fi
 
-            mkdir -p "${APP_DIR}/usr/bin/bin"
-            cp "${REPO_ROOT}/bin/bin/sing-box" "${APP_DIR}/usr/bin/bin/sing-box"
-            cp "${REPO_ROOT}/bin/bin/routehelm-service" "${APP_DIR}/usr/bin/bin/routehelm-service"
-            cp "${REPO_ROOT}/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-            chmod 0755 "${APP_DIR}/usr/bin/bin/sing-box" "${APP_DIR}/usr/bin/bin/routehelm-service"
-            chmod 0644 "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            while IFS= read -r -d '' so; do
+              /usr/bin/strip --strip-unneeded "$so" 2>/dev/null || true
+            done < <(find "$APP_DIR" -type f \( -name '*.so' -o -name '*.so.*' \) -print0)
 
-            shopt -s nullglob
-            GENERATED_APPIMG=("${REPO_ROOT}"/bin/*.AppImage)
-            if [ ${#GENERATED_APPIMG[@]} -eq 0 ]; then
-              echo "wails3 generate appimage produced no AppImage!" >&2
-              exit 1
-            fi
-            OUT_APPIMG_BASENAME="$(basename "${GENERATED_APPIMG[0]}")"
+            # 2a. Slim AppImage (routehelm + routehelm-service only)
+            rm -rf "${APP_DIR}/usr/bin/bin"
+            mkdir -p "${APP_DIR}/usr/bin/bin"
+            cp "${REPO_ROOT}/bin/bin/routehelm-service" "${APP_DIR}/usr/bin/bin/routehelm-service"
+            chmod 0755 "${APP_DIR}/usr/bin/bin/routehelm-service"
+
             (
               cd "${PWD}/build"
-              NO_STRIP=1 OUTPUT="${OUT_APPIMG_BASENAME}" \
+              NO_STRIP=1 OUTPUT="${SLIM_APPIMG_NAME}" \
                 "${LINUXDEPLOY}" --appimage-extract-and-run --appdir "${APP_DIR}" --output appimage
-              mv -f "${OUT_APPIMG_BASENAME}" "${REPO_ROOT}/bin/${OUT_APPIMG_BASENAME}"
+              mv -f "${SLIM_APPIMG_NAME}" "${REPO_ROOT}/${SLIM_APPIMG_NAME}"
             )
+            chmod +x "${REPO_ROOT}/${SLIM_APPIMG_NAME}"
+            repack_appimage "${APP_DIR}" "${REPO_ROOT}/${SLIM_APPIMG_NAME}"
+
+            # 2b. Offline Full AppImage (adds sing-box + GPL-3.0 notice)
+            cp "${REPO_ROOT}/bin/bin/sing-box" "${APP_DIR}/usr/bin/bin/sing-box"
+            cp "${REPO_ROOT}/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            chmod 0755 "${APP_DIR}/usr/bin/bin/sing-box"
+            chmod 0644 "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+
+            (
+              cd "${PWD}/build"
+              NO_STRIP=1 OUTPUT="${FULL_APPIMG_NAME}" \
+                "${LINUXDEPLOY}" --appimage-extract-and-run --appdir "${APP_DIR}" --output appimage
+              mv -f "${FULL_APPIMG_NAME}" "${REPO_ROOT}/${FULL_APPIMG_NAME}"
+            )
+            chmod +x "${REPO_ROOT}/${FULL_APPIMG_NAME}"
+            repack_appimage "${APP_DIR}" "${REPO_ROOT}/${FULL_APPIMG_NAME}"
           )
 
-          shopt -s nullglob
-          DEB_SRC=(bin/*.deb)
-          APPIMG_SRC=(bin/*.AppImage)
-          if [ ${#DEB_SRC[@]} -eq 0 ] || [ ${#APPIMG_SRC[@]} -eq 0 ]; then
-            echo "Linux bundles not found in bin/!" >&2
-            ls -la bin/ >&2
-            exit 1
-          fi
-
-          # 3. Recompress .deb data.tar.xz with x86 BCJ filter + LZMA2 preset 9
-          DEB_ABS="$(realpath "${DEB_SRC[0]}")"
-          DEB_TMP="$(mktemp -d)"
+          # Verify Slim & Full AppImage sidecar contents
+          VERIFY_SLIM_DIR="$(mktemp -d)"
           (
-            cd "$DEB_TMP"
-            ar x "$DEB_ABS"
-            if [ -f data.tar.xz ]; then
-              xz -dc data.tar.xz | xz --x86 --lzma2=preset=9 -T0 > data.tar.xz.new
-              mv -f data.tar.xz.new data.tar.xz
-              CONTROL_TAR="$(ls -1 control.tar.* | head -n1)"
-              rm -f "$DEB_ABS"
-              ar rc "$DEB_ABS" debian-binary "$CONTROL_TAR" data.tar.xz
-            fi
+            cd "$VERIFY_SLIM_DIR"
+            "${REPO_ROOT}/${SLIM_APPIMG_NAME}" --appimage-extract "usr/bin/bin" >/dev/null
+            test -x squashfs-root/usr/bin/bin/routehelm-service
+            test ! -e squashfs-root/usr/bin/bin/sing-box
+            test ! -e squashfs-root/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt
           )
-          rm -rf "$DEB_TMP"
-          dpkg-deb --info "${DEB_SRC[0]}" >/dev/null
-          dpkg-deb --contents "${DEB_SRC[0]}" >/dev/null
+          rm -rf "$VERIFY_SLIM_DIR"
 
-          # 4. Repack AppImage squashfs with xz + x86 BCJ filter (-b 1M) while preserving runtime header and sidecars
-          APPDIR="$(find build/linux/appimage/build -maxdepth 1 -type d -name '*.AppDir' | head -n1 || true)"
-          if [ -n "$APPDIR" ] && command -v mksquashfs >/dev/null 2>&1; then
-            OFFSET="$("${APPIMG_SRC[0]}" --appimage-offset 2>/dev/null || true)"
-            if [[ "$OFFSET" =~ ^[0-9]+$ ]] && [ "$OFFSET" -gt 0 ]; then
-              while IFS= read -r -d '' so; do
-                /usr/bin/strip --strip-unneeded "$so" 2>/dev/null || true
-              done < <(find "$APPDIR" -type f \( -name '*.so' -o -name '*.so.*' \) -print0)
-              APPIMG_TMP="$(mktemp -d)"
-              head -c "$OFFSET" "${APPIMG_SRC[0]}" > "${APPIMG_TMP}/runtime.hdr"
-              mksquashfs "$APPDIR" "${APPIMG_TMP}/app.squashfs" -root-owned -noappend -comp xz -Xbcj x86 -b 1M >/dev/null
-              cat "${APPIMG_TMP}/runtime.hdr" "${APPIMG_TMP}/app.squashfs" > "${APPIMG_TMP}/repacked.AppImage"
-              chmod +x "${APPIMG_TMP}/repacked.AppImage"
-              NEW_OFFSET="$("${APPIMG_TMP}/repacked.AppImage" --appimage-offset 2>/dev/null || true)"
-              if [ "$NEW_OFFSET" = "$OFFSET" ] && unsquashfs -l "${APPIMG_TMP}/app.squashfs" >/dev/null 2>&1; then
-                mv -f "${APPIMG_TMP}/repacked.AppImage" "${APPIMG_SRC[0]}"
-              fi
-              rm -rf "$APPIMG_TMP"
-            fi
-          fi
-
-          DEB_NAME="RouteHelm_${VERSION}_amd64.deb"
-          APPIMG_NAME="RouteHelm_${VERSION}_amd64.AppImage"
-          cp -f "${DEB_SRC[0]}" "$DEB_NAME"
-          cp -f "${APPIMG_SRC[0]}" "$APPIMG_NAME"
-          chmod +x "$APPIMG_NAME"
-
-          # Verify bundled sidecars & GPL-3.0 notice exist inside both .deb and .AppImage
-          DEB_CONTENTS="$(dpkg-deb -c "$DEB_NAME")"
-          grep -q '/usr/local/lib/routehelm/bin/sing-box' <<<"$DEB_CONTENTS"
-          grep -q '/usr/local/lib/routehelm/bin/routehelm-service' <<<"$DEB_CONTENTS"
-          grep -q '/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt' <<<"$DEB_CONTENTS"
-
-          VERIFY_DIR="$(mktemp -d)"
+          VERIFY_FULL_DIR="$(mktemp -d)"
           (
-            cd "$VERIFY_DIR"
-            "${REPO_ROOT}/${APPIMG_NAME}" --appimage-extract "usr/bin/bin" >/dev/null
+            cd "$VERIFY_FULL_DIR"
+            "${REPO_ROOT}/${FULL_APPIMG_NAME}" --appimage-extract "usr/bin/bin" >/dev/null
             test -x squashfs-root/usr/bin/bin/sing-box
             test -x squashfs-root/usr/bin/bin/routehelm-service
             test -f squashfs-root/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt
           )
-          rm -rf "$VERIFY_DIR"
+          rm -rf "$VERIFY_FULL_DIR"
 
-          gh release upload "$TAG" "$DEB_NAME" "$APPIMG_NAME" --clobber --repo "${GITHUB_REPOSITORY}"
+          gh release upload "$TAG" "$SLIM_DEB_NAME" "$FULL_DEB_NAME" "$SLIM_APPIMG_NAME" "$FULL_APPIMG_NAME" --clobber --repo "${GITHUB_REPOSITORY}"
 
   publish-release:
     name: Build latest.json, SHA256 & Publish
@@ -734,6 +859,7 @@ jobs:
               });
             }
 
+            // Slim (default) updater-compatible targets matching internal/updater/types.go & verify.go
             const targets = [
               ["windows/amd64", `RouteHelm_${version}_x64-setup.exe`],
               ["darwin/arm64", `RouteHelm_${version}_aarch64.app.tar.gz`],
@@ -775,7 +901,8 @@ jobs:
           (
             cd release-assets
             rm -f SHA256SUMS.txt
-            sha256sum $(ls -1 | grep -v '\.sig$' | grep -v '^SHA256SUMS\.txt$') > SHA256SUMS.txt
+            # Hash ALL slim + offline full release assets (and latest.json when present) in deterministic order
+            LC_ALL=C sha256sum $(LC_ALL=C ls -1 | grep -v '\.sig$' | grep -v '^SHA256SUMS\.txt$') > SHA256SUMS.txt
           )
 
           EXTRA_UPLOADS=("release-assets/SHA256SUMS.txt")
@@ -848,7 +975,7 @@ jobs:
 
           scoop = {
               "version": ver,
-              "description": "Cross-platform desktop host operations workbench, folder-as-flow orchestrator, subscription hub, and zero-trust AI ops assistant",
+              "description": "Cross-platform desktop host operations workbench, folder-as-flow orchestrator, subscription hub, and AI ops assistant (Slim; downloads official sing-box on demand)",
               "homepage": f"https://github.com/{repo}",
               "license": "MIT",
               "architecture": {
@@ -860,6 +987,11 @@ jobs:
               "bin": "routehelm.exe",
               "shortcuts": [["routehelm.exe", "RouteHelm"]],
               "persist": "data",
+              "notes": [
+                  "Slim package: SSH, SFTP, Monitoring, Flows, and AI work offline out of the box.",
+                  "Official sing-box is downloaded and SHA-256 verified automatically on demand when you first use Local Proxy or Speedtest.",
+                  "For offline/air-gapped environments, download the -full package from GitHub Releases."
+              ],
               "checkver": {"github": f"https://github.com/{repo}"},
               "autoupdate": {
                   "architecture": {
@@ -890,7 +1022,7 @@ jobs:
                 end
 
                 name "RouteHelm"
-                desc "Cross-platform desktop host operations workbench, folder-as-flow orchestrator, and AI ops assistant"
+                desc "Desktop host ops workbench, flow orchestrator & AI copilot (Slim; downloads sing-box on demand)"
                 homepage "https://github.com/{repo}"
 
                 app "RouteHelm.app"
@@ -900,6 +1032,13 @@ jobs:
                                  args: ["-cr", "#{{appdir}}/RouteHelm.app"],
                                  sudo: false
                 end
+
+                caveats <<~EOS
+                  Installs the default Slim build (SSH/SFTP/Monitoring/Flows/AI work offline).
+                  Official sing-box is downloaded and SHA-256 verified on demand when you first
+                  use Local Proxy or Speedtest. For offline/air-gapped installs, download the
+                  -full.dmg package from GitHub Releases.
+                EOS
 
                 zap trash: [
                   "~/Library/Application Support/io.routehelm.desktop",
