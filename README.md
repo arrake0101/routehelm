@@ -5,7 +5,11 @@
 <h1 align="center">RouteHelm</h1>
 
 <p align="center">
-  <strong>跨平台桌面主机运维工作台 · 目录即流程编排器 · 零信任 AI 运维助手</strong>
+  English · <a href="./README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <strong>An AI-native, local-first desktop app for the entire VPS-to-proxy lifecycle — from server onboarding, protocol deployment, speedtesting, and subscription publishing to running your local proxy right inside the app.</strong>
 </p>
 
 <p align="center">
@@ -24,14 +28,103 @@
 </p>
 
 <p align="center">
-  本地优先的跨平台桌面运维客户端——零外部中台依赖、零运行时外链 CDN、零明文凭据落盘。
+  Stop juggling SSH clients, one-liner deploy scripts, speedtest/traceroute tools, subscription converters, and separate proxy apps every time you spin up a VPS.<br />
+  Built with Go + Wails v3 and running strictly on your machine, RouteHelm unifies <strong>Onboard &amp; Inspect → Deploy Protocols → Benchmark &amp; Trace → Publish Subscriptions → Run Local Proxy</strong> into one desktop workbench — with <strong>AI deeply wired into every step</strong>, protected by a local encrypted Vault and mandatory approval guardrails.
+</p>
+
+<p align="center">
+  <img src="./docs/images/en/hero-hosts-agent.png" width="100%" alt="RouteHelm Host Workbench paired with the AI Copilot Drawer: live telemetry, read-only tool traces, high-risk approval card, and @ context menu" />
 </p>
 
 ---
 
-## 安装与使用
+## Signature Highlight: Deep AI Integration
 
-### 声明式安装（推荐）
+> All screenshots below are captured with built-in demo data (RFC 5737 documentation IPs). RouteHelm supports both Light & Dark themes and instant `en-US` / `zh-CN` switching.
+
+AI in RouteHelm is not a bolt-on sidebar chatbox. It is a deeply integrated operational copilot connected directly to your host inventory, local script workflows, speedtest & route diagnostics, subscription profiles, and external API connectors. Press `Ctrl/Cmd + J` from any screen for the slide-over drawer, or switch to the full-screen Chat workspace.
+
+### 1. Read-Only Deep Diagnostics & Structured Reporting
+
+Type `@` to attach hosts, workflows, or config context. The agent runs read-only checks automatically, displaying its reasoning steps, live tool traces, structured Markdown summary tables, and copy-ready commands — with zero unintended disk writes.
+
+<p align="center">
+  <img src="./docs/images/en/ai-deep-diagnosis.png" width="100%" alt="RouteHelm full-screen AI Read-Only Diagnostics: expanded reasoning, tool call trace, Markdown table, and shell recommendation" />
+</p>
+
+### 2. Multi-Host Canary Rollouts & L2 High-Risk Approval Guardrails
+
+Any destructive change, sensitive write, or multi-host batch command hits a hard **L2 High-Risk approval card** with **Canary (1st host first)**, **Stop on Error**, and inline command editing before you click Approve. Once a troubleshooting session works well, click **`/flow Save chat as workflow`** to distill it into a reusable runbook.
+
+<p align="center">
+  <img src="./docs/images/en/agent-multihost.png" width="100%" alt="RouteHelm Multi-Host SSH L2 High-Risk Approval Card with Canary rollout, Stop on Error, and /flow Save chat as workflow" />
+</p>
+
+### 3. 13 Granular AI Capability Switches & Vault Isolation
+
+Every AI capability is split into explicit read-only vs. protected-change switches — covering host inventory, redacted log search, workflow draft previews, local encrypted credential capture, SSH commands, SFTP writes (with automatic `.bak` backups), subscription publishing, and manual opt-in external API connectors (Cloudflare, Webshare, etc.). Secrets stay encrypted locally; the model only ever sees `vault://` handles.
+
+<p align="center">
+  <img src="./docs/images/en/ai-capabilities.png" width="100%" alt="RouteHelm AI Assistant 13-capability granular permissions matrix" />
+</p>
+
+### 4. Multi-Provider Model Routing & Unlimited Tool Loops
+
+Includes a built-in `models.dev` catalog, automatic local model discovery, and multi-provider support (OpenAI, Anthropic, DeepSeek, Google, OpenRouter, Ollama Cloud, etc.). Route **Primary Chat**, **Fallback**, and **Scheduled Patrol** models independently, paired with **Smart (Recommended)** autonomy and unlimited tool-loop rounds guarded by smart loop detection (DSH mode).
+
+<p align="center">
+  <img src="./docs/images/en/ai-models-policy.png" width="100%" alt="RouteHelm Models & AI settings hub: multi-provider routing, Smart autonomy, and unlimited DSH tool rounds" />
+</p>
+
+---
+
+## All-in-One Service
+
+### 1. Onboard & Inspect: Live Telemetry, Specs & IP Unlock Matrix
+
+Add a VPS once to get direct physical-NIC reachability probes, SSH channel latency, CPU / RAM / Disk & monthly transfer quotas, live carrier latency sparklines, BBR kernel status, and a 6-service AI & streaming unlock matrix — alongside split SSH terminals and SFTP file management (select any terminal error to send straight to AI).
+
+<p align="center">
+  <img src="./docs/images/en/hosts-workbench.png" width="100%" alt="RouteHelm Host Overview: live throughput and latency sparklines, hardware specs, and IP Quality & Unlock Matrix" />
+</p>
+
+### 2. Provision Protocols: Editable Local Runbooks & AI Co-Authoring
+
+Every workflow maps directly to a real, editable script folder under `<DataDir>/flows/<slug>/`. Built-in 4-step and 5-step onboarding runbooks inspect the server, assess IP quality, state-reconcile `singbox-deploy` (AnyTLS + REALITY / VLESS / Hysteria2), and benchmark protocols directly by bypassing the system proxy. Click **Edit with AI** anytime to update scripts in plain English.
+
+<p align="center">
+  <img src="./docs/images/en/flow-runbook.png" width="100%" alt="RouteHelm Host Onboarding & Speedtest runbook with side-by-side protocol throughput bars" />
+</p>
+
+### 3. Benchmark & Trace: Sustained Speed, Stability & Bidirectional Routes
+
+Single-flight sustained throughput benchmarking, loaded latency (bufferbloat) measurement, and a 40-probe consecutive latency stability strip — paired with real outbound & return hop tracing (carrier detection such as CN2 GIA / 9929 / CMIN2, CoPP false-loss stripping, and home IP masking), plus one-click **Ask AI** and **AI Verdict**.
+
+<p align="center">
+  <img src="./docs/images/en/speedtest-routetrace.png" width="100%" alt="RouteHelm Speedtest & Route Workbench: 40-probe stability strip, throughput curve, and bidirectional CN2 GIA route trace" />
+</p>
+
+### 4. Publish Subscriptions: Tiered Routing & Offline QR Delivery
+
+Self-hosted nodes enter your pool automatically alongside external subscription sources. Compile official tiered routing profiles with strict isolation slots, push static outputs over SFTP / Cloudflare Workers with SHA-256 verification and token rotation, and deliver offline QR codes for sing-box, Clash, Shadowrocket, or raw URLs — with **AI Assist Profile** built right in.
+
+<p align="center">
+  <img src="./docs/images/en/subscriptions-publish.png" width="100%" alt="RouteHelm Nodes & Subscriptions Publish & QR tab with masked URL, offline QR code, and SHA-256 verification log" />
+</p>
+
+### 5. Connect Locally: Built-in Local Proxy Runtime
+
+No extra proxy client required. Launch and manage the embedded `sing-box` kernel right inside RouteHelm (guarded via Windows JobObject to prevent orphan processes), monitor live upload/download curves, switch between Rule / Global / Direct modes, and rely on **Anti-Loop SSH Guard** to automatically exempt all managed host IPs from routing loops.
+
+<p align="center">
+  <img src="./docs/images/en/local-proxy.png" width="100%" alt="RouteHelm Local Proxy Workbench with embedded sing-box kernel, live rates, and Anti-Loop SSH Guard" />
+</p>
+
+---
+
+## Installation & Quick Start
+
+### Package Managers (Recommended)
 
 **Windows (Scoop)**
 
@@ -40,127 +133,128 @@ scoop bucket add arrake https://github.com/arrake0101/scoop-bucket
 scoop install arrake/routehelm
 ```
 
-**macOS (Homebrew Tap — 自动处理隔离属性，免弹“已损坏”)**
+**macOS (Homebrew Tap — handles quarantine automatically)**
 
 ```bash
 brew tap arrake0101/tap
 brew install --cask routehelm
 ```
 
-### 预编译安装包（GitHub Releases）
+### Prebuilt Binaries (GitHub Releases)
 
-前往 [Releases](https://github.com/arrake0101/routehelm/releases/latest) 下载对应平台产物：
+Download the build for your platform from [Releases](https://github.com/arrake0101/routehelm/releases/latest):
 
-| 平台 | 产物文件 | 说明 |
+| Platform | Artifact | Notes |
 | --- | --- | --- |
-| **Windows (x64)** | `RouteHelm_<ver>_x64-setup.exe` | NSIS 标准安装向导（卸载默认保留用户 `data/` 目录） |
-| **Windows (x64)** | `RouteHelm_<ver>_x64-portable.zip` | 免安装绿色便携包（内置 `portable.flag`，亦供 Scoop 使用） |
-| **macOS (Apple Silicon)** | `RouteHelm_<ver>_aarch64.dmg` | M1–M4 原生构建，已完成深度 Ad-hoc 签名密封 |
-| **macOS (Intel)** | `RouteHelm_<ver>_x64.dmg` | Intel Mac 构建，已完成深度 Ad-hoc 签名密封 |
-| **Linux (x64)** | `RouteHelm_<ver>_amd64.deb` | Debian 13+ / Ubuntu 24.04+ 安装包 |
-| **Linux (x64)** | `RouteHelm_<ver>_amd64.AppImage` | 通用免安装包 |
-| **校验与更新清单** | `SHA256SUMS.txt` · `latest.json` | 全量 SHA-256 校验与签名更新清单 |
+| **Windows (x64)** | `RouteHelm_<ver>_x64-setup.exe` | NSIS installer (preserves your `data/` directory on uninstall) |
+| **Windows (x64)** | `RouteHelm_<ver>_x64-portable.zip` | Portable archive with `portable.flag` (also used by Scoop) |
+| **macOS (Apple Silicon)** | `RouteHelm_<ver>_aarch64.dmg` | Native M1–M4 build, deep Ad-hoc signed |
+| **macOS (Intel)** | `RouteHelm_<ver>_x64.dmg` | Intel Mac build, deep Ad-hoc signed |
+| **Linux (x64)** | `RouteHelm_<ver>_amd64.deb` | Debian 13+ / Ubuntu 24.04+ package |
+| **Linux (x64)** | `RouteHelm_<ver>_amd64.AppImage` | Portable Linux AppImage |
+| **Checksums & Manifest** | `SHA256SUMS.txt` · `latest.json` | Full SHA-256 checksums & signed update manifest |
 
-> **macOS 手动下载 DMG 提示**：若通过浏览器直接下载 `.dmg`（而非 Homebrew Tap），首次拖入 `/Applications` 后如遇系统拦截，在终端执行一次：
+> **macOS manual DMG note**: If you download `.dmg` directly via browser (instead of Homebrew) and macOS flags the app on first launch, run once in Terminal:
 > ```bash
 > xattr -cr /Applications/RouteHelm.app
 > ```
 
-### 快速上手
+### Quick Start
 
-1. **启动与数据目录**：首次启动可选择默认数据目录或便携模式（同目录存在 `portable.flag` 时自动将数据保存在 `data/` 目录），应用数据与临时缓存严格隔离。
-2. **接入主机**：在左侧资产树添加主机，支持一键环境体检、自动标签归类、交互式终端、多机分屏与文件管理。
-3. **运行流程**：打开 Flow 工作台，每条流程即 `<DataDir>/flows/<slug>/` 下的真实脚本目录，支持多文件编辑、行级 Diff 审阅签发与 `.rhflow.zip` 脱敏导入导出。
-4. **唤起 AI 运维助手**：按 `Ctrl/Cmd + J` 打开助手抽屉，结合主机上下文与流程目录进行只读排查或分级审批执行。
+1. **Choose Data Directory**: Pick the default data folder or enable portable mode (`portable.flag` keeps everything in a local `data/` directory).
+2. **Add Hosts**: Add your VPS nodes in the Hosts sidebar to unlock live telemetry, auto-tagging, split SSH terminals, and SFTP file editing.
+3. **Run Onboarding Workflows**: Open **Workflows** to run or customize the 4-step / 5-step onboarding runbooks (`<DataDir>/flows/<slug>/`) and deploy protocols + run direct benchmarks.
+4. **Collaborate with AI**: Press `Ctrl/Cmd + J` anywhere or switch to **Chat** to inspect hosts, adjust flows, diagnose routes, or run guarded multi-host operations.
 
-### 命令行扩展模式
+### Headless & Probe Hub CLI Modes
 
-同一份二进制同时支持无头服务与独立探针接收模式：
+The same binary supports headless server mode and standalone probe ingestion:
 
 ```bash
-# 无头模式（自动生成随机访问令牌）
+# Headless web server mode (generates a random access token on startup)
 ./bin/routehelm --headless --listen 127.0.0.1:18490 --data-dir /path/to/profile
 
-# 独立探针接收模式（仅监听本地回环，密钥通过环境变量传入）
+# Standalone Probe Hub mode (loopback only; secrets passed via env vars)
 PROBE_WRITE_MASTER_SECRET="<hex>" PROBE_READ_TOKEN="<token>" \
   ./bin/routehelm --probe-hub --probe-hub-listen 127.0.0.1:19080
 ```
 
 ---
 
-## 核心能力
+## Core Capabilities
 
-| 模块 | 能力概览 |
+| Module | Highlights |
 | --- | --- |
-| **主机资产与监控探针** | 规范化资产树、多模式连接路由策略、双层 6 维主机自动标签（手动标签永不覆写）、快速系统与容器画像、网络质量体检，以及云端 + 自托管兜底双模探针中枢。 |
-| **终端与文件管理** | 连接池复用、多机分屏终端与安全同步广播、持久化快捷指令、划选报错一键送诊；拖拽分块上传、受限权限修改弹窗、`.bak` 自动备份编辑器与离线语法高亮预览。 |
-| **Flow v2「目录即流程」** | 每条流程对应 `<DataDir>/flows/<slug>/` 下的真实可编辑目录（`flow.yaml` + `scripts/**` + `files/**`），支持全目录代码指纹校验、行级 Diff 审阅签发、安全凭据注入与 `.rhflow.zip` 脱敏便携包。 |
-| **配置编译与分发中台** | 统一多格式配置解析与差分同步、分级策略编译与命中模拟、原子远端发布、源站验活、令牌轮换/撤销与离线二维码交付。 |
-| **零信任 AI 运维助手** | `Ctrl/Cmd + J` 抽屉、全工具统一策略分级门控（`smart` / `auto_ops` / `strict`，高危红线永不降级）、上下文前缀缓存、运行中排队与 `Ctrl/Cmd + Enter` 原子立即转向，支持本地模型自动发现与按需外部连接器。 |
-| **凭据保险箱与安全底座** | 系统原生加密存储，全链路仅流转 `vault://` 句柄与全链路自动脱敏；支持双语界面 (`zh-CN` / `en-US`)、双主题切换、运行中任务防误关保护与签名更新回滚。 |
+| **Host Inventory & Probes** | Organized host tree, multi-mode SSH routing, 6-dimension automatic host tags (never overwrites manual tags), hardware & container profiling, IP unlock checks, and dual-mode cloud + self-hosted probe hub. |
+| **SSH Terminal & SFTP** | Pooled SSH sessions, multi-host split terminals with safe broadcast, saved quick commands, select-error-to-AI triage; chunked drag-and-drop SFTP uploads, permission dialogs, `.bak`-guarded editor, and offline syntax highlighting. |
+| **Folder-as-Workflow Runbooks** | Every workflow is a real local folder (`flow.yaml` + `scripts/**` + `files/**`) with modular `singbox-deploy` (AnyTLS + REALITY / VLESS / Hysteria2), diff review, and redacted `.rhflow.zip` import/export. |
+| **Speedtest, RouteTrace & Local Proxy** | Proxy-bypassed single-flight sustained speedtest, 40-probe latency stability & bufferbloat checks, bidirectional hop tracing (with home IP masking), plus embedded `sing-box` local proxy with anti-loop SSH bypass. |
+| **Subscriptions & Publishing** | Multi-format node parsing and diff sync, tiered routing compilation & route simulation, atomic remote publishing, SHA-256 origin verification, token rotation/revocation, and multi-client offline QR codes. |
+| **Deeply Integrated AI Copilot** | Full-screen Chat & `Ctrl/Cmd + J` drawer, date-grouped batch session management, 3-tier unified tool policy (`smart` / `auto_ops` / `strict`, hard L2 red lines never downgraded), unlimited DSH tool loops with loop breaker, local model discovery, and opt-in external connectors. |
+| **Credential Vault & Security Base** | OS-native encrypted credential storage (`vault://` handles only across logs, streams, and prompts), `vault.guard` plaintext redaction, bilingual UI (`en-US` / `zh-CN`), Light & Dark themes, active-task quit protection, and signed update rollback. |
 
 ---
 
-## 从源码构建与开发
+## Building from Source
 
-### 环境要求
+### Prerequisites
 
 - **Go** `1.27+`
-- **Node.js** `22+` 与 `npm`
-- **可选**：[Wails v3 CLI](https://v3.wails.io/)（`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）与 [Task](https://taskfile.dev/)
+- **Node.js** `22+` & `npm`
+- **Optional**: [Wails v3 CLI](https://v3.wails.io/) (`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`) and [Task](https://taskfile.dev/)
 
-### 常用命令
+### Common Commands
 
 ```bash
-# 安装前端依赖
+# Install frontend dependencies
 npm --prefix frontend ci
 
-# 桌面热重载开发
+# Hot-reload desktop dev mode
 task dev
 
-# 生产构建
+# Production build
 task build:prod
 
-# 完整桌面构建 / 运行
+# Full desktop build / run
 task build
 task run
 ```
 
-### 测试与质量门禁
+### Tests & Quality Gates
 
 ```bash
-task test:go         # 后端单元测试（-race）
-task test:fe         # 前端单元测试（Vitest）
-task lint            # 静态检查（go vet + UI 边界 + TypeScript + ESLint）
-task test            # 全量测试
-task visual-audit    # 无头浏览器双主题视觉回归巡检
+task test:go         # Backend unit & integration tests (-race)
+task test:fe         # Frontend unit tests (Vitest)
+task lint            # Static checks (go vet + UI boundary + TypeScript + ESLint)
+task test            # Full test suite
+task visual-audit    # Headless browser Light & Dark visual regression check
 ```
 
 ---
 
-## CI/CD 与发版流程
+## CI/CD & Releases
 
-项目内置两套 GitHub Actions 工作流：
+Built-in GitHub Actions pipelines:
 
-- **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)**：`push` / `pull_request` 自动执行后端测试、前端检查与 Windows / Linux 生产构建冒烟校验（`--smoke-exit`）。
-- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)**：推送 `v*` tag 或手动触发 `workflow_dispatch`，自动完成 Draft Release 创建、四平台并行打包（含 macOS 深度 Ad-hoc 签名与 UDZO DMG）、`SHA256SUMS.txt` 与签名 `latest.json` 生成、转正发布，以及正式版自动同步至 Scoop Bucket 与 Homebrew Tap。
+- **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)**: Runs Go vet & race tests, frontend lint/typecheck/tests/build, and Windows + Linux `--smoke-exit` production smoke builds on every push and PR.
+- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)**: Push a `v*` tag (or trigger `workflow_dispatch`) to build across 4 targets (including deep Ad-hoc signed macOS DMGs), generate `SHA256SUMS.txt` and signed `latest.json`, publish the release, and auto-sync Scoop Bucket & Homebrew Tap.
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.3.0
+git push origin v1.3.0
 ```
 
 ---
 
-## 安全与零信任设计原则
+## Security & Zero-Trust Principles
 
-- **零明文持久化**：所有凭据、密钥与令牌均经本地保险箱加密，以 `vault://` 句柄存储；日志、实时流与导出快照全程脱敏。
-- **跨作用域隔离与引用防删**：凭据按作用域与类型严格隔离校验，删除前全表扫描引用。
-- **高风险写操作显式审批**：远程写入、本机脚本执行、高风险配置变更与删除/回滚均需应用内确认或策略审批；流程目录实施代码指纹与一次性行级 Diff 审阅。
-- **更新完整性保障**：生产发布强制校验更新包哈希与数字签名，并在重启前复检，支持一致性快照回滚。
+- **Zero Plaintext Persistence**: Every credential, key, and token is encrypted in the local OS-backed Vault and referenced solely via `vault://` handles; logs, streams, and exports are scrubbed automatically.
+- **Scoped Isolation & Reference Guard**: Credentials are strictly scoped by domain/type and reference-checked before deletion.
+- **Explicit Approval for High-Risk Actions**: Destructive writes, firewall/power changes, and multi-host batch execution always require in-app approval regardless of autonomy mode.
+- **Verified Updates & Rollback**: Production updates verify package hashes and signatures before restart with consistent snapshot rollback.
 
 ---
 
 ## License
 
-本项目采用 [MIT License](./LICENSE) 开源许可。
+Released under the [MIT License](./LICENSE).
