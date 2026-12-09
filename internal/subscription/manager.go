@@ -2,6 +2,7 @@ package subscription
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1895,29 +1896,44 @@ func (m *Manager) RevealPublishURL(ctx context.Context, profileID string) (Revea
 	}
 	if rec.PublishMode == "cloudflare_worker" {
 		subURL := strings.TrimRight(rec.PublicBaseURL, "/") + "/s/" + token
-		sbImport := fmt.Sprintf("sing-box://import-remote-profile?url=%s#%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
-		clashImport := fmt.Sprintf("clash://install-config?url=%s&name=%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+		sbImport := fmt.Sprintf("sing-box://import-remote-profile?url=%s#%s", url.QueryEscape(subURL+"?format=singbox"), url.PathEscape(rec.Name))
+		clashImport := fmt.Sprintf("clash://install-config?url=%s&name=%s", url.QueryEscape(subURL+"?format=clash"), url.QueryEscape(rec.Name))
+		srImport := fmt.Sprintf("shadowrocket://add/sub://%s?remark=%s", base64.StdEncoding.EncodeToString([]byte(subURL+"?format=uri")), url.QueryEscape(rec.Name))
 		return RevealedPublishURL{
-			SubscribeURL:     subURL,
-			SingboxImportURL: sbImport,
-			ClashImportURL:   clashImport,
-			FileName:         rec.FileSlug,
-			SHA256:           rec.LastSHA256,
+			SubscribeURL:          subURL,
+			SingboxImportURL:      sbImport,
+			ClashImportURL:        clashImport,
+			ShadowrocketImportURL: srImport,
+			DeployMode:            rec.PublishMode,
+			TargetFormat:          rec.TargetFormat,
+			ProfileName:           rec.Name,
+			FileName:              rec.FileSlug,
+			SHA256:                rec.LastSHA256,
 		}, nil
 	}
 	fileName := buildPublishedFileName(rec.FileSlug, rec.TargetFormat)
 	subURL := strings.TrimRight(rec.PublicBaseURL, "/") + "/s/" + token + "/" + fileName
-	sbImport := fmt.Sprintf("sing-box://import-remote-profile?url=%s#%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+	sbImport := ""
 	clashImport := ""
-	if strings.EqualFold(rec.TargetFormat, "clash_mihomo") {
+	srImport := ""
+	switch strings.ToLower(strings.TrimSpace(rec.TargetFormat)) {
+	case "clash_mihomo":
 		clashImport = fmt.Sprintf("clash://install-config?url=%s&name=%s", url.QueryEscape(subURL), url.QueryEscape(rec.Name))
+	case "uri_list":
+		srImport = fmt.Sprintf("shadowrocket://add/sub://%s?remark=%s", base64.StdEncoding.EncodeToString([]byte(subURL)), url.QueryEscape(rec.Name))
+	default:
+		sbImport = fmt.Sprintf("sing-box://import-remote-profile?url=%s#%s", url.QueryEscape(subURL), url.PathEscape(rec.Name))
 	}
 	return RevealedPublishURL{
-		SubscribeURL:     subURL,
-		SingboxImportURL: sbImport,
-		ClashImportURL:   clashImport,
-		FileName:         fileName,
-		SHA256:           rec.LastSHA256,
+		SubscribeURL:          subURL,
+		SingboxImportURL:      sbImport,
+		ClashImportURL:        clashImport,
+		ShadowrocketImportURL: srImport,
+		DeployMode:            rec.PublishMode,
+		TargetFormat:          rec.TargetFormat,
+		ProfileName:           rec.Name,
+		FileName:              fileName,
+		SHA256:                rec.LastSHA256,
 	}, nil
 }
 

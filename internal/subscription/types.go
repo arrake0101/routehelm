@@ -291,11 +291,15 @@ type PublishHostProbeResult struct {
 }
 
 type RevealedPublishURL struct {
-	SubscribeURL     string `json:"subscribeUrl"`
-	SingboxImportURL string `json:"singboxImportUrl"`
-	ClashImportURL   string `json:"clashImportUrl,omitempty"`
-	FileName         string `json:"fileName"`
-	SHA256           string `json:"sha256,omitempty"`
+	SubscribeURL          string `json:"subscribeUrl"`
+	SingboxImportURL      string `json:"singboxImportUrl"`
+	ClashImportURL        string `json:"clashImportUrl,omitempty"`
+	ShadowrocketImportURL string `json:"shadowrocketImportUrl,omitempty"`
+	DeployMode            string `json:"deployMode,omitempty"`
+	TargetFormat          string `json:"targetFormat,omitempty"`
+	ProfileName           string `json:"profileName,omitempty"`
+	FileName              string `json:"fileName"`
+	SHA256                string `json:"sha256,omitempty"`
 }
 
 type SimulateRouteInput struct {

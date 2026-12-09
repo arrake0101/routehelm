@@ -234,7 +234,7 @@ function selectFormat(url, ua) {
   const q = (url.searchParams.get("format") || "").trim().toLowerCase();
   if (q === "clash" || q === "mihomo" || q === "yaml") return "clash";
   if (q === "singbox" || q === "sing-box" || q === "json") return "singbox";
-  if (q === "uri" || q === "base64" || q === "shadowrocket") return "uri";
+  if (q === "uri" || q === "base64" || q === "v2ray" || q === "shadowrocket") return "uri";
   if (/clash|mihomo|verge|stash|flclash|metacubex|sparkle|nyanpasu/i.test(ua)) return "clash";
   if (/sing-?box|\bsfa\b|\bsfi\b|\bsfm\b|\bsfw\b|\bsfl\b|gui\.for\.singbox/i.test(ua)) return "singbox";
   if (/shadowrocket|v2rayn|v2rayng|streisand/i.test(ua)) return "uri";

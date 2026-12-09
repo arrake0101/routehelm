@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import QRCode from 'qrcode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { HostsApi, type HostRecord } from '@/lib/bridge';
+import { HostsApi, SubscriptionsApi, type HostRecord } from '@/lib/bridge';
 import { hasCjk } from '@/lib/i18n';
 import { enUS } from '@/lib/locales/en-US';
 import { zhCN } from '@/lib/locales/zh-CN';
@@ -11,6 +12,7 @@ import {
 } from '@/lib/subscription-standalone';
 import { DETOUR_RELAY_GROUP_SENTINEL } from '@/lib/subscription-types';
 import { SubscriptionWorkbench } from '../SubscriptionWorkbench';
+import { SUBSCRIPTION_QR_PREF_KEY, encodeBase64Utf8 } from '../subscriptionQrHelper';
 
 const MOCK_HOSTS: HostRecord[] = [
   {
@@ -109,6 +111,7 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
     if (typeof Element.prototype.getAnimations !== 'function') {
       Element.prototype.getAnimations = () => [];
     }
+    window.localStorage.clear();
     resetStandaloneSubscriptionState();
   });
 
@@ -564,6 +567,116 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
 
     assertNoCjkInMono(baseElement);
     assertNoCjkInMono(container);
+  });
+
+  it('PublishTab: 4-pill QR switcher toggles format-pinned deep links, persists localStorage preference, filters sftp_static pills, and keeps Copy Link bare', async () => {
+    const qrSpy = vi.spyOn(QRCode, 'toString');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const cfBase = 'https://sub.example.com/s/cf_tok_1234567890abcdef';
+    const revealSpy = vi.spyOn(SubscriptionsApi, 'revealPublishURL');
+    revealSpy.mockResolvedValue({
+      subscribeUrl: 'https://static.example.com/s/st_tok_1234567890/mobile-main.json',
+      singboxImportUrl:
+        'sing-box://import-remote-profile?url=https%3A%2F%2Fstatic.example.com%2Fs%2Fst_tok_1234567890%2Fmobile-main.json#My%20Mobile%20Sub',
+      deployMode: 'sftp_static',
+      targetFormat: 'singbox_mobile',
+      profileName: 'My Mobile Sub',
+      fileName: 'mobile-main.json',
+    });
+
+    const view = render(
+      <div style={{ width: 1200, height: 760, display: 'flex' }}>
+        <SubscriptionWorkbench locale="zh-CN" hosts={MOCK_HOSTS} initialTab="publish" />
+      </div>,
+    );
+
+    const qrImg = (await screen.findByTestId('sub-offline-qr-img')) as HTMLImageElement;
+    expect(qrImg).toHaveAttribute('data-qr-mode', 'singbox');
+    expect(screen.getByTestId('sub-qr-mode-switcher')).toBeInTheDocument();
+    expect(screen.getByTestId('sub-qr-mode-singbox')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('sub-qr-mode-url')).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByTestId('sub-qr-mode-clash')).toBeNull();
+    expect(screen.queryByTestId('sub-qr-mode-shadowrocket')).toBeNull();
+
+    revealSpy.mockResolvedValue({
+      subscribeUrl: cfBase,
+      singboxImportUrl: `sing-box://import-remote-profile?url=${encodeURIComponent(`${cfBase}?format=singbox`)}#My%20Mobile%20Sub`,
+      clashImportUrl: `clash://install-config?url=${encodeURIComponent(`${cfBase}?format=clash`)}&name=My+Mobile+Sub`,
+      shadowrocketImportUrl: `shadowrocket://add/sub://${encodeBase64Utf8(`${cfBase}?format=uri`)}?remark=My+Mobile+Sub`,
+      deployMode: 'cloudflare_worker',
+      targetFormat: 'singbox_mobile',
+      profileName: 'My Mobile Sub',
+      fileName: 'mobile-main',
+    });
+
+    await selectBaseUiOption(screen.getByTestId('sub-profile-mode-select'), /Cloudflare/);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-qr-mode-singbox')).toBeInTheDocument();
+      expect(screen.getByTestId('sub-qr-mode-clash')).toBeInTheDocument();
+      expect(screen.getByTestId('sub-qr-mode-shadowrocket')).toBeInTheDocument();
+      expect(screen.getByTestId('sub-qr-mode-url')).toBeInTheDocument();
+    });
+
+    await waitFor(() => {
+      expect(qrSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`${encodeURIComponent(`${cfBase}?format=singbox`)}#My%20Mobile%20Sub`),
+        expect.any(Object),
+      );
+    });
+
+    fireEvent.click(screen.getByTestId('sub-qr-mode-clash'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-qr-mode-clash')).toHaveAttribute('aria-pressed', 'true');
+      expect(qrSpy).toHaveBeenCalledWith(
+        expect.stringContaining(encodeURIComponent(`${cfBase}?format=clash`)),
+        expect.any(Object),
+      );
+    });
+    expect(window.localStorage.getItem(SUBSCRIPTION_QR_PREF_KEY)).toBe('clash');
+
+    fireEvent.click(screen.getByTestId('sub-qr-mode-shadowrocket'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-qr-mode-shadowrocket')).toHaveAttribute('aria-pressed', 'true');
+      expect(qrSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`shadowrocket://add/sub://${encodeBase64Utf8(`${cfBase}?format=uri`)}`),
+        expect.any(Object),
+      );
+    });
+    expect(window.localStorage.getItem(SUBSCRIPTION_QR_PREF_KEY)).toBe('shadowrocket');
+
+    fireEvent.click(screen.getByTestId('sub-qr-mode-url'));
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-qr-mode-url')).toHaveAttribute('aria-pressed', 'true');
+      expect(qrSpy).toHaveBeenCalledWith(cfBase, expect.any(Object));
+    });
+    expect(window.localStorage.getItem(SUBSCRIPTION_QR_PREF_KEY)).toBe('url');
+
+    fireEvent.click(screen.getByTestId('sub-copy-url-btn'));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(cfBase);
+    });
+
+    assertNoCjkInMono(view.container);
+    view.unmount();
+
+    const remounted = render(
+      <div style={{ width: 1200, height: 760, display: 'flex' }}>
+        <SubscriptionWorkbench locale="en-US" hosts={MOCK_HOSTS} initialTab="publish" />
+      </div>,
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId('sub-qr-mode-url')).toHaveAttribute('aria-pressed', 'true');
+      expect(screen.getByTestId('sub-qr-mode-url').textContent).toBe('Raw URL');
+    });
+    assertNoCjkInMono(remounted.container);
+    expect(hasCjk(screen.getByTestId('sub-qr-mode-switcher').textContent ?? '')).toBe(false);
+    remounted.unmount();
   });
 
   it('App Integration, Quiet Sidebar AI Entry, en-US Zero-CJK & Copy Hygiene: opens real AgentDrawer with @发布方案 context and keeps all 4 tabs & locale keys clean', async () => {

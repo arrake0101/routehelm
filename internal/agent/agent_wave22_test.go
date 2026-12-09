@@ -29,7 +29,8 @@ func (m *mockWave22SubPort) SimulateRoute(_ context.Context, raw map[string]any)
 		"dnsRouteNote":       "Strict slot DoH (IPv4 only)",
 		"candidateNodeCount": 2,
 		"candidateSample":    []string{"JP-Strict-01", "SG-Strict-02"},
-		"clashImportUrl":     "clash://install-config?url=https://sub.example.com/s/LEAKED_CLASH_TOKEN_444.yaml",
+		"clashImportUrl":        "clash://install-config?url=https://sub.example.com/s/LEAKED_CLASH_TOKEN_444.yaml",
+		"shadowrocketImportUrl": "shadowrocket://add/sub://LEAKED_SR_TOKEN_555?remark=Test",
 	}, nil
 }
 
@@ -197,8 +198,8 @@ func TestWave22SubRouteTestAndClashMihomo(t *testing.T) {
 		t.Fatalf("unexpected SimulateRoute call args: %+v", w22Sub.routeCalls)
 	}
 	rtJSON, _ := json.Marshal(rtOut.Result)
-	if strings.Contains(string(rtJSON), "LEAKED_CLASH_TOKEN_444") {
-		t.Fatalf("sub_route_test leaked clashImportUrl token: %s", string(rtJSON))
+	if strings.Contains(string(rtJSON), "LEAKED_CLASH_TOKEN_444") || strings.Contains(string(rtJSON), "LEAKED_SR_TOKEN_555") {
+		t.Fatalf("sub_route_test leaked import URL token: %s", string(rtJSON))
 	}
 
 	// 3. sub_profile_publish supports targetFormat="clash_mihomo" and rejects invalid targetFormat!

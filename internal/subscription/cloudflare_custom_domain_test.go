@@ -698,14 +698,21 @@ for (const ua of ["Shadowrocket/2.2.50", "v2rayN/7.10.0", "v2rayNG/1.9.0", "curl
   assert.match(r.headers.get("content-type"), /text\/yaml/i);
 }
 {
+  const r = await call(base + "?format=mihomo", "sing-box/1.14.0");
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-type"), /text\/yaml/i);
+}
+{
   const r = await call(base + "?format=singbox", "clash-verge/v2.1.0");
   assert.equal(r.status, 200);
   assert.match(r.headers.get("content-type"), /application\/json/i);
 }
-{
-  const r = await call(base + "?format=uri", "clash-verge/v2.1.0");
-  assert.equal(r.status, 200);
+for (const alias of ["uri", "base64", "v2ray", "shadowrocket"]) {
+  const r = await call(base + "?format=" + alias, "clash-verge/v2.1.0");
+  assert.equal(r.status, 200, "format=" + alias);
   assert.match(r.headers.get("content-type"), /text\/plain/i);
+  const decoded = Buffer.from(r.text.trim(), "base64").toString("utf8");
+  assert.match(decoded, /vless:\/\//);
 }
 
 // HEAD support
@@ -959,4 +966,148 @@ rules:
 	if err := subscription.ValidateMihomoConfig([]byte(badNpmURL), false, nil); err == nil || !strings.Contains(err.Error(), "npmjs.mrs") {
 		t.Fatalf("expected ValidateMihomoConfig to reject 404 npm.mrs URL, got %v", err)
 	}
+}
+
+func TestRevealPublishURL_DeepLinkSchemes_CloudflareAndStaticFormats(t *testing.T) {
+	h := newSubHarness(t)
+	ctx := context.Background()
+
+	const rawToken = "abcdef0123456789ABCDEF0123456789"
+	tokMeta, err := h.v.Store(ctx, vault.ScopeSub, "Publish Token Test", vault.KindPublishToken, vault.SecretPayload{
+		Secret: rawToken,
+	})
+	if err != nil {
+		t.Fatalf("vault.Store publish token: %v", err)
+	}
+
+	t.Run("cloudflare_worker_emits_all_three_format_pinned_schemes", func(t *testing.T) {
+		saved, err := h.mgr.SaveSubscriptionProfile(ctx, subscription.SubscriptionProfile{
+			Name:                   "My Mobile Sub",
+			TargetFormat:           "singbox_mobile",
+			RoutingProfileID:       subscription.OfficialRoutingProfileID,
+			PublishMode:            "cloudflare_worker",
+			CloudflareCustomDomain: "https://sub.example.com",
+			FileSlug:               "mobile-cf",
+		})
+		if err != nil {
+			t.Fatalf("SaveSubscriptionProfile: %v", err)
+		}
+		rec, err := h.st.GetSubscriptionProfile(ctx, saved.ID)
+		if err != nil {
+			t.Fatalf("GetSubscriptionProfile: %v", err)
+		}
+		rec.PublicBaseURL = "https://sub.example.com"
+		rec.TokenSecretRef = tokMeta.Ref
+		if _, err := h.st.UpsertSubscriptionProfile(ctx, h.v, rec); err != nil {
+			t.Fatalf("UpsertSubscriptionProfile: %v", err)
+		}
+
+		rev, err := h.mgr.RevealPublishURL(ctx, saved.ID)
+		if err != nil {
+			t.Fatalf("RevealPublishURL: %v", err)
+		}
+		wantBase := "https://sub.example.com/s/" + rawToken
+		if rev.SubscribeURL != wantBase {
+			t.Fatalf("SubscribeURL = %q, want %q", rev.SubscribeURL, wantBase)
+		}
+		wantSB := "sing-box://import-remote-profile?url=" + url.QueryEscape(wantBase+"?format=singbox") + "#" + url.PathEscape("My Mobile Sub")
+		if rev.SingboxImportURL != wantSB {
+			t.Fatalf("SingboxImportURL = %q, want %q", rev.SingboxImportURL, wantSB)
+		}
+		if strings.Contains(rev.SingboxImportURL, "#My+Mobile+Sub") || !strings.HasSuffix(rev.SingboxImportURL, "#My%20Mobile%20Sub") {
+			t.Fatalf("SingboxImportURL fragment must encode spaces as %%20, got %q", rev.SingboxImportURL)
+		}
+		wantClash := "clash://install-config?url=" + url.QueryEscape(wantBase+"?format=clash") + "&name=" + url.QueryEscape("My Mobile Sub")
+		if rev.ClashImportURL != wantClash {
+			t.Fatalf("ClashImportURL = %q, want %q", rev.ClashImportURL, wantClash)
+		}
+		wantSR := "shadowrocket://add/sub://" + base64.StdEncoding.EncodeToString([]byte(wantBase+"?format=uri")) + "?remark=" + url.QueryEscape("My Mobile Sub")
+		if rev.ShadowrocketImportURL != wantSR {
+			t.Fatalf("ShadowrocketImportURL = %q, want %q", rev.ShadowrocketImportURL, wantSR)
+		}
+		if rev.DeployMode != "cloudflare_worker" || rev.TargetFormat != "singbox_mobile" || rev.ProfileName != "My Mobile Sub" {
+			t.Fatalf("unexpected reveal metadata: %+v", rev)
+		}
+	})
+
+	t.Run("sftp_static_per_format_schemes", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			profileName  string
+			targetFormat string
+			slug         string
+			wantExt      string
+			wantSB       bool
+			wantClash    bool
+			wantSR       bool
+		}{
+			{"singbox_mobile", "Static Mobile Box", "singbox_mobile", "st-mob", ".json", true, false, false},
+			{"singbox_desktop", "Static Desktop Box", "singbox_desktop", "st-desk", ".json", true, false, false},
+			{"clash_mihomo", "Static Clash Sub", "clash_mihomo", "st-clash", ".yaml", false, true, false},
+			{"uri_list", "Static Rocket List", "uri_list", "st-uri", ".txt", false, false, true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				saved, err := h.mgr.SaveSubscriptionProfile(ctx, subscription.SubscriptionProfile{
+					Name:             tc.profileName,
+					TargetFormat:     tc.targetFormat,
+					RoutingProfileID: subscription.OfficialRoutingProfileID,
+					PublishMode:      "sftp_static",
+					PublicBaseURL:    "https://static.example.com",
+					RemoteDir:        "/srv/routehelm-sub",
+					FileSlug:         tc.slug,
+				})
+				if err != nil {
+					t.Fatalf("SaveSubscriptionProfile: %v", err)
+				}
+				rec, err := h.st.GetSubscriptionProfile(ctx, saved.ID)
+				if err != nil {
+					t.Fatalf("GetSubscriptionProfile: %v", err)
+				}
+				rec.TokenSecretRef = tokMeta.Ref
+				if _, err := h.st.UpsertSubscriptionProfile(ctx, h.v, rec); err != nil {
+					t.Fatalf("UpsertSubscriptionProfile: %v", err)
+				}
+
+				rev, err := h.mgr.RevealPublishURL(ctx, saved.ID)
+				if err != nil {
+					t.Fatalf("RevealPublishURL: %v", err)
+				}
+				wantSub := "https://static.example.com/s/" + rawToken + "/" + tc.slug + tc.wantExt
+				if rev.SubscribeURL != wantSub {
+					t.Fatalf("SubscribeURL = %q, want %q", rev.SubscribeURL, wantSub)
+				}
+				if tc.wantSB {
+					want := "sing-box://import-remote-profile?url=" + url.QueryEscape(wantSub) + "#" + url.PathEscape(tc.profileName)
+					if rev.SingboxImportURL != want {
+						t.Fatalf("SingboxImportURL = %q, want %q", rev.SingboxImportURL, want)
+					}
+					if strings.Contains(rev.SingboxImportURL, "+") {
+						t.Fatalf("SingboxImportURL must not contain '+' in fragment: %q", rev.SingboxImportURL)
+					}
+				} else if rev.SingboxImportURL != "" {
+					t.Fatalf("expected empty SingboxImportURL for %s, got %q", tc.targetFormat, rev.SingboxImportURL)
+				}
+				if tc.wantClash {
+					want := "clash://install-config?url=" + url.QueryEscape(wantSub) + "&name=" + url.QueryEscape(tc.profileName)
+					if rev.ClashImportURL != want {
+						t.Fatalf("ClashImportURL = %q, want %q", rev.ClashImportURL, want)
+					}
+				} else if rev.ClashImportURL != "" {
+					t.Fatalf("expected empty ClashImportURL for %s, got %q", tc.targetFormat, rev.ClashImportURL)
+				}
+				if tc.wantSR {
+					want := "shadowrocket://add/sub://" + base64.StdEncoding.EncodeToString([]byte(wantSub)) + "?remark=" + url.QueryEscape(tc.profileName)
+					if rev.ShadowrocketImportURL != want {
+						t.Fatalf("ShadowrocketImportURL = %q, want %q", rev.ShadowrocketImportURL, want)
+					}
+				} else if rev.ShadowrocketImportURL != "" {
+					t.Fatalf("expected empty ShadowrocketImportURL for %s, got %q", tc.targetFormat, rev.ShadowrocketImportURL)
+				}
+				if rev.DeployMode != "sftp_static" || rev.TargetFormat != tc.targetFormat || rev.ProfileName != tc.profileName {
+					t.Fatalf("unexpected reveal metadata: %+v", rev)
+				}
+			})
+		}
+	})
 }

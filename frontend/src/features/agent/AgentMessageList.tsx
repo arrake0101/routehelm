@@ -59,6 +59,15 @@ import {
 } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import { isZhLocale } from '@/lib/runbook-utils';
+import type { RevealedPublishURL } from '@/lib/subscription-types';
+import { SubscriptionQrModeSwitcher } from '@/features/subscription/SubscriptionQrModeSwitcher';
+import {
+  buildSubscriptionQrOptions,
+  readStoredQrMode,
+  resolveDefaultQrMode,
+  writeStoredQrMode,
+  type SubscriptionQrMode,
+} from '@/features/subscription/subscriptionQrHelper';
 import {
   InlineSetupWizardCard,
   isSetupWizardCardPart,
@@ -694,6 +703,7 @@ interface SubPublishDeliveryMeta {
   profileName: string;
   publishVersion?: number;
   publishMode?: string;
+  targetFormat?: string;
   maskedUrl?: string;
   nodeCount?: number;
   verified: boolean;
@@ -731,7 +741,12 @@ function parseSubPublishDeliveryMeta(
       : typeof raw.publishVersion === 'number'
         ? raw.publishVersion
         : undefined;
-  const publishMode = String(del.publishMode ?? raw.publishMode ?? '').trim() || undefined;
+  const publishMode =
+    String(del.publishMode ?? del.deployMode ?? raw.publishMode ?? raw.deployMode ?? '').trim() ||
+    undefined;
+  const targetFormat =
+    String(del.targetFormat ?? raw.targetFormat ?? call.args?.targetFormat ?? '').trim() ||
+    undefined;
   const maskedUrl = String(del.maskedUrl ?? raw.maskedUrl ?? '').trim() || undefined;
   const nodeCount =
     typeof del.nodeCount === 'number'
@@ -744,6 +759,7 @@ function parseSubPublishDeliveryMeta(
     profileName,
     publishVersion,
     publishMode,
+    targetFormat,
     maskedUrl,
     nodeCount,
     verified,
@@ -769,31 +785,93 @@ const SubscriptionDeliveryCard = memo(function SubscriptionDeliveryCard({
     () => parseSubPublishDeliveryMeta(callPart, resultPart),
     [callPart, resultPart],
   );
-  const [revealedUrl, setRevealedUrl] = useState('');
+  const [revealed, setRevealed] = useState<RevealedPublishURL | null>(null);
+  const [revealLoading, setRevealLoading] = useState(false);
   const [qrSvgDataUri, setQrSvgDataUri] = useState('');
   const [loadingQr, setLoadingQr] = useState(false);
+  const [manualQrMode, setManualQrMode] = useState<SubscriptionQrMode | null>(() =>
+    readStoredQrMode(),
+  );
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!data?.profileId) {
-      setRevealedUrl('');
+      setRevealed(null);
+      setRevealLoading(false);
       setQrSvgDataUri('');
+      setLoadingQr(false);
+      return;
+    }
+    let cancelled = false;
+    setRevealLoading(true);
+    void SubscriptionsApi.revealPublishURL(data.profileId)
+      .then((res) => {
+        if (!cancelled) {
+          setRevealed(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRevealed(null);
+          setQrSvgDataUri('');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setRevealLoading(false);
+      });
+    return () => {
+      cancelled = true;
+      setRevealed(null);
+      setQrSvgDataUri('');
+    };
+  }, [data?.profileId, data?.publishVersion]);
+
+  const effectiveDeployMode = data?.publishMode ?? revealed?.deployMode;
+  const effectiveTargetFormat = data?.targetFormat ?? revealed?.targetFormat;
+  const effectiveProfileName = data?.profileName || revealed?.profileName;
+
+  const qrOptions = useMemo(
+    () =>
+      revealed
+        ? buildSubscriptionQrOptions({
+            subscribeUrl: revealed.subscribeUrl,
+            singboxImportUrl: revealed.singboxImportUrl,
+            clashImportUrl: revealed.clashImportUrl,
+            shadowrocketImportUrl: revealed.shadowrocketImportUrl,
+            deployMode: effectiveDeployMode,
+            targetFormat: effectiveTargetFormat,
+            profileName: effectiveProfileName,
+          })
+        : [],
+    [revealed, effectiveDeployMode, effectiveTargetFormat, effectiveProfileName],
+  );
+
+  const availableQrModes = useMemo(() => qrOptions.map((o) => o.mode), [qrOptions]);
+  const activeQrMode = useMemo(() => {
+    if (manualQrMode && availableQrModes.includes(manualQrMode)) {
+      return manualQrMode;
+    }
+    return resolveDefaultQrMode(effectiveTargetFormat, availableQrModes);
+  }, [manualQrMode, availableQrModes, effectiveTargetFormat]);
+
+  const activeQrOption = useMemo(
+    () => qrOptions.find((o) => o.mode === activeQrMode) ?? qrOptions[0] ?? null,
+    [qrOptions, activeQrMode],
+  );
+
+  useEffect(() => {
+    const qrPayload = activeQrOption?.payload ?? '';
+    if (!qrPayload) {
+      setQrSvgDataUri('');
+      setLoadingQr(false);
       return;
     }
     let cancelled = false;
     setLoadingQr(true);
-    void SubscriptionsApi.revealPublishURL(data.profileId)
-      .then(async (res) => {
-        if (cancelled) return;
-        const url = (res.subscribeUrl || '').trim();
-        setRevealedUrl(url);
-        if (!url) {
-          setQrSvgDataUri('');
-          return;
-        }
-        const mod = await import('qrcode');
+    void import('qrcode')
+      .then(async (mod) => {
         const qr = mod.default ?? mod;
-        const svg = await qr.toString(url, {
+        const svg = await qr.toString(qrPayload, {
           type: 'svg',
           margin: 2,
           width: 152,
@@ -812,22 +890,25 @@ const SubscriptionDeliveryCard = memo(function SubscriptionDeliveryCard({
       });
     return () => {
       cancelled = true;
-      setRevealedUrl('');
-      setQrSvgDataUri('');
     };
-  }, [data?.profileId, data?.publishVersion]);
+  }, [activeQrOption?.payload]);
 
   if (!data) return null;
 
   const t = (k: string) => translate(locale, k);
 
+  const handleSelectQrMode = (mode: SubscriptionQrMode) => {
+    setManualQrMode(mode);
+    writeStoredQrMode(mode);
+  };
+
   const handleCopy = async () => {
-    let url = revealedUrl;
+    let url = (revealed?.subscribeUrl || '').trim();
     if (!url) {
       try {
         const res = await SubscriptionsApi.revealPublishURL(data.profileId);
+        setRevealed(res);
         url = (res.subscribeUrl || '').trim();
-        setRevealedUrl(url);
       } catch {
         return;
       }
@@ -882,21 +963,33 @@ const SubscriptionDeliveryCard = memo(function SubscriptionDeliveryCard({
       </div>
 
       <div className="flex flex-wrap items-start gap-3 rounded-[9px] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/65 p-2.5">
-        <div className="flex h-[152px] w-[152px] shrink-0 items-center justify-center rounded-[var(--rh-radius-sm)] bg-white p-1.5 shadow-xs">
-          {qrSvgDataUri ? (
-            <img
-              src={qrSvgDataUri}
-              alt={t('sub.publish.qrAlt')}
-              width={140}
-              height={140}
-              data-testid="agent-sub-delivery-qr"
-              className="block h-[140px] w-[140px]"
-            />
-          ) : loadingQr ? (
-            <Loader2Icon className="h-4 w-4 animate-spin text-[var(--rh-text-muted)]" />
-          ) : (
-            <span className="text-[11px] text-[var(--rh-text-muted)]">--</span>
-          )}
+        <div className="flex w-[164px] shrink-0 flex-col items-center gap-1.5">
+          <div className="flex h-[152px] w-[152px] items-center justify-center rounded-[var(--rh-radius-sm)] bg-white p-1.5 shadow-xs">
+            {qrSvgDataUri ? (
+              <img
+                src={qrSvgDataUri}
+                alt={t('sub.publish.qrAlt')}
+                width={140}
+                height={140}
+                data-testid="agent-sub-delivery-qr"
+                data-qr-mode={activeQrMode}
+                className="block h-[140px] w-[140px]"
+              />
+            ) : loadingQr || revealLoading ? (
+              <Loader2Icon className="h-4 w-4 animate-spin text-[var(--rh-text-muted)]" />
+            ) : (
+              <span className="text-[11px] text-[var(--rh-text-muted)]">--</span>
+            )}
+          </div>
+
+          <SubscriptionQrModeSwitcher
+            locale={locale}
+            options={qrOptions}
+            activeMode={activeQrMode}
+            onSelect={handleSelectQrMode}
+            testIdPrefix="agent-sub-qr-mode"
+            className="w-full"
+          />
         </div>
 
         <div className="flex min-w-[180px] flex-1 flex-col justify-between gap-2 text-[11.5px]">

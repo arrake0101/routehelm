@@ -1,5 +1,10 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import QRCode from 'qrcode';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  SUBSCRIPTION_QR_PREF_KEY,
+  encodeBase64Utf8,
+} from '@/features/subscription/subscriptionQrHelper';
 import {
   StepsTimeline,
   StepsTimelineContent,
@@ -2322,6 +2327,180 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     fireEvent.click(screen.getByTestId('agent-sub-delivery-open-proxy-btn'));
     expect(onOpenProxy).toHaveBeenCalledTimes(1);
     assertStrictAsciiMono(listContainer);
+  });
+
+  it('SubscriptionDeliveryCard: switches 4-mode QR pills with format pinning, persists preference, filters sftp_static pills, and copies bare subscribeUrl', async () => {
+    window.localStorage.clear();
+    const qrSpy = vi.spyOn(QRCode, 'toString');
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const cfBase = 'https://sub.example.com/s/local-chat-secret-token-777';
+    const revealSpy = vi.spyOn(SubscriptionsApi, 'revealPublishURL').mockResolvedValue({
+      subscribeUrl: cfBase,
+      singboxImportUrl: `sing-box://import-remote-profile?url=${encodeURIComponent(`${cfBase}?format=singbox`)}#Chat%20CF%20Sub`,
+      clashImportUrl: `clash://install-config?url=${encodeURIComponent(`${cfBase}?format=clash`)}&name=Chat+CF+Sub`,
+      shadowrocketImportUrl: `shadowrocket://add/sub://${encodeBase64Utf8(`${cfBase}?format=uri`)}?remark=Chat+CF+Sub`,
+      deployMode: 'cloudflare_worker',
+      targetFormat: 'singbox_mobile',
+      profileName: 'Chat CF Sub',
+      fileName: 'chat-cf',
+    });
+
+    const { container, unmount } = render(
+      <AgentMessageList
+        sessionId="sess-sub-qr-4pill"
+        messages={[
+          {
+            id: 'm-sub-qr-1',
+            sessionId: 'sess-sub-qr-4pill',
+            seq: 1,
+            role: 'assistant',
+            plainText: '订阅已更新。',
+            createdAt: '2026-12-09T00:00:00Z',
+            parts: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-sub-qr-1',
+                toolName: 'sub_profile_publish',
+                status: 'ok',
+              },
+              {
+                type: 'tool-result',
+                toolCallId: 'tc-sub-qr-1',
+                toolName: 'sub_profile_publish',
+                status: 'ok',
+                result: {
+                  status: 'published',
+                  action: 'publish',
+                  delivery: {
+                    profileId: 'sp-chat-cf',
+                    profileName: 'Chat CF Sub',
+                    publishVersion: 3,
+                    publishMode: 'cloudflare_worker',
+                    deployMode: 'cloudflare_worker',
+                    targetFormat: 'singbox_mobile',
+                    maskedUrl: 'https://sub.example.com/s/****',
+                    nodeCount: 4,
+                    verified: true,
+                  },
+                },
+              },
+            ],
+          },
+        ]}
+        streaming={false}
+        locale="zh-CN"
+        onCopy={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const qrImg = await screen.findByTestId('agent-sub-delivery-qr');
+    expect(qrImg).toHaveAttribute('data-qr-mode', 'singbox');
+    expect(screen.getByTestId('agent-sub-qr-mode-singbox')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('agent-sub-qr-mode-clash')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-sub-qr-mode-shadowrocket').textContent).toBe('小火箭');
+    expect(screen.getByTestId('agent-sub-qr-mode-url').textContent).toBe('纯链接');
+    expect(qrSpy).toHaveBeenCalledWith(
+      expect.stringContaining(`${encodeURIComponent(`${cfBase}?format=singbox`)}#Chat%20CF%20Sub`),
+      expect.any(Object),
+    );
+
+    fireEvent.click(screen.getByTestId('agent-sub-qr-mode-shadowrocket'));
+    await vi.waitFor(() => {
+      expect(screen.getByTestId('agent-sub-qr-mode-shadowrocket')).toHaveAttribute('aria-pressed', 'true');
+      expect(qrSpy).toHaveBeenCalledWith(
+        expect.stringContaining(`shadowrocket://add/sub://${encodeBase64Utf8(`${cfBase}?format=uri`)}`),
+        expect.any(Object),
+      );
+    });
+    expect(window.localStorage.getItem(SUBSCRIPTION_QR_PREF_KEY)).toBe('shadowrocket');
+
+    fireEvent.click(screen.getByTestId('agent-sub-delivery-copy-btn'));
+    await vi.waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(cfBase);
+    });
+
+    expect(screen.getByTestId('agent-sub-delivery-card').textContent).not.toContain('local-chat-secret-token-777');
+    assertStrictAsciiMono(container);
+    unmount();
+
+    const staticUrl = 'https://static.example.com/s/local-static-token/clash.yaml';
+    revealSpy.mockResolvedValue({
+      subscribeUrl: staticUrl,
+      singboxImportUrl: '',
+      clashImportUrl: `clash://install-config?url=${encodeURIComponent(staticUrl)}&name=Clash+Static`,
+      deployMode: 'sftp_static',
+      targetFormat: 'clash_mihomo',
+      profileName: 'Clash Static',
+      fileName: 'clash.yaml',
+    });
+
+    const staticView = render(
+      <AgentMessageList
+        sessionId="sess-sub-qr-static"
+        messages={[
+          {
+            id: 'm-sub-qr-2',
+            sessionId: 'sess-sub-qr-static',
+            seq: 1,
+            role: 'assistant',
+            plainText: '静态订阅已发布。',
+            createdAt: '2026-12-09T00:01:00Z',
+            parts: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-sub-qr-2',
+                toolName: 'sub_profile_publish',
+                status: 'ok',
+              },
+              {
+                type: 'tool-result',
+                toolCallId: 'tc-sub-qr-2',
+                toolName: 'sub_profile_publish',
+                status: 'ok',
+                result: {
+                  status: 'published',
+                  action: 'publish',
+                  delivery: {
+                    profileId: 'sp-chat-static',
+                    profileName: 'Clash Static',
+                    publishVersion: 1,
+                    publishMode: 'sftp_static',
+                    targetFormat: 'clash_mihomo',
+                    maskedUrl: 'https://static.example.com/s/****/clash.yaml',
+                    nodeCount: 2,
+                    verified: true,
+                  },
+                },
+              },
+            ],
+          },
+        ]}
+        streaming={false}
+        locale="en-US"
+        onCopy={vi.fn()}
+        onFork={vi.fn()}
+        onApproveHitl={vi.fn().mockResolvedValue(undefined)}
+        onRejectHitl={vi.fn().mockResolvedValue(undefined)}
+        onRetryHost={vi.fn().mockResolvedValue(undefined)}
+      />,
+    );
+
+    const staticQr = await screen.findByTestId('agent-sub-delivery-qr');
+    expect(staticQr).toHaveAttribute('data-qr-mode', 'clash');
+    expect(screen.getByTestId('agent-sub-qr-mode-clash')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByTestId('agent-sub-qr-mode-url').textContent).toBe('Raw URL');
+    expect(screen.queryByTestId('agent-sub-qr-mode-singbox')).toBeNull();
+    expect(screen.queryByTestId('agent-sub-qr-mode-shadowrocket')).toBeNull();
+    assertStrictAsciiMono(staticView.container);
   });
 
   it('normalizes legacy SSH/SFTP titles, renders a single risk badge on pending L1/L2, and shows inline single-host pill without nested pending matrix noise', () => {

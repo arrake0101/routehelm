@@ -1370,6 +1370,18 @@ export function standaloneExportLocalSubscription(profileId: string): PublishRes
   };
 }
 
+function encodeBase64Utf8Standalone(value: string): string {
+  if (typeof TextEncoder !== 'undefined' && typeof btoa === 'function') {
+    const bytes = new TextEncoder().encode(value);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+  return '';
+}
+
 export function standaloneRevealPublishURL(profileId: string): RevealedPublishURL {
   const st = getState();
   const profile = st.subscriptionProfiles.find((p) => p.id === profileId);
@@ -1379,18 +1391,46 @@ export function standaloneRevealPublishURL(profileId: string): RevealedPublishUR
     token = randomTokenHex(32);
     st.publishTokens.set(profile.id, token);
   }
+  if (profile.publishMode === 'cloudflare_worker') {
+    const subscribeUrl = `${buildCloudflareBaseUrl(profile)}/s/${token}`;
+    const singboxImportUrl = `sing-box://import-remote-profile?url=${encodeURIComponent(`${subscribeUrl}?format=singbox`)}#${encodeURIComponent(profile.name)}`;
+    const clashImportUrl = `clash://install-config?url=${encodeURIComponent(`${subscribeUrl}?format=clash`)}&name=${encodeURIComponent(profile.name)}`;
+    const shadowrocketImportUrl = `shadowrocket://add/sub://${encodeBase64Utf8Standalone(`${subscribeUrl}?format=uri`)}?remark=${encodeURIComponent(profile.name)}`;
+    return {
+      subscribeUrl,
+      singboxImportUrl,
+      clashImportUrl,
+      shadowrocketImportUrl,
+      deployMode: profile.publishMode,
+      targetFormat: profile.targetFormat,
+      profileName: profile.name,
+      fileName: profile.fileSlug,
+      sha256: profile.lastSha256,
+    };
+  }
   const ext = fileExtForFormat(profile.targetFormat);
   const fileName = `${profile.fileSlug}.${ext}`;
-  const subscribeUrl =
-    profile.publishMode === 'cloudflare_worker'
-      ? `${buildCloudflareBaseUrl(profile)}/s/${token}`
-      : `${(profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/${token}/${fileName}`;
-  const singboxImportUrl = `sing-box://import-remote-profile?url=${encodeURIComponent(subscribeUrl)}#${encodeURIComponent(profile.name)}`;
-  const clashImportUrl = `clash://install-config?url=${encodeURIComponent(subscribeUrl)}&name=${encodeURIComponent(profile.name)}`;
+  const subscribeUrl = `${(profile.publicBaseUrl || 'https://sub.example.com').replace(/\/$/, '')}/s/${token}/${fileName}`;
+  const singboxImportUrl =
+    profile.targetFormat === 'clash_mihomo' || profile.targetFormat === 'uri_list'
+      ? ''
+      : `sing-box://import-remote-profile?url=${encodeURIComponent(subscribeUrl)}#${encodeURIComponent(profile.name)}`;
+  const clashImportUrl =
+    profile.targetFormat === 'clash_mihomo'
+      ? `clash://install-config?url=${encodeURIComponent(subscribeUrl)}&name=${encodeURIComponent(profile.name)}`
+      : undefined;
+  const shadowrocketImportUrl =
+    profile.targetFormat === 'uri_list'
+      ? `shadowrocket://add/sub://${encodeBase64Utf8Standalone(subscribeUrl)}?remark=${encodeURIComponent(profile.name)}`
+      : undefined;
   return {
     subscribeUrl,
     singboxImportUrl,
-    clashImportUrl,
+    ...(clashImportUrl ? { clashImportUrl } : {}),
+    ...(shadowrocketImportUrl ? { shadowrocketImportUrl } : {}),
+    deployMode: profile.publishMode,
+    targetFormat: profile.targetFormat,
+    profileName: profile.name,
     fileName,
     sha256: profile.lastSha256,
   };

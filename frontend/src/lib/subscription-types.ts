@@ -386,6 +386,10 @@ export interface RevealedPublishURL {
   subscribeUrl: string;
   singboxImportUrl: string;
   clashImportUrl?: string;
+  shadowrocketImportUrl?: string;
+  deployMode?: PublishMode | string;
+  targetFormat?: TargetFormat | string;
+  profileName?: string;
   fileName: string;
   sha256?: string;
 }

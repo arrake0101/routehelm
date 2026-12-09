@@ -149,6 +149,12 @@ func TestBlock45_SubAgentContextRef_AssemblyHITLPreview_AndSanitizedDelivery(t *
 	if delivery["profileId"] != "sp_cf_unified" || delivery["verified"] != true || intFromMap(delivery, "nodeCount") != 4 {
 		t.Fatalf("unexpected delivery metadata: %+v", delivery)
 	}
+	if delivery["deployMode"] != delivery["publishMode"] {
+		t.Fatalf("expected deployMode to match publishMode in delivery: %+v", delivery)
+	}
+	if _, hasTargetFormat := delivery["targetFormat"]; !hasTargetFormat {
+		t.Fatalf("expected targetFormat field in delivery: %+v", delivery)
+	}
 }
 
 func TestBlock45_CloudflareSkillSyncAndPrefilledURL(t *testing.T) {

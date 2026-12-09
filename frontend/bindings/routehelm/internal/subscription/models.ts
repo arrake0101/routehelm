@@ -200,6 +200,10 @@ export interface RevealedPublishURL {
     "subscribeUrl": string;
     "singboxImportUrl": string;
     "clashImportUrl"?: string;
+    "shadowrocketImportUrl"?: string;
+    "deployMode"?: string;
+    "targetFormat"?: string;
+    "profileName"?: string;
     "fileName": string;
     "sha256"?: string;
 }

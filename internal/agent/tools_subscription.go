@@ -1567,12 +1567,16 @@ func buildSanitizedSubDelivery(fallbackProfileID string, res map[string]any) map
 	}
 	verifyStatus := strings.ToLower(strings.TrimSpace(stringArg(res, "verifyStatus")))
 	verified := verifyStatus == "verified" || verifyStatus == "exported"
+	publishMode := stringArg(profMap, "publishMode")
+	targetFormat := stringArg(profMap, "targetFormat")
 
 	return map[string]any{
 		"profileId":      nonEmptyStr(stringArg(profMap, "id"), fallbackProfileID),
 		"profileName":    stringArg(profMap, "name"),
 		"publishVersion": intFromMap(profMap, "publishVersion"),
-		"publishMode":    stringArg(profMap, "publishMode"),
+		"publishMode":    publishMode,
+		"deployMode":     publishMode,
+		"targetFormat":   targetFormat,
 		"maskedUrl":      stringArg(res, "maskedUrl"),
 		"nodeCount":      nodeCount,
 		"verified":       verified,

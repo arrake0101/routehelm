@@ -69,6 +69,14 @@ import {
   type TargetFormat,
 } from '@/lib/subscription-types';
 import { localizeTierLabel, protocolDisplay } from './NodesPoolTab';
+import { SubscriptionQrModeSwitcher } from './SubscriptionQrModeSwitcher';
+import {
+  buildSubscriptionQrOptions,
+  readStoredQrMode,
+  resolveDefaultQrMode,
+  writeStoredQrMode,
+  type SubscriptionQrMode,
+} from './subscriptionQrHelper';
 
 const HOST_NONE = '__none__';
 const SELECTABLE_TIERS: NodeTier[] = ['strict', 'quality', 'proxy', 'download'];
@@ -248,9 +256,15 @@ export function PublishTab({
   const [preview, setPreview] = useState<CompilePreviewResult | null>(null);
   const [connectivity, setConnectivity] = useState<ProfileConnectivityResult | null>(null);
   const [revealed, setRevealed] = useState<RevealedPublishURL | null>(null);
+  const [revealLoading, setRevealLoading] = useState(false);
   const [qrSvgDataUri, setQrSvgDataUri] = useState('');
   const [qrLoading, setQrLoading] = useState(false);
-  const [copiedWhich, setCopiedWhich] = useState<'url' | 'singbox' | 'clash' | null>(null);
+  const [manualQrMode, setManualQrMode] = useState<SubscriptionQrMode | null>(() =>
+    readStoredQrMode(),
+  );
+  const [copiedWhich, setCopiedWhich] = useState<
+    'url' | 'singbox' | 'clash' | 'shadowrocket' | null
+  >(null);
 
   // Confirm dialogs
   const [initHostProbe, setInitHostProbe] = useState<PublishHostProbeResult | null>(null);
@@ -327,33 +341,95 @@ export function PublishTab({
       (draft.publishMode === 'cloudflare_worker' || draft.publishMode === 'sftp_static'),
   );
 
-  // Automatically reveal & render scannable SVG QR directly whenever a profile is published
   useEffect(() => {
     if (!isPublishedDeliverable || !draft) {
       setRevealed(null);
+      setRevealLoading(false);
+      setQrSvgDataUri('');
+      setQrLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setRevealLoading(true);
+    void onRevealRef
+      .current(draft.id)
+      .then((data) => {
+        if (!cancelled) {
+          setRevealed(data);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRevealed(null);
+          setQrSvgDataUri('');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRevealLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isPublishedDeliverable,
+    draft?.id,
+    draft?.lastPublishedAt,
+    draft?.lastSha256,
+    draft?.publishMode,
+    draft?.publishVersion,
+    draft?.publicBaseUrl,
+    draft?.cloudflareCustomDomain,
+    draft?.targetFormat,
+    draft?.name,
+  ]);
+
+  const qrOptions = useMemo(
+    () =>
+      revealed
+        ? buildSubscriptionQrOptions({
+            subscribeUrl: revealed.subscribeUrl,
+            singboxImportUrl: revealed.singboxImportUrl,
+            clashImportUrl: revealed.clashImportUrl,
+            shadowrocketImportUrl: revealed.shadowrocketImportUrl,
+            deployMode: draft?.publishMode ?? revealed.deployMode,
+            targetFormat: draft?.targetFormat ?? revealed.targetFormat,
+            profileName: draft?.name || revealed.profileName,
+          })
+        : [],
+    [
+      revealed,
+      draft?.publishMode,
+      draft?.targetFormat,
+      draft?.name,
+    ],
+  );
+
+  const availableQrModes = useMemo(() => qrOptions.map((o) => o.mode), [qrOptions]);
+  const activeQrMode = useMemo(() => {
+    if (manualQrMode && availableQrModes.includes(manualQrMode)) {
+      return manualQrMode;
+    }
+    return resolveDefaultQrMode(draft?.targetFormat ?? revealed?.targetFormat, availableQrModes);
+  }, [manualQrMode, availableQrModes, draft?.targetFormat, revealed?.targetFormat]);
+
+  const activeQrOption = useMemo(
+    () => qrOptions.find((o) => o.mode === activeQrMode) ?? qrOptions[0] ?? null,
+    [qrOptions, activeQrMode],
+  );
+
+  useEffect(() => {
+    const qrTarget = activeQrOption?.payload ?? '';
+    if (!isPublishedDeliverable || !qrTarget) {
       setQrSvgDataUri('');
       setQrLoading(false);
       return;
     }
     let cancelled = false;
     setQrLoading(true);
-    void onRevealRef
-      .current(draft.id)
-      .then(async (data) => {
-        if (cancelled) return;
-        setRevealed(data);
-        const qrTarget =
-          draft.publishMode === 'cloudflare_worker'
-            ? data.subscribeUrl
-            : draft.targetFormat === 'clash_mihomo'
-              ? data.clashImportUrl ||
-                `clash://install-config?url=${encodeURIComponent(data.subscribeUrl)}&name=${encodeURIComponent(draft.name || 'RouteHelm')}`
-              : data.singboxImportUrl || data.subscribeUrl;
-        if (!qrTarget) {
-          setQrSvgDataUri('');
-          return;
-        }
-        const mod = await import('qrcode');
+    void import('qrcode')
+      .then(async (mod) => {
         const qr = mod.default ?? mod;
         const svg = await qr.toString(qrTarget, {
           type: 'svg',
@@ -379,18 +455,12 @@ export function PublishTab({
     return () => {
       cancelled = true;
     };
-  }, [
-    isPublishedDeliverable,
-    draft?.id,
-    draft?.lastPublishedAt,
-    draft?.lastSha256,
-    draft?.publishMode,
-    draft?.publishVersion,
-    draft?.publicBaseUrl,
-    draft?.cloudflareCustomDomain,
-    draft?.targetFormat,
-    draft?.name,
-  ]);
+  }, [isPublishedDeliverable, activeQrOption?.payload]);
+
+  const handleSelectQrMode = (mode: SubscriptionQrMode) => {
+    setManualQrMode(mode);
+    writeStoredQrMode(mode);
+  };
 
   const assembly = useMemo(
     () => (draft ? computeNodeAssembly(nodes, draft.nodeFilter) : null),
@@ -678,18 +748,28 @@ export function PublishTab({
     }
   };
 
-  const handleCopyUrl = async (kind: 'url' | 'singbox' | 'clash') => {
+  const handleCopyUrl = async (kind: 'url' | 'singbox' | 'clash' | 'shadowrocket') => {
     const data = await ensureRevealed();
     if (!data) return;
-    const clashUrl =
-      data.clashImportUrl ||
-      `clash://install-config?url=${encodeURIComponent(data.subscribeUrl)}&name=${encodeURIComponent(draft?.name || 'RouteHelm')}`;
+    const opts = buildSubscriptionQrOptions({
+      subscribeUrl: data.subscribeUrl,
+      singboxImportUrl: data.singboxImportUrl,
+      clashImportUrl: data.clashImportUrl,
+      shadowrocketImportUrl: data.shadowrocketImportUrl,
+      deployMode: draft?.publishMode ?? data.deployMode,
+      targetFormat: draft?.targetFormat ?? data.targetFormat,
+      profileName: draft?.name || data.profileName,
+    });
+    const matched = opts.find((o) => o.mode === kind);
     const value =
-      kind === 'singbox'
-        ? data.singboxImportUrl
-        : kind === 'clash'
-          ? clashUrl
-          : data.subscribeUrl;
+      kind === 'url'
+        ? data.subscribeUrl
+        : matched?.payload ||
+          (kind === 'singbox'
+            ? data.singboxImportUrl
+            : kind === 'clash'
+              ? data.clashImportUrl || data.subscribeUrl
+              : data.shadowrocketImportUrl || data.subscribeUrl);
     await copyTextSafe(value);
     setCopiedWhich(kind);
     window.setTimeout(() => setCopiedWhich(null), 1600);
@@ -1833,8 +1913,7 @@ export function PublishTab({
                           className="flex flex-wrap items-start gap-4 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/70 p-3"
                           data-testid="sub-offline-qr-panel"
                         >
-                          {/* Direct Scannable SVG QR + Copy Link right underneath */}
-                          <div className="flex shrink-0 flex-col items-center gap-2">
+                          <div className="flex w-[176px] shrink-0 flex-col items-center gap-2">
                             <div className="flex h-[168px] w-[168px] items-center justify-center rounded-[var(--rh-radius-sm)] bg-white p-1.5 shadow-xs">
                               {qrSvgDataUri ? (
                                 <img
@@ -1843,14 +1922,24 @@ export function PublishTab({
                                   width={156}
                                   height={156}
                                   data-testid="sub-offline-qr-img"
+                                  data-qr-mode={activeQrMode}
                                   className="block h-[156px] w-[156px]"
                                 />
-                              ) : qrLoading ? (
+                              ) : qrLoading || revealLoading ? (
                                 <Loader2 className="h-5 w-5 animate-spin text-[var(--rh-text-muted)]" />
                               ) : (
                                 <span className="text-[11px] text-[var(--rh-text-muted)]">--</span>
                               )}
                             </div>
+
+                            <SubscriptionQrModeSwitcher
+                              locale={locale}
+                              options={qrOptions}
+                              activeMode={activeQrMode}
+                              onSelect={handleSelectQrMode}
+                              testIdPrefix="sub-qr-mode"
+                              className="w-full"
+                            />
 
                             <Button
                               type="button"
@@ -1910,6 +1999,24 @@ export function PublishTab({
                                     {copiedWhich === 'clash'
                                       ? t('sub.publish.copiedBtn')
                                       : t('sub.publish.copyClashBtn')}
+                                  </Button>
+                                ) : draft.targetFormat === 'uri_list' ? (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={Boolean(busyAction)}
+                                    data-testid="sub-copy-shadowrocket-btn"
+                                    onClick={() => void handleCopyUrl('shadowrocket')}
+                                  >
+                                    {copiedWhich === 'shadowrocket' ? (
+                                      <CheckIcon className="h-3 w-3 text-[var(--rh-success)]" />
+                                    ) : (
+                                      <CopyIcon className="h-3 w-3" />
+                                    )}
+                                    {copiedWhich === 'shadowrocket'
+                                      ? t('sub.publish.copiedBtn')
+                                      : t('sub.publish.copyShadowrocketBtn')}
                                   </Button>
                                 ) : (
                                   <Button
