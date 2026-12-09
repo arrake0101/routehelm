@@ -172,7 +172,7 @@ func Open(db *sql.DB, masterKeyPath string) (*Vault, error) {
 		return nil, err
 	}
 	defer zeroBytes(masterKey)
-	return OpenWithKey(db, masterKey)
+	return openWithKey(db, masterKey, false)
 }
 
 func loadOrRecoverMasterKey(db *sql.DB, masterKeyPath string) ([]byte, error) {
@@ -271,14 +271,20 @@ func dbCanDecryptWithKey(db *sql.DB, key []byte) bool {
 
 // OpenWithKey creates a Vault using an explicit 32-byte AES-256 master key.
 func OpenWithKey(db *sql.DB, key32 []byte) (*Vault, error) {
+	return openWithKey(db, key32, true)
+}
+
+func openWithKey(db *sql.DB, key32 []byte, ensureSchema bool) (*Vault, error) {
 	if db == nil {
 		return nil, errors.New("vault db cannot be nil")
 	}
 	if len(key32) != 32 {
 		return nil, fmt.Errorf("master key must be 32 bytes, got %d", len(key32))
 	}
-	if err := EnsureSchema(db); err != nil {
-		return nil, fmt.Errorf("ensure vault schema: %w", err)
+	if ensureSchema {
+		if err := EnsureSchema(db); err != nil {
+			return nil, fmt.Errorf("ensure vault schema: %w", err)
+		}
 	}
 	keyCopy := make([]byte, 32)
 	copy(keyCopy, key32)

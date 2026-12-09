@@ -212,6 +212,33 @@ func (e *Engine) Catalog(locale string) map[string]string {
 	return merged
 }
 
+// Lookup returns the localized string for key without copying the full catalog map.
+// Returns ("", false) when the key is missing or empty.
+func (e *Engine) Lookup(locale, key string) (string, bool) {
+	if strings.HasPrefix(key, "_meta.") {
+		return "", false
+	}
+	e.mu.RLock()
+	resolved := e.matchLocaleLocked(locale)
+	val := ""
+	if ext, ok := e.external[resolved]; ok {
+		val = ext[key]
+	}
+	if val == "" {
+		if b, ok := e.builtin[resolved]; ok {
+			val = b[key]
+		}
+	}
+	if val == "" {
+		val = e.builtin["en-US"][key]
+	}
+	e.mu.RUnlock()
+	if val == "" {
+		return "", false
+	}
+	return val, true
+}
+
 func (e *Engine) T(locale, key string, vars ...map[string]any) string {
 	e.mu.RLock()
 	resolved := e.matchLocaleLocked(locale)

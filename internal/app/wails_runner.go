@@ -170,62 +170,67 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		}
 	}
 	if deps != nil && deps.I18n != nil {
-		cat := deps.I18n.Catalog(locale)
-		if v := strings.TrimSpace(cat["core.tray.openWindow"]); v != "" {
+		lookup := func(key string) string {
+			if v, ok := deps.I18n.Lookup(locale, key); ok {
+				return strings.TrimSpace(v)
+			}
+			return ""
+		}
+		if v := lookup("core.tray.openWindow"); v != "" {
 			labels.OpenWindow = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyRunning"]); v != "" {
+		if v := lookup("core.tray.proxyRunning"); v != "" {
 			labels.ProxyRunning = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyStopped"]); v != "" {
+		if v := lookup("core.tray.proxyStopped"); v != "" {
 			labels.ProxyStopped = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyStart"]); v != "" {
+		if v := lookup("core.tray.proxyStart"); v != "" {
 			labels.ProxyStart = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyStop"]); v != "" {
+		if v := lookup("core.tray.proxyStop"); v != "" {
 			labels.ProxyStop = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.systemProxy"]); v != "" {
+		if v := lookup("core.tray.systemProxy"); v != "" {
 			labels.SystemProxy = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.systemProxyOn"]); v != "" {
+		if v := lookup("core.tray.systemProxyOn"); v != "" {
 			labels.SystemProxyOn = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.systemProxyOff"]); v != "" {
+		if v := lookup("core.tray.systemProxyOff"); v != "" {
 			labels.SystemProxyOff = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunMode"]); v != "" {
+		if v := lookup("core.tray.tunMode"); v != "" {
 			labels.TunMode = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunOn"]); v != "" {
+		if v := lookup("core.tray.tunOn"); v != "" {
 			labels.TunOn = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunOff"]); v != "" {
+		if v := lookup("core.tray.tunOff"); v != "" {
 			labels.TunOff = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunPending"]); v != "" {
+		if v := lookup("core.tray.tunPending"); v != "" {
 			labels.TunPending = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.serviceReady"]); v != "" {
+		if v := lookup("core.tray.serviceReady"); v != "" {
 			labels.ServiceReady = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.serviceTag"]); v != "" {
+		if v := lookup("core.tray.serviceTag"); v != "" {
 			labels.ServiceTag = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.routingMode"]); v != "" {
+		if v := lookup("core.tray.routingMode"); v != "" {
 			labels.RoutingMode = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.modeRule"]); v != "" {
+		if v := lookup("core.tray.modeRule"); v != "" {
 			labels.ModeRule = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.modeGlobal"]); v != "" {
+		if v := lookup("core.tray.modeGlobal"); v != "" {
 			labels.ModeGlobal = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.modeDirect"]); v != "" {
+		if v := lookup("core.tray.modeDirect"); v != "" {
 			labels.ModeDirect = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.quit"]); v != "" {
+		if v := lookup("core.tray.quit"); v != "" {
 			labels.Quit = v
 		}
 	}

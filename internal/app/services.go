@@ -602,11 +602,31 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.ProxySvc.startAutoRestoreIfConfigured()
 	d.ProxySvc.startRemoteProfileAutoUpdater()
 
-	// Run bounded SQLite retention pruning on startup (non-blocking) and daily thereafter.
+	// Defer bounded SQLite retention pruning past cold startup (45s) so it never competes
+	// with initial UI reads or smoke-exit, and gate by a 24h app_kv timestamp.
 	d.goBackground(func(bgCtx context.Context) {
-		if d.Store != nil {
-			_, _ = d.Store.PruneRetention(bgCtx)
+		const pruneKVKey = "retention_last_pruned_at"
+		runIfDue := func() {
+			if d.Store == nil {
+				return
+			}
+			if raw, err := d.Store.GetKV(bgCtx, pruneKVKey); err == nil && raw != "" {
+				if ts, perr := time.Parse(time.RFC3339, strings.TrimSpace(raw)); perr == nil && time.Since(ts) < 24*time.Hour {
+					return
+				}
+			}
+			if _, err := d.Store.PruneRetention(bgCtx); err == nil {
+				_ = d.Store.SetKV(bgCtx, pruneKVKey, time.Now().UTC().Format(time.RFC3339))
+			}
 		}
+		startupDelay := time.NewTimer(45 * time.Second)
+		select {
+		case <-bgCtx.Done():
+			startupDelay.Stop()
+			return
+		case <-startupDelay.C:
+		}
+		runIfDue()
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -614,9 +634,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			case <-bgCtx.Done():
 				return
 			case <-ticker.C:
-				if d.Store != nil {
-					_, _ = d.Store.PruneRetention(bgCtx)
-				}
+				runIfDue()
 			}
 		}
 	})
