@@ -448,9 +448,6 @@ jobs:
             rm -rf "$APP_PATH"
             mkdir -p "$APP_PATH/Contents/MacOS/bin" "$APP_PATH/Contents/Resources"
             cp build/darwin/icons.icns "$APP_PATH/Contents/Resources/"
-            if [ -f build/darwin/Assets.car ]; then
-              cp build/darwin/Assets.car "$APP_PATH/Contents/Resources/"
-            fi
             cp "${OUT_DIR}/routehelm" "$APP_PATH/Contents/MacOS/routehelm"
             chmod 0755 "$APP_PATH/Contents/MacOS/routehelm"
             cp "${OUT_DIR}/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/sing-box"
