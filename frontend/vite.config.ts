@@ -861,6 +861,22 @@ function cfsmPreviewPlugin(): Plugin {
   };
 }
 
+const EMBED_SKIP_STANDALONE_RE = /^frontend\/dist\/assets\/standalone-[^/]+\.js$/;
+
+function isStandaloneOnlySourceId(id: string): boolean {
+  const norm = id.replace(/\\/g, '/');
+  return (
+    norm.includes('/src/lib/standalone/') ||
+    norm.endsWith('/src/lib/standalone-bridge-state.ts') ||
+    norm.endsWith('/src/lib/standalone-runtime.ts') ||
+    norm.endsWith('/src/lib/proxy-standalone.ts') ||
+    norm.endsWith('/src/lib/probe-standalone.ts') ||
+    norm.endsWith('/src/lib/subscription-standalone.ts') ||
+    norm.endsWith('/src/lib/speedtest-standalone.ts') ||
+    norm.endsWith('/src/lib/bridge/setup-helpers.ts')
+  );
+}
+
 function emitPackedEmbedBundlePlugin(): Plugin {
   const LZMA1_DICT_BYTES = 3 * 1024 * 1024;
   const compressPackedBundle = (raw: Buffer): Buffer => {
@@ -914,6 +930,32 @@ function emitPackedEmbedBundlePlugin(): Plugin {
     configResolved(config) {
       isProd = config.mode === 'production';
     },
+    generateBundle(_options, bundle) {
+      if (!isProd) return;
+      const standaloneChunks = new Set<string>();
+      for (const [fileName, out] of Object.entries(bundle)) {
+        if (out.type === 'chunk' && /^assets\/standalone-[^/]+\.js$/.test(fileName)) {
+          standaloneChunks.add(fileName);
+        }
+      }
+      for (const [fileName, out] of Object.entries(bundle)) {
+        if (out.type !== 'chunk' || standaloneChunks.has(fileName)) continue;
+        for (const imp of out.imports) {
+          if (standaloneChunks.has(imp)) {
+            this.error(
+              `Embedded production chunk "${fileName}" statically imports standalone-only chunk "${imp}"`,
+            );
+          }
+        }
+        for (const modId of Object.keys(out.modules)) {
+          if (isStandaloneOnlySourceId(modId)) {
+            this.error(
+              `Standalone-only module "${modId}" leaked into embedded production chunk "${fileName}"`,
+            );
+          }
+        }
+      }
+    },
     closeBundle() {
       if (!isProd) return;
       const distDir = path.resolve(__dirname, 'dist');
@@ -925,6 +967,7 @@ function emitPackedEmbedBundlePlugin(): Plugin {
           if (ent.isDirectory()) walk(full);
           else {
             const rel = 'frontend/dist/' + path.relative(distDir, full).replace(/\\/g, '/');
+            if (EMBED_SKIP_STANDALONE_RE.test(rel)) continue;
             entries.push({ rel, data: fs.readFileSync(full) });
           }
         }
@@ -996,6 +1039,15 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
+        chunkFileNames(chunkInfo) {
+          if (
+            chunkInfo.moduleIds.length > 0 &&
+            chunkInfo.moduleIds.every(isStandaloneOnlySourceId)
+          ) {
+            return 'assets/standalone-[name]-[hash].js';
+          }
+          return 'assets/[name]-[hash].js';
+        },
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
           if (norm.endsWith('/src/lib/locales/zh-CN.ts')) {
