@@ -1,8 +1,9 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { ProxyApi, type ProxyTrafficSample } from '@/lib/bridge';
+import { FlowWorkspace } from '@/features/flow/FlowWorkspace';
+import { FlowApi, ProxyApi, type ProxyTrafficSample, type RunFlowResponse } from '@/lib/bridge';
 import * as i18nMod from '@/lib/i18n';
 import { resetStandaloneProxyApi } from '@/lib/proxy-standalone';
 import {
@@ -86,5 +87,82 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
     expect(activeHookRenders).toBe(activeRendersBefore);
     // useProxyStatus DID update for each traffic tick
     expect(statusHookRenders).toBeGreaterThanOrEqual(statusRendersBefore + 10);
+  });
+
+  it('R3: isolates FlowWorkspace 100ms elapsed clock in leaf components with 0 root re-renders and pauses when hidden', async () => {
+    let resolveRun!: (resp: RunFlowResponse) => void;
+    vi.spyOn(FlowApi, 'runFlow').mockImplementation(
+      () =>
+        new Promise<RunFlowResponse>((resolve) => {
+          resolveRun = resolve;
+        }),
+    );
+
+    render(<FlowWorkspace locale="en-US" onAskAgent={vi.fn()} />);
+
+    await screen.findByTestId('flow-run-btn');
+    await screen.findByTestId('flow-host-select');
+    await waitFor(() => {
+      expect((screen.getByTestId('flow-host-select') as HTMLSelectElement).value).not.toBe('');
+    });
+
+    vi.useFakeTimers();
+    const baseTime = new Date('2026-12-10T00:00:00Z').getTime();
+    vi.setSystemTime(baseTime);
+
+    fireEvent.click(screen.getByTestId('flow-run-btn'));
+    expect(screen.getByTestId('flow-total-elapsed').textContent).toBe('0.0s');
+
+    const rootRenderSpy = vi.spyOn(i18nMod, 'translateWithFallback');
+
+    // Advance 10 x 100ms ticks -> clock updates to 1.0s with 0 FlowWorkspace root renders
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId('flow-total-elapsed').textContent).toBe('1.0s');
+    const rootRendersDuringTicks = rootRenderSpy.mock.calls.filter(
+      (call) => call[1] === 'flow.runbook.policyLabel',
+    ).length;
+    expect(rootRendersDuringTicks).toBe(0);
+
+    // Hide window -> 100ms timer pauses completely (text stays 1.0s)
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    act(() => {
+      vi.advanceTimersByTime(1500);
+    });
+    expect(screen.getByTestId('flow-total-elapsed').textContent).toBe('1.0s');
+
+    // Show window -> clock immediately re-syncs to wall-clock elapsed (2.5s) with 0 root renders
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(screen.getByTestId('flow-total-elapsed').textContent).toBe('2.5s');
+    const rootRendersAfterWake = rootRenderSpy.mock.calls.filter(
+      (call) => call[1] === 'flow.runbook.policyLabel',
+    ).length;
+    expect(rootRendersAfterWake).toBe(0);
+
+    // Cleanly settle the pending run promise before unmount
+    await act(async () => {
+      resolveRun({
+        run: {
+          id: 'run-r3',
+          slug: 'vps-onboarding',
+          status: 'passed',
+          summary: 'done',
+          hostIds: [],
+          startedAt: new Date(baseTime).toISOString(),
+          finishedAt: new Date(baseTime + 2500).toISOString(),
+          durationMs: 2500,
+        },
+        steps: [],
+        artifacts: [],
+      } as unknown as RunFlowResponse);
+      await Promise.resolve();
+    });
   });
 });
