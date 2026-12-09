@@ -166,8 +166,149 @@ function sanitizeCfsmRelPath(relPath: string): string | null {
 function unpackCfsmRhpk(bundlePath: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   if (!fs.existsSync(bundlePath)) return files;
-  const gz = fs.readFileSync(bundlePath);
-  const data = zlib.gunzipSync(gz);
+  const rawBuf = fs.readFileSync(bundlePath);
+
+  // Format 1: indexed RHP2 (content-addressed dedup + per-theme LZMA1/RAW/GZIP chunks).
+  if (rawBuf.length >= 12 && rawBuf.subarray(0, 4).toString('ascii') === 'RHP2') {
+    const chunkCount = rawBuf.readUInt32BE(4);
+    const entryCount = rawBuf.readUInt32BE(8);
+    let pos = 12;
+    if (pos + chunkCount * 13 > rawBuf.length) return files;
+
+    const chunks: Array<{ codec: number; dataOffset: number; compLen: number; rawLen: number }> = [];
+    for (let i = 0; i < chunkCount; i++) {
+      chunks.push({
+        codec: rawBuf.readUInt8(pos),
+        dataOffset: rawBuf.readUInt32BE(pos + 1),
+        compLen: rawBuf.readUInt32BE(pos + 5),
+        rawLen: rawBuf.readUInt32BE(pos + 9),
+      });
+      pos += 13;
+    }
+
+    const rawEntries: Array<{ name: string; chunkIdx: number; blobOffset: number; blobLen: number }> = [];
+    for (let i = 0; i < entryCount; i++) {
+      if (pos + 2 > rawBuf.length) return files;
+      const pathLen = rawBuf.readUInt16BE(pos);
+      pos += 2;
+      if (pos + pathLen + 12 > rawBuf.length) return files;
+      const name = rawBuf.subarray(pos, pos + pathLen).toString('utf8');
+      pos += pathLen;
+      const chunkIdx = rawBuf.readUInt32BE(pos);
+      const blobOffset = rawBuf.readUInt32BE(pos + 4);
+      const blobLen = rawBuf.readUInt32BE(pos + 8);
+      pos += 12;
+      rawEntries.push({ name, chunkIdx, blobOffset, blobLen });
+    }
+
+    const decodedChunks: Array<Buffer | null> = new Array(chunkCount).fill(null);
+    const lzmaIndices: number[] = [];
+    for (let i = 0; i < chunkCount; i++) {
+      const ch = chunks[i];
+      if (ch.dataOffset + ch.compLen > rawBuf.length) return files;
+      const slice = rawBuf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+      if (ch.codec === 0) {
+        decodedChunks[i] = slice;
+      } else if (ch.codec === 2) {
+        decodedChunks[i] = zlib.gunzipSync(slice);
+      } else if (ch.codec === 1) {
+        lzmaIndices.push(i);
+      }
+    }
+
+    if (lzmaIndices.length > 0) {
+      const maxBuffer = 64 * 1024 * 1024;
+      const reqParts: Buffer[] = [Buffer.allocUnsafe(4)];
+      reqParts[0].writeUInt32BE(lzmaIndices.length, 0);
+      for (const idx of lzmaIndices) {
+        const ch = chunks[idx];
+        const slice = rawBuf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+        const lenBuf = Buffer.allocUnsafe(4);
+        lenBuf.writeUInt32BE(slice.length, 0);
+        reqParts.push(lenBuf, slice);
+      }
+      const reqPayload = Buffer.concat(reqParts);
+      const pyCode = [
+        'import lzma, struct, sys',
+        'data = sys.stdin.buffer.read()',
+        'pos = 0',
+        'count = struct.unpack_from(">I", data, pos)[0]; pos += 4',
+        'out = [struct.pack(">I", count)]',
+        'for _ in range(count):',
+        '    n = struct.unpack_from(">I", data, pos)[0]; pos += 4',
+        '    dec = lzma.decompress(data[pos:pos+n], format=lzma.FORMAT_ALONE); pos += n',
+        '    out.append(struct.pack(">I", len(dec)))',
+        '    out.append(dec)',
+        'sys.stdout.buffer.write(b"".join(out))',
+      ].join('\n');
+
+      let batchDecoded = false;
+      for (const py of ['python3', 'python']) {
+        const res = spawnSync(py, ['-c', pyCode], { input: reqPayload, maxBuffer });
+        if (res.status === 0 && Buffer.isBuffer(res.stdout) && res.stdout.length >= 4) {
+          const outBuf = res.stdout;
+          let oPos = 0;
+          const cnt = outBuf.readUInt32BE(oPos);
+          oPos += 4;
+          if (cnt === lzmaIndices.length) {
+            let ok = true;
+            for (let k = 0; k < cnt; k++) {
+              if (oPos + 4 > outBuf.length) {
+                ok = false;
+                break;
+              }
+              const n = outBuf.readUInt32BE(oPos);
+              oPos += 4;
+              if (oPos + n > outBuf.length) {
+                ok = false;
+                break;
+              }
+              decodedChunks[lzmaIndices[k]] = outBuf.subarray(oPos, oPos + n);
+              oPos += n;
+            }
+            if (ok && oPos === outBuf.length) {
+              batchDecoded = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!batchDecoded) {
+        const xzBins =
+          process.platform === 'win32'
+            ? ['xz', 'C:\\Program Files\\Git\\usr\\bin\\xz.exe']
+            : ['xz'];
+        for (const idx of lzmaIndices) {
+          const ch = chunks[idx];
+          const slice = rawBuf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+          for (const bin of xzBins) {
+            const res = spawnSync(bin, ['--format=lzma', '-dc'], { input: slice, maxBuffer });
+            if (res.status === 0 && Buffer.isBuffer(res.stdout)) {
+              decodedChunks[idx] = res.stdout;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    for (const e of rawEntries) {
+      const chBuf = decodedChunks[e.chunkIdx];
+      if (!chBuf || e.blobOffset + e.blobLen > chBuf.length) continue;
+      const clean = sanitizeCfsmRelPath(e.name);
+      if (clean) {
+        files.set(clean, chBuf.subarray(e.blobOffset, e.blobOffset + e.blobLen));
+      }
+    }
+    return files;
+  }
+
+  // Format 2: legacy gzip RHPK fallback.
+  if (rawBuf.length < 2 || rawBuf[0] !== 0x1f || rawBuf[1] !== 0x8b) {
+    return files;
+  }
+  const data = zlib.gunzipSync(rawBuf);
   if (data.length < 4 || data.subarray(0, 4).toString('ascii') !== 'RHPK') {
     return files;
   }

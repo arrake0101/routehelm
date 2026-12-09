@@ -124,8 +124,8 @@
       "official": false,
       "themeUrl": "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build",
       "previewUrl": "https://raw.githubusercontent.com/akasls/Horizon-CF-Server-Monitor/main/docs/preview.png",
-      "fileCount": 6,
-      "rawBytes": 283604
+      "fileCount": 4,
+      "rawBytes": 143540
     },
     {
       "id": "junimo",
@@ -372,8 +372,8 @@
       "official": false,
       "themeUrl": "https://github.com/G1oow/CFSM-Theme-LuminaLite/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/G1oow/CFSM-Theme-LuminaLite/main/docs/preview.png",
-      "fileCount": 25,
-      "rawBytes": 1815990
+      "fileCount": 24,
+      "rawBytes": 1472061
     },
     {
       "id": "stardew-monitor",

@@ -219,11 +219,6 @@ func NewCFSMLocalServer(cfg CFSMLocalServerConfig) *CFSMLocalServer {
 	if s.hub != nil {
 		s.unsubCloudTheme = s.hub.SubscribeCloudTheme(s.onCloudThemeChanged)
 	}
-	// Warm up the compressed embedded CFSM asset pack in the background during startup so the
-	// first Monitoring Dashboard render never pays the ~500ms gzip unpack stall on the critical path.
-	go func() {
-		_, _, _ = cfsmassets.OpenThemeFile("official-default", "index.html")
-	}()
 	return s
 }
 

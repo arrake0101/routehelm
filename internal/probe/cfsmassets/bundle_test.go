@@ -2,9 +2,12 @@ package cfsmassets
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/binary"
 	"encoding/json"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -240,5 +243,118 @@ func TestThirdPartyNoticesPresent(t *testing.T) {
 		if !strings.Contains(txt, entry.Repo) {
 			t.Errorf("THIRD_PARTY_NOTICES.txt missing attribution for %s (%s)", entry.ID, entry.Repo)
 		}
+	}
+}
+
+func TestRHP2LazyPerChunkDecodingAndDedup(t *testing.T) {
+	store, err := parseBundleStore(embeddedBundle)
+	if err != nil {
+		t.Fatalf("parseBundleStore: %v", err)
+	}
+	if store.legacyFiles != nil {
+		t.Fatalf("expected embedded bundle to use indexed RHP2 format, got legacy RHPK")
+	}
+	if got := store.decodedChunkCount(); got != 0 {
+		t.Fatalf("expected 0 decoded chunks after index parse, got %d", got)
+	}
+
+	// Opening official-default/index.html must decode ONLY its single tiny chunk.
+	html, ok := store.readFile("themes/official-default/index.html")
+	if !ok || len(html) == 0 {
+		t.Fatalf("readFile(themes/official-default/index.html) failed")
+	}
+	if got := store.decodedChunkCount(); got != 1 {
+		t.Fatalf("expected exactly 1 decoded chunk after opening official-default/index.html, got %d", got)
+	}
+
+	// Opening a deduplicated Inter woff2 (stored RAW) must decode 0 additional compressed chunks,
+	// and all 5 theme copies must point to the exact same (chunkIdx, blobOff, blobLen).
+	fontPaths := []string{
+		"themes/anotherluminaplus/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+		"themes/junimo/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+		"themes/luminalite/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+		"themes/luminaplus/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+		"themes/sao/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+	}
+	firstLoc, ok := store.entries[fontPaths[0]]
+	if !ok {
+		t.Fatalf("missing expected font entry %s", fontPaths[0])
+	}
+	firstBytes, ok := store.readFile(fontPaths[0])
+	if !ok || len(firstBytes) == 0 {
+		t.Fatalf("readFile(%s) failed", fontPaths[0])
+	}
+	for _, p := range fontPaths[1:] {
+		loc, ok := store.entries[p]
+		if !ok {
+			t.Fatalf("missing deduplicated font entry %s", p)
+		}
+		if loc != firstLoc {
+			t.Fatalf("expected %s to share content-addressed blob %+v, got %+v", p, firstLoc, loc)
+		}
+		gotBytes, ok := store.readFile(p)
+		if !ok || !bytes.Equal(gotBytes, firstBytes) {
+			t.Fatalf("content mismatch for deduplicated font %s", p)
+		}
+	}
+	if got := store.decodedChunkCount(); got != 1 {
+		t.Fatalf("expected RAW woff2 reads not to decode compressed chunks, decoded=%d", got)
+	}
+
+	// Deduplicated compressible JS must also share the same content-addressed entry.
+	r1, ok1 := store.entries["themes/anotherluminaplus/assets/react-CXxcg5zG.js"]
+	r2, ok2 := store.entries["themes/luminalite/assets/react-CXxcg5zG.js"]
+	if !ok1 || !ok2 || r1 != r2 {
+		t.Fatalf("expected react-CXxcg5zG.js to be deduplicated: ok=(%v,%v) loc=(%+v,%+v)", ok1, ok2, r1, r2)
+	}
+
+	// Concurrent reads across multiple themes must be race-free.
+	var wg sync.WaitGroup
+	for _, id := range []string{"official-default", "emerald", "horizon", "crt", "win2000"} {
+		themeID := id
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				if data, ok := store.readFile("themes/" + themeID + "/index.html"); !ok || len(data) == 0 {
+					t.Errorf("concurrent read failed for %s", themeID)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestLegacyGzipRHPKFallback(t *testing.T) {
+	var raw bytes.Buffer
+	raw.WriteString(packedAssetMagic)
+	writeEntry := func(name string, body []byte) {
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(name)))
+		raw.Write(hdr[:])
+		raw.WriteString(name)
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
+		raw.Write(hdr[:])
+		raw.Write(body)
+	}
+	writeEntry("themes/official-default/index.html", []byte("<!doctype html><title>legacy</title>"))
+	writeEntry("shared/flags/jp.svg", []byte("<svg/>"))
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	store, err := parseBundleStore(gz.String())
+	if err != nil {
+		t.Fatalf("parseBundleStore(legacy gzip): %v", err)
+	}
+	got, ok := store.readFile("themes/official-default/index.html")
+	if !ok || string(got) != "<!doctype html><title>legacy</title>" {
+		t.Fatalf("unexpected legacy read: ok=%v got=%q", ok, string(got))
 	}
 }
