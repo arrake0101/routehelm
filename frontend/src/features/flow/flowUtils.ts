@@ -339,16 +339,13 @@ export async function generateOfflineQrDataUri(payload: string): Promise<string>
   const clean = payload.trim();
   if (!clean) return '';
   try {
-    const mod = await import('qrcode');
-    const qr = mod.default ?? mod;
-    const svg = await qr.toString(clean, {
-      type: 'svg',
+    const { qrSvg } = await import('@/lib/qr-svg');
+    return qrSvg.toDataUri(clean, {
       margin: 2,
       width: 168,
       errorCorrectionLevel: 'M',
       color: { dark: '#111827', light: '#ffffff' },
     });
-    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   } catch {
     return '';
   }

@@ -868,18 +868,16 @@ const SubscriptionDeliveryCard = memo(function SubscriptionDeliveryCard({
     }
     let cancelled = false;
     setLoadingQr(true);
-    void import('qrcode')
-      .then(async (mod) => {
-        const qr = mod.default ?? mod;
-        const svg = await qr.toString(qrPayload, {
-          type: 'svg',
+    void import('@/lib/qr-svg')
+      .then(({ qrSvg }) => {
+        const uri = qrSvg.toDataUri(qrPayload, {
           margin: 2,
           width: 152,
           errorCorrectionLevel: 'M',
           color: { dark: '#111827', light: '#ffffff' },
         });
         if (!cancelled) {
-          setQrSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+          setQrSvgDataUri(uri);
         }
       })
       .catch(() => {
