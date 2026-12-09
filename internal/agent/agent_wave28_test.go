@@ -412,6 +412,7 @@ func TestWave28MaxToolRoundsTwentyAndFinalWrapUpCall(t *testing.T) {
 
 func TestWave28HITLSecretStopReasonsAndContinuationPartialError(t *testing.T) {
 	mgr, st, _, cfg, _, _, _, _, emitted, evMu := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	attachWave28StubSSH(mgr)
 	seedWave26AutoTagHosts(t, st)
 	ctx := context.Background()
@@ -694,6 +695,7 @@ func TestWave28AtomicInterruptAndSteerAndActiveRunReAttach(t *testing.T) {
 
 	t.Run("InterruptCancelsActivePostHITLContinuationAndSemCancelEmitsAborted", func(t *testing.T) {
 		mgr, st, _, cfg, _, _, _, _, emitted, evMu := newWave21TestHarness(t)
+		setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 		attachWave28StubSSH(mgr)
 		seedWave26AutoTagHosts(t, st)
 		ctx := context.Background()

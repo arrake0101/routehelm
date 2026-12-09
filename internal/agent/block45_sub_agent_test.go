@@ -12,7 +12,8 @@ import (
 )
 
 func TestBlock45_SubAgentContextRef_AssemblyHITLPreview_AndSanitizedDelivery(t *testing.T) {
-	mgr, _, _, _, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	mgr, _, _, cfg, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 
 	const rawSubToken = "super_secret_cf_sub_token_abcdef1234567890"

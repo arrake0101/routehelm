@@ -79,7 +79,15 @@ func TestAgentServiceHTTPBridgeAndCanQuitHITLGuard(t *testing.T) {
 		t.Fatalf("expected Magpie detected via RPC, got %+v", mpResp.Result)
 	}
 
-	// 2. Trigger pending HITL (L1 mutating command under D8 smart autonomy) -> ShellService.CanQuit() MUST deny quit
+	// 2. Trigger pending HITL (L1 mutating command under strict autonomy) -> ShellService.CanQuit() MUST deny quit
+	if po, _ := deps.Config.Patch(config.PatchRequest{
+		Caller: "user",
+		Ops:    []config.PatchOp{{Path: "agent.autonomy", Value: "strict"}},
+	}); po.HITLCard != nil {
+		if _, err := deps.Config.ApprovePatch(po.HITLCard.Token); err != nil {
+			t.Fatalf("ApprovePatch strict: %v", err)
+		}
+	}
 	hasToolFalse := false
 	httpSrv.SetLLMRules([]agenthttp.LLMRule{
 		{

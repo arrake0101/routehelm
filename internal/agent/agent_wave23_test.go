@@ -130,7 +130,8 @@ func TestWave23CapabilitiesAndSystemPrompt(t *testing.T) {
 }
 
 func TestWave23WorkflowDraftAndSaveInlineDefAndSection(t *testing.T) {
-	mgr, _, v, _, _, _, _, wfManagePort, emitted, evMu := newWave21TestHarness(t)
+	mgr, _, v, cfg, _, _, _, wfManagePort, emitted, evMu := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave23 InlineDef Test"})
 	if err != nil {

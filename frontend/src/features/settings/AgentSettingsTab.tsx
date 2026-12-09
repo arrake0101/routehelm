@@ -866,23 +866,23 @@ export function AgentSettingsTab({
                   return tFallback(
                     locale,
                     'core.agent.autonomy.autoOpsDesc',
-                    '只读探测与常规单机变更自动执行（保留 .bak 备份），仅高危红线操作强制人工确认。',
-                    'Read-only & routine single-host ops auto-run (with .bak backups); L2 destructive ops always require confirmation.',
+                    '只读检查与常规可逆单机变更全自动执行并留痕备份；高危删除、凭据安全与多机批量写入依然严格拦截确认。',
+                    'Auto-runs read-only checks and routine reversible single-host ops with backups; destructive, credential, security, and multi-host writes still require confirmation.',
                   );
                 }
                 if (mode === 'strict') {
                   return tFallback(
                     locale,
                     'core.agent.autonomy.strictDesc',
-                    '仅只读探测免批，所有写入与变更操作均逐条人工确认。',
-                    'Only read-only probes auto-run; every write or mutating action requires confirmation.',
+                    '只读检查自动放行；常规单机写入先弹窗确认（支持批准后本会话免批该主机）；高危操作始终严格确认。',
+                    'Auto-runs read-only checks; asks before routine single-host writes (with optional session grant for that host); always confirms high-risk operations.',
                   );
                 }
                 return tFallback(
                   locale,
                   'core.agent.autonomy.smartDesc',
-                  '推荐默认：只读探测免批，常规单机变更可在本会话放行该主机，高危操作始终确认。',
-                  'Recommended: read-only probes auto-run, routine L1 ops allow session-host grant, L2 always requires confirmation.',
+                  '只读检查与常规可逆单机操作自动放行免打扰（文件写入自动留 .bak 备份）；仅高危删除、凭据安全、重启断网与多机批量写入弹窗确认。',
+                  'Auto-runs read-only checks and routine reversible single-host ops (with .bak backups); only confirms destructive, credential, power/firewall, or multi-host writes.',
                 );
               })()}
             </div>

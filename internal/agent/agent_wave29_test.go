@@ -620,13 +620,13 @@ func TestWave29UnifiedPolicyEngineAcrossAllTools(t *testing.T) {
 		t.Fatalf("v.Store sub url: %v", err)
 	}
 
-	// --- Phase 1: STRICT mode -> ALL L1 tools require HITL with CanGrantSessionHost=false ---
+	// --- Phase 1: STRICT mode -> 1st L1 HITL offers CanGrantSessionHost=true; approving with grant unlocks subsequent L1 tools in session, while ALL L2 stay hard-gated ---
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	sessStrict, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave29 Strict Policy"})
 	if err != nil {
 		t.Fatalf("CreateSession strict: %v", err)
 	}
-	strictOut, err := mustExecTool(t, mgr, sessStrict.ID, "sub_source_manage", map[string]any{
+	strict1, err := mustExecTool(t, mgr, sessStrict.ID, "sub_source_manage", map[string]any{
 		"action":       "save",
 		"name":         "StrictSource",
 		"urlSecretRef": subURLMeta.Ref,
@@ -635,62 +635,43 @@ func TestWave29UnifiedPolicyEngineAcrossAllTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("strict sub_source_manage: %v", err)
 	}
-	if strictOut.PendingHITL == nil || strictOut.PendingHITL.RiskTier != RiskTierL1 || strictOut.PendingHITL.CanGrantSessionHost {
-		t.Fatalf("expected strict mode L1 HITL with CanGrantSessionHost=false, got %+v", strictOut.PendingHITL)
+	if strict1.PendingHITL == nil || strict1.PendingHITL.RiskTier != RiskTierL1 || !strict1.PendingHITL.CanGrantSessionHost {
+		t.Fatalf("expected strict mode L1 HITL with CanGrantSessionHost=true, got %+v", strict1.PendingHITL)
+	}
+	if _, err := mgr.ApproveHITLWithScope(ctx, strict1.PendingHITL.ApprovalID, "", "", "", true); err != nil {
+		t.Fatalf("ApproveHITLWithScope(strict L1): %v", err)
+	}
+	if !mgr.HasSessionHostL1Grant(sessStrict.ID, LocalOpsGrantScope) {
+		t.Fatalf("expected LocalOpsGrantScope RAM grant after strict L1 approval with grantSessionHost=true")
 	}
 
-	// --- Phase 2: SMART mode -> 1st L1 HITL offers CanGrantSessionHost=true; approving with grant unlocks subsequent L1 tools in session, while ALL L2 stay hard-gated ---
-	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "smart"})
-	sessSmart, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave29 Smart Policy"})
-	if err != nil {
-		t.Fatalf("CreateSession smart: %v", err)
-	}
-	smart1, err := mustExecTool(t, mgr, sessSmart.ID, "sub_source_manage", map[string]any{
-		"action":       "save",
-		"name":         "SmartSource",
-		"urlSecretRef": subURLMeta.Ref,
-		"defaultTier":  "proxy",
-	})
-	if err != nil {
-		t.Fatalf("smart sub_source_manage: %v", err)
-	}
-	if smart1.PendingHITL == nil || smart1.PendingHITL.RiskTier != RiskTierL1 || !smart1.PendingHITL.CanGrantSessionHost {
-		t.Fatalf("expected smart mode L1 HITL with CanGrantSessionHost=true, got %+v", smart1.PendingHITL)
-	}
-	if _, err := mgr.ApproveHITLWithScope(ctx, smart1.PendingHITL.ApprovalID, "", "", "", true); err != nil {
-		t.Fatalf("ApproveHITLWithScope(smart L1): %v", err)
-	}
-	if !mgr.HasSessionHostL1Grant(sessSmart.ID, LocalOpsGrantScope) {
-		t.Fatalf("expected LocalOpsGrantScope RAM grant after smart L1 approval with grantSessionHost=true")
-	}
-
-	// Subsequent L1 ops in SAME smart session MUST auto-execute without HITL!
-	smartAutoCases := []struct {
+	// Subsequent L1 ops in SAME granted strict session MUST auto-execute without HITL!
+	strictAutoCases := []struct {
 		tool string
 		args map[string]any
 	}{
 		{"sub_node_manage", map[string]any{"action": "update_tier", "nodeId": "n-self-1", "tier": "quality"}},
-		{"sub_routing_save", map[string]any{"action": "save", "name": "SmartRoute"}},
+		{"sub_routing_save", map[string]any{"action": "save", "name": "StrictRoute"}},
 		{"sub_profile_publish", map[string]any{"action": "publish", "profileId": "sp_mobile_main"}},
 		{"terminal_snippet_manage", map[string]any{"action": "save", "id": "sn-w29-1", "label": "Check Uptime", "command": "uptime"}},
 		{"connector_save_skill", map[string]any{"slug": "demo-playbook", "title": "Demo Playbook", "content": "# Steps\nRun health check."}},
 		{"connector_http_call", map[string]any{"connectorId": "demo-api", "method": "POST", "path": "/items", "body": map[string]any{"x": 1}}},
 	}
-	for _, tc := range smartAutoCases {
-		out, err := mustExecTool(t, mgr, sessSmart.ID, tc.tool, tc.args)
+	for _, tc := range strictAutoCases {
+		out, err := mustExecTool(t, mgr, sessStrict.ID, tc.tool, tc.args)
 		if err != nil {
-			t.Fatalf("smart granted %s failed: %v", tc.tool, err)
+			t.Fatalf("strict granted %s failed: %v", tc.tool, err)
 		}
 		if out.PendingHITL != nil {
-			t.Fatalf("expected %s to auto-execute under granted smart session, but got HITL: %+v", tc.tool, out.PendingHITL)
+			t.Fatalf("expected %s to auto-execute under granted strict session, but got HITL: %+v", tc.tool, out.PendingHITL)
 		}
 	}
 	if connPostHits.Load() != 1 || snipPort.saveCnt != 1 || len(subPort.publishedProfiles) != 1 {
-		t.Fatalf("expected smart auto-executed side effects (postHits=%d snipSaves=%d pub=%d)", connPostHits.Load(), snipPort.saveCnt, len(subPort.publishedProfiles))
+		t.Fatalf("expected strict granted auto-executed side effects (postHits=%d snipSaves=%d pub=%d)", connPostHits.Load(), snipPort.saveCnt, len(subPort.publishedProfiles))
 	}
 
-	// Also grant host jp-01 in sessSmart and verify L2 red lines STILL NEVER auto-execute!
-	mgr.GrantSessionHostL1(sessSmart.ID, "jp-01")
+	// Also grant host jp-01 in sessStrict and verify L2 red lines STILL NEVER auto-execute!
+	mgr.GrantSessionHostL1(sessStrict.ID, "jp-01")
 	assertL2Blocked := func(sessID, modeLabel string) {
 		t.Helper()
 		l2Cases := []struct {
@@ -721,7 +702,37 @@ func TestWave29UnifiedPolicyEngineAcrossAllTools(t *testing.T) {
 			}
 		}
 	}
-	assertL2Blocked(sessSmart.ID, "smart+grants")
+	assertL2Blocked(sessStrict.ID, "strict+grants")
+
+	// --- Phase 2: SMART mode (default) -> ALL L1 tools auto-execute on fresh session with zero popups; ALL L2 red lines stay hard-gated! ---
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "smart"})
+	sessSmart, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave29 Smart Policy"})
+	if err != nil {
+		t.Fatalf("CreateSession smart: %v", err)
+	}
+	smartL1Cases := []struct {
+		tool string
+		args map[string]any
+	}{
+		{"sub_source_manage", map[string]any{"action": "save", "name": "SmartSource", "urlSecretRef": subURLMeta.Ref, "defaultTier": "proxy"}},
+		{"sub_node_manage", map[string]any{"action": "update_tier", "nodeId": "n-self-1", "tier": "quality"}},
+		{"sub_routing_save", map[string]any{"action": "save", "name": "SmartRoute"}},
+		{"sub_profile_publish", map[string]any{"action": "publish", "profileId": "sp_mobile_main"}},
+		{"probe_hub_manage", map[string]any{"action": "reconnect"}},
+		{"terminal_snippet_manage", map[string]any{"action": "save", "id": "sn-w29-smart", "label": "Smart Free", "command": "free -m"}},
+		{"connector_save_skill", map[string]any{"slug": "smart-playbook", "title": "Smart Playbook", "content": "# Smart\nCheck status."}},
+		{"connector_http_call", map[string]any{"connectorId": "demo-api", "method": "POST", "path": "/items", "body": map[string]any{"smart": true}}},
+	}
+	for _, tc := range smartL1Cases {
+		out, err := mustExecTool(t, mgr, sessSmart.ID, tc.tool, tc.args)
+		if err != nil {
+			t.Fatalf("smart L1 %s failed: %v", tc.tool, err)
+		}
+		if out.PendingHITL != nil {
+			t.Fatalf("expected smart L1 %s to auto-execute without HITL, got %+v", tc.tool, out.PendingHITL)
+		}
+	}
+	assertL2Blocked(sessSmart.ID, "smart")
 
 	// --- Phase 3: AUTO_OPS mode -> ALL L1 tools auto-execute on fresh session; ALL L2 red lines STILL blocked! ---
 	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "auto_ops"})
@@ -752,8 +763,8 @@ func TestWave29UnifiedPolicyEngineAcrossAllTools(t *testing.T) {
 			t.Fatalf("expected auto_ops L1 %s to auto-execute without HITL, got %+v", tc.tool, out.PendingHITL)
 		}
 	}
-	if connPostHits.Load() != 2 || connDeleteHits.Load() != 0 || probePort.reconnectedCount != 1 {
-		t.Fatalf("unexpected auto_ops side effect counts: postHits=%d deleteHits=%d reconnects=%d",
+	if connPostHits.Load() != 3 || connDeleteHits.Load() != 0 || probePort.reconnectedCount != 2 {
+		t.Fatalf("unexpected smart/auto_ops side effect counts: postHits=%d deleteHits=%d reconnects=%d",
 			connPostHits.Load(), connDeleteHits.Load(), probePort.reconnectedCount)
 	}
 	assertL2Blocked(sessAuto.ID, "auto_ops")

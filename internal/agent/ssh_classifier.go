@@ -14,7 +14,7 @@ var (
 	reL2FirewallWipe  = regexp.MustCompile(`(?i)\b(ip6?tables\b[^\n;|&]*(?:-[FX]\b|--flush\b|-P\s+INPUT\s+DROP)|ip6?tables-restore\b|ufw\b[^\n;|&]*\b(?:disable|reset)\b|nft\s+(?:flush|delete)\b|firewall-cmd\b[^\n;|&]*--panic-on\b|systemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)(?:\.service)?\b)`)
 	reL2PowerReboot   = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?(reboot|shutdown|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b`)
 	reL2AuthTamper    = regexp.MustCompile(`(?i)(sshd_config|authorized_keys|/etc/sudoers(?:\.d)?|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/pam\.d(?:/|$)|\b(?:passwd|chpasswd|usermod|userdel|groupdel|visudo)\b)`)
-	reL2DiskDestroy   = regexp.MustCompile(`(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-exec(?:dir)?\b[^\n;|&]*\brm\b)`)
+	reL2DiskDestroy   = regexp.MustCompile(`(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-(?:exec|ok)(?:dir)?\b[^\n;|&]*\brm\b)`)
 	reL2RmRecursive   = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`)
 	reProcSensitive   = regexp.MustCompile(`(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`)
 	reEnvAssignPrefix       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
@@ -446,13 +446,31 @@ func hasDestructiveRm(cmd string) bool {
 			}
 			// Targeting root or critical system roots even without -f is L2
 			normTarget := path.Clean(clean)
-			if clean == "/" || clean == "/*" || normTarget == "/" || normTarget == "/etc" || strings.HasPrefix(clean, "/etc/") || normTarget == "/usr" || normTarget == "/var" || normTarget == "/boot" || normTarget == "/root" || normTarget == "/home" {
+			if isCatastrophicRmTarget(clean, normTarget) {
 				return true
 			}
 		}
 		if hasR && hasF {
 			return true
 		}
+	}
+	return false
+}
+
+func isCatastrophicRmTarget(clean, normTarget string) bool {
+	if clean == "/" || clean == "/*" || normTarget == "/" ||
+		clean == "~" || clean == "~/" || clean == "~/*" ||
+		clean == "*" || clean == "./*" || clean == "." ||
+		strings.HasPrefix(clean, "/etc/") {
+		return true
+	}
+	switch normTarget {
+	case "/etc", "/usr", "/var", "/boot", "/root", "/home", "/bin", "/sbin", "/lib", "/lib64", "/opt":
+		return true
+	}
+	switch clean {
+	case "/etc/*", "/usr/*", "/var/*", "/boot/*", "/root/*", "/home/*", "/bin/*", "/sbin/*", "/lib/*", "/lib64/*", "/opt/*":
+		return true
 	}
 	return false
 }
@@ -723,7 +741,7 @@ func isSensitivePathTokenWithGlob(raw string, checkGlob bool) bool {
 		if dir != "." && dir != "/" && hasShellGlobWildcard(dir) {
 			return true
 		}
-		if strings.HasPrefix(clean, "/etc/") || strings.HasPrefix(clean, "/proc/") ||
+		if (strings.HasPrefix(clean, "/etc/") && !isSafeNonSecretEtcDir(clean)) || strings.HasPrefix(clean, "/proc/") ||
 			strings.HasPrefix(clean, "/root/") || strings.HasPrefix(clean, "/home/") ||
 			strings.HasPrefix(clean, "/sys/") || (strings.HasPrefix(low, "~") && strings.Contains(low, "/")) ||
 			strings.Contains(low, "shadow") || strings.Contains(low, "passwd") ||
@@ -733,6 +751,38 @@ func isSensitivePathTokenWithGlob(raw string, checkGlob bool) bool {
 			strings.Contains(low, "token") || strings.Contains(low, "cron") ||
 			strings.Contains(low, "pam") || strings.Contains(low, "id_rsa") ||
 			strings.Contains(low, "id_ed2551") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSafeNonSecretEtcDir(clean string) bool {
+	if strings.Contains(clean, "..") || strings.Contains(clean, "/.") {
+		return false
+	}
+	for _, blocked := range []string{"/ssl", "/cert", "/pki", "/private", "/secret", "/key", "/ssh", "/pam", "/cron", "/sudoers", "/security"} {
+		if strings.Contains(clean, blocked) {
+			return false
+		}
+	}
+	for _, prefix := range []string{
+		"/etc/systemd/system/",
+		"/etc/systemd/system.control/",
+		"/etc/systemd/network/",
+		"/etc/sing-box/",
+		"/etc/nginx/",
+		"/etc/caddy/",
+		"/etc/xray/",
+		"/etc/v2ray/",
+		"/etc/haproxy/",
+		"/etc/supervisor/",
+		"/etc/sysctl.d/",
+		"/etc/logrotate.d/",
+		"/etc/apt/",
+		"/etc/yum.repos.d/",
+	} {
+		if strings.HasPrefix(clean, prefix) {
 			return true
 		}
 	}
@@ -790,6 +840,8 @@ func isReadOnlySegment(argv []string) bool {
 	args := argv[1:]
 
 	var grepPatArgs map[int]string
+	var findPatArgs map[int]string
+	var findSafeReadOnly bool
 	if bin == "grep" || bin == "rg" {
 		var attachedFiles []string
 		grepPatArgs, attachedFiles = extractGrepPatternArgs(bin, args)
@@ -799,10 +851,35 @@ func isReadOnlySegment(argv []string) bool {
 			}
 		}
 	}
+	if bin == "find" {
+		var startPaths []string
+		var attachedFiles []string
+		var hasUnsafeAction bool
+		findPatArgs, startPaths, attachedFiles, hasUnsafeAction, findSafeReadOnly = extractFindArgs(args)
+		if hasUnsafeAction || !findSafeReadOnly {
+			return false
+		}
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return false
+			}
+		}
+		for _, sp := range startPaths {
+			if isSensitiveFindStartPath(sp, true) {
+				return false
+			}
+		}
+	}
 	isMetadataListingBin := bin == "ls" || bin == "stat" || bin == "readlink"
 	for i, a := range args {
 		if pat, ok := grepPatArgs[i]; ok {
 			if isSensitivePathTokenWithGlob(pat, false) {
+				return false
+			}
+			continue
+		}
+		if pat, ok := findPatArgs[i]; ok {
+			if isSensitiveFindPattern(pat) {
 				return false
 			}
 			continue
@@ -820,9 +897,121 @@ func isReadOnlySegment(argv []string) bool {
 		return len(args) == 0
 
 	case "uname", "df", "free", "uptime", "ps", "ss", "netstat",
-		"ls", "stat", "readlink", "head", "whoami", "id", "nproc",
-		"lscpu", "lsblk", "nslookup", "cut", "tr", "column", "echo":
+		"ls", "stat", "readlink", "realpath", "basename", "dirname", "head",
+		"whoami", "id", "nproc", "lscpu", "lsblk", "nslookup", "cut", "tr", "column", "echo":
 		return true
+
+	case "find":
+		return findSafeReadOnly
+
+	case "lsmod", "arch":
+		return len(args) == 0
+
+	case "pwd":
+		for _, a := range args {
+			if a != "-P" && a != "-L" {
+				return false
+			}
+		}
+		return true
+
+	case "which":
+		hasName := false
+		for _, a := range args {
+			if a == "-a" {
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				return false
+			}
+			hasName = true
+		}
+		return hasName
+
+	case "command":
+		if len(args) < 2 || (args[0] != "-v" && args[0] != "-V") {
+			return false
+		}
+		for _, a := range args[1:] {
+			if a == "" || strings.HasPrefix(a, "-") || strings.Contains(a, "/") {
+				return false
+			}
+		}
+		return true
+
+	case "type":
+		hasName := false
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") && len(a) > 1 {
+				for k := 1; k < len(a); k++ {
+					switch a[k] {
+					case 'a', 't', 'p', 'P', 'f':
+					default:
+						return false
+					}
+				}
+				continue
+			}
+			if a == "" || a == "-" {
+				return false
+			}
+			hasName = true
+		}
+		return hasName
+
+	case "file":
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if hasBundledShortFlag(a, 'C') || hasBundledShortFlag(a, 'f') || hasBundledShortFlag(a, 'm') ||
+				a == "--compile" || a == "--files-from" || strings.HasPrefix(a, "--files-from=") ||
+				a == "--magic-file" || strings.HasPrefix(a, "--magic-file=") {
+				return false
+			}
+		}
+		return len(args) > 0
+
+	case "du":
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if hasBundledShortFlag(a, 'X') ||
+				a == "--files0-from" || strings.HasPrefix(a, "--files0-from=") ||
+				a == "--exclude-from" || strings.HasPrefix(a, "--exclude-from=") {
+				return false
+			}
+		}
+		return true
+
+	case "printf":
+		if len(args) == 0 {
+			return false
+		}
+		if args[0] == "-v" || strings.HasPrefix(args[0], "-v") {
+			return false
+		}
+		return true
+
+	case "getent":
+		dbIdx := 0
+		for dbIdx < len(args) && strings.HasPrefix(args[dbIdx], "-") {
+			if args[dbIdx] == "-i" || args[dbIdx] == "--no-idn" {
+				dbIdx++
+				continue
+			}
+			return false
+		}
+		if dbIdx >= len(args) {
+			return false
+		}
+		switch args[dbIdx] {
+		case "hosts", "ahosts", "ahostsv4", "ahostsv6", "services", "protocols", "networks", "group", "ethers", "rpc":
+			return true
+		default:
+			return false
+		}
 
 	case "dmesg":
 		return isSafeReadOnlyDmesg(args)
@@ -972,7 +1161,7 @@ func isReadOnlySegment(argv []string) bool {
 			break
 		}
 		switch sub {
-		case "addr", "address", "a", "route", "r", "link", "l":
+		case "addr", "address", "a", "route", "r", "link", "l", "neigh", "n", "rule", "ru":
 		default:
 			return false
 		}
@@ -1989,6 +2178,32 @@ func hasSensitivePathInSegment(seg []shellL2Token, depth int, allowMetadataGlob 
 		if len(args) > 0 && hasSensitivePathInCommand(strings.Join(args, " "), depth+1) {
 			return true
 		}
+	case "find":
+		patArgs, startPaths, attachedFiles, hasUnsafeAction, _ := extractFindArgs(args)
+		for _, fp := range attachedFiles {
+			if hasSensitiveTokenOrSubtokens(fp) {
+				return true
+			}
+		}
+		for _, sp := range startPaths {
+			if isSensitiveFindStartPath(sp, false) {
+				return true
+			}
+		}
+		for i, a := range args {
+			if !hasUnsafeAction && allowMetadataGlob {
+				if pat, isPat := patArgs[i]; isPat {
+					if isSensitiveFindPattern(pat) {
+						return true
+					}
+					continue
+				}
+			}
+			if hasSensitiveTokenOrSubtokens(a) {
+				return true
+			}
+		}
+		return false
 	case "ls", "stat", "readlink":
 		for _, a := range args {
 			if allowMetadataGlob && isSafeMetadataPrefixedGlob(a) {
@@ -2917,4 +3132,178 @@ func parseSingleSedSubst(s string) (int, bool) {
 		return 0, false
 	}
 	return i, true
+}
+
+var findSensitivePatternKeywords = []string{
+	"shadow", "gshadow", "passwd", "sudoers", "sshd_config", "authorized_keys",
+	"id_rsa", "id_ed2551", "id_ecdsa", "id_dsa",
+	"vault.key", "master.key", "private.key", "secret.key",
+	"routehelm", ".ssh", ".aws", ".kube", ".gnupg", ".env",
+	"netrc", "pgpass", "bash_history", "zsh_history",
+}
+
+var findSensitiveExactFilenames = []string{
+	"shadow", "gshadow", "passwd", "sudoers", "sshd_config", "authorized_keys",
+	"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
+	".env", "vault.key", "master.key", "private.key", "secret.key", "routehelm.db",
+}
+
+func extractFindArgs(args []string) (map[int]string, []string, []string, bool, bool) {
+	patArgs := make(map[int]string)
+	var startPaths []string
+	var attachedFiles []string
+	hasUnsafeAction := false
+	safeReadOnly := true
+
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		switch a {
+		case "-H", "-L", "-P", "-O0", "-O1", "-O2", "-O3":
+			i++
+			continue
+		case "-D":
+			if i+1 >= len(args) {
+				safeReadOnly = false
+				return patArgs, startPaths, attachedFiles, hasUnsafeAction, false
+			}
+			i += 2
+			continue
+		}
+		break
+	}
+
+	for i < len(args) {
+		a := args[i]
+		if a == "(" || a == ")" || a == "!" || a == "," || strings.HasPrefix(a, "-") {
+			break
+		}
+		startPaths = append(startPaths, a)
+		i++
+	}
+
+	for ; i < len(args); i++ {
+		a := args[i]
+		if a == "-files0-from" || a == "--files0-from" {
+			safeReadOnly = false
+			if i+1 < len(args) {
+				attachedFiles = append(attachedFiles, args[i+1])
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-files0-from=") {
+			safeReadOnly = false
+			attachedFiles = append(attachedFiles, a[len("-files0-from="):])
+			continue
+		}
+		if strings.HasPrefix(a, "--files0-from=") {
+			safeReadOnly = false
+			attachedFiles = append(attachedFiles, a[len("--files0-from="):])
+			continue
+		}
+		switch a {
+		case "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls":
+			hasUnsafeAction = true
+			safeReadOnly = false
+			continue
+		case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname", "-printf":
+			if i+1 < len(args) {
+				patArgs[i+1] = args[i+1]
+				i++
+			} else {
+				safeReadOnly = false
+			}
+			continue
+		case "-newer", "-anewer", "-cnewer", "-samefile":
+			if i+1 < len(args) {
+				i++
+			} else {
+				safeReadOnly = false
+			}
+			continue
+		case "-maxdepth", "-mindepth", "-type", "-xtype", "-size", "-mtime", "-mmin",
+			"-atime", "-amin", "-ctime", "-cmin", "-used", "-perm", "-user", "-uid",
+			"-group", "-gid", "-inum", "-links", "-fstype", "-regextype", "-context":
+			if i+1 < len(args) {
+				i++
+			} else {
+				safeReadOnly = false
+			}
+			continue
+		case "(", ")", "!", ",", "-not", "-a", "-and", "-o", "-or",
+			"-xdev", "-mount", "-depth", "-d", "-daystart", "-follow",
+			"-ignore_readdir_race", "-noignore_readdir_race", "-noleaf", "-nowarn", "-warn",
+			"-empty", "-readable", "-writable", "-executable", "-nouser", "-nogroup",
+			"-true", "-false", "-prune", "-quit", "-print", "-print0", "-ls",
+			"-help", "--help", "-version", "--version":
+			continue
+		default:
+			if len(a) == 8 && strings.HasPrefix(a, "-newer") {
+				if i+1 < len(args) {
+					i++
+				} else {
+					safeReadOnly = false
+				}
+				continue
+			}
+			safeReadOnly = false
+		}
+	}
+
+	return patArgs, startPaths, attachedFiles, hasUnsafeAction, safeReadOnly
+}
+
+func isSensitiveFindStartPath(raw string, strictL0 bool) bool {
+	if hasSensitiveTokenOrSubtokens(raw) {
+		return true
+	}
+	tok := strings.Trim(strings.TrimSpace(raw), `"'`)
+	if tok == "" {
+		return false
+	}
+	clean := path.Clean(strings.ReplaceAll(strings.ToLower(tok), "\\", "/"))
+	if clean == "/etc/ssh" || strings.HasPrefix(clean, "/etc/ssh/") ||
+		clean == "/etc/ssl" || strings.HasPrefix(clean, "/etc/ssl/") ||
+		clean == "/etc/pki" || strings.HasPrefix(clean, "/etc/pki/") ||
+		clean == "/etc/security" || strings.HasPrefix(clean, "/etc/security/") {
+		return true
+	}
+	if strictL0 && (clean == "/proc" || strings.HasPrefix(clean, "/proc/")) {
+		return true
+	}
+	return false
+}
+
+func isSensitiveFindPattern(raw string) bool {
+	if isSensitivePathTokenWithGlob(raw, false) {
+		return true
+	}
+	tok := strings.Trim(strings.TrimSpace(raw), `"'`)
+	if tok == "" {
+		return false
+	}
+	low := strings.ToLower(strings.ReplaceAll(tok, "\\", "/"))
+	clean := path.Clean(low)
+	base := path.Base(clean)
+	if !hasShellGlobWildcard(low) {
+		return false
+	}
+	for _, kw := range findSensitivePatternKeywords {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	if strings.ContainsAny(base, "?[") && !strings.HasPrefix(base, "*") {
+		for _, sens := range findSensitiveExactFilenames {
+			if matched, err := path.Match(base, sens); err == nil && matched {
+				return true
+			}
+		}
+	}
+	dir := path.Dir(clean)
+	if dir != "." && dir != "/" && dir != "*" && !strings.HasPrefix(dir, "*/") && strings.ContainsAny(dir, "?[") {
+		return true
+	}
+	return false
 }

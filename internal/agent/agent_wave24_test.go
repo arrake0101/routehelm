@@ -134,7 +134,8 @@ func TestWave24CapabilitiesAndSystemPrompt(t *testing.T) {
 }
 
 func TestWave24HostBindingsInWorkflowDraftAndSave(t *testing.T) {
-	mgr, st, _, _, _, _, _, wfManagePort, _, _ := newWave21TestHarness(t)
+	mgr, st, _, cfg, _, _, _, wfManagePort, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	seedWave24TestHosts(t, st)
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave24 Host Bindings"})

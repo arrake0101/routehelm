@@ -165,7 +165,8 @@ func TestWave22CapabilitySwitchesAndToolDefs(t *testing.T) {
 }
 
 func TestWave22SubRouteTestAndClashMihomo(t *testing.T) {
-	mgr, st, _, _, baseSubPort, _, _, _, _, _ := newWave21TestHarness(t)
+	mgr, st, _, cfg, baseSubPort, _, _, _, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave22 Sub & Mihomo"})
 	if err != nil {
@@ -230,6 +231,7 @@ func TestWave22SubRouteTestAndClashMihomo(t *testing.T) {
 
 func TestWave22TerminalSnippetManageZeroTrustAndHITL(t *testing.T) {
 	mgr, _, v, cfg, _, _, _, _, emitted, evMu := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave22 Snippets"})
 	if err != nil {
@@ -370,7 +372,10 @@ func TestWave22SFTPChmodSecurityAndHITL(t *testing.T) {
 	mgr.SetSFTPChmodPort(chmodPort)
 
 	// Enable sftpTransfer manually first.
-	setCapTest(t, cfg, config.PatchOp{Path: "agent.capabilities.sftpTransfer", Value: true})
+	setCapTest(t, cfg,
+		config.PatchOp{Path: "agent.capabilities.sftpTransfer", Value: true},
+		config.PatchOp{Path: "agent.autonomy", Value: "strict"},
+	)
 
 	// 1. Strictly reject SUID/SGID/sticky, invalid octal, root "/", and ".." traversal!
 	for _, tc := range []struct {

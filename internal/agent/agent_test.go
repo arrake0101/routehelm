@@ -566,10 +566,13 @@ func TestPositiveSFTPWriteHITLAndBackup(t *testing.T) {
 		t.Fatalf("SetMagpieRunning: %v", err)
 	}
 
-	// Manually enable sftpTransfer via Settings Patch HITL
+	// Manually enable sftpTransfer and set strict autonomy so L1 SFTP write pauses for HITL verification
 	patchOut, err := h.cfg.Patch(config.PatchRequest{
 		Caller: "user",
-		Ops:    []config.PatchOp{{Path: "agent.capabilities.sftpTransfer", Value: true}},
+		Ops: []config.PatchOp{
+			{Path: "agent.capabilities.sftpTransfer", Value: true},
+			{Path: "agent.autonomy", Value: "strict"},
+		},
 	})
 	if patchOut.HITLCard == nil {
 		t.Fatalf("expected HITLCard for sftpTransfer enable, err=%v", err)
@@ -1173,6 +1176,11 @@ func TestSettingsPatchHITLApproveRejectScrubAndTokenInvalidation(t *testing.T) {
 
 func TestRejectHITLTerminalGuard(t *testing.T) {
 	h := newTestHarness(t)
+	if po, _ := h.cfg.Patch(config.PatchRequest{Caller: "user", Ops: []config.PatchOp{{Path: "agent.autonomy", Value: "strict"}}}); po.HITLCard != nil {
+		if _, err := h.cfg.ApprovePatch(po.HITLCard.Token); err != nil {
+			t.Fatalf("ApprovePatch strict: %v", err)
+		}
+	}
 	ctx := context.Background()
 	if err := h.httpSrv.SetMagpieRunning(true); err != nil {
 		t.Fatalf("SetMagpieRunning: %v", err)
@@ -1262,6 +1270,11 @@ func TestUpdaterCheckToolIsReadOnlyAndListed(t *testing.T) {
 
 func TestPostHITLContinuationApproveRejectAndOfflineFallback(t *testing.T) {
 	h := newTestHarness(t)
+	if po, _ := h.cfg.Patch(config.PatchRequest{Caller: "user", Ops: []config.PatchOp{{Path: "agent.autonomy", Value: "strict"}}}); po.HITLCard != nil {
+		if _, err := h.cfg.ApprovePatch(po.HITLCard.Token); err != nil {
+			t.Fatalf("ApprovePatch strict: %v", err)
+		}
+	}
 	ctx := context.Background()
 	if err := h.httpSrv.SetMagpieRunning(true); err != nil {
 		t.Fatalf("SetMagpieRunning: %v", err)
@@ -1375,6 +1388,11 @@ func TestPostHITLContinuationApproveRejectAndOfflineFallback(t *testing.T) {
 func TestPostHITLContinuationTimeoutCancelAndAnthropicCoalescing(t *testing.T) {
 	t.Run("TimeoutFallsBackAndEmitsFinish", func(t *testing.T) {
 		h := newTestHarness(t)
+		if po, _ := h.cfg.Patch(config.PatchRequest{Caller: "user", Ops: []config.PatchOp{{Path: "agent.autonomy", Value: "strict"}}}); po.HITLCard != nil {
+			if _, err := h.cfg.ApprovePatch(po.HITLCard.Token); err != nil {
+				t.Fatalf("ApprovePatch strict: %v", err)
+			}
+		}
 		ctx := context.Background()
 		if err := h.httpSrv.SetMagpieRunning(true); err != nil {
 			t.Fatalf("SetMagpieRunning: %v", err)
@@ -1449,6 +1467,11 @@ func TestPostHITLContinuationTimeoutCancelAndAnthropicCoalescing(t *testing.T) {
 
 	t.Run("CancelCleansBlankRowAndEmitsAborted", func(t *testing.T) {
 		h := newTestHarness(t)
+		if po, _ := h.cfg.Patch(config.PatchRequest{Caller: "user", Ops: []config.PatchOp{{Path: "agent.autonomy", Value: "strict"}}}); po.HITLCard != nil {
+			if _, err := h.cfg.ApprovePatch(po.HITLCard.Token); err != nil {
+				t.Fatalf("ApprovePatch strict: %v", err)
+			}
+		}
 		ctx := context.Background()
 		if err := h.httpSrv.SetMagpieRunning(true); err != nil {
 			t.Fatalf("SetMagpieRunning: %v", err)
@@ -1575,6 +1598,7 @@ func TestPostHITLContinuationTimeoutCancelAndAnthropicCoalescing(t *testing.T) {
 				},
 				{Path: "agent.routing.primary", Value: "anth-cont"},
 				{Path: "agent.routing.fallback", Value: "anth-cont"},
+				{Path: "agent.autonomy", Value: "strict"},
 			},
 		})
 		if patchOut.HITLCard == nil {

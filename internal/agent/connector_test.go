@@ -355,10 +355,13 @@ func TestNarwhalCloudEndToEndConnectorWorkflowZeroTrust(t *testing.T) {
 	t.Cleanup(func() { _ = mgr.Close() })
 	agent.SetAllowLoopbackForTest(mgr, true)
 
-	// Enable apiConnectors manually via HITL patch
+	// Enable apiConnectors and strict autonomy via HITL patch so L1 connector write/skill pauses for HITL review
 	patchOut, err := cfg.Patch(config.PatchRequest{
 		Caller: "user",
-		Ops:    []config.PatchOp{{Path: "agent.capabilities.apiConnectors", Value: true}},
+		Ops: []config.PatchOp{
+			{Path: "agent.capabilities.apiConnectors", Value: true},
+			{Path: "agent.autonomy", Value: "strict"},
+		},
 	})
 	if err == nil || patchOut.HITLCard == nil {
 		t.Fatalf("expected HITL required when enabling apiConnectors")
@@ -1064,10 +1067,13 @@ func TestConnectorLearnOnceReuseForeverAndDiskDocCache(t *testing.T) {
 	})
 	agent.SetAllowLoopbackForTest(mgr, true)
 
-	// Enable apiConnectors via HITL patch
+	// Enable apiConnectors and strict autonomy via HITL patch so connector_save_skill pauses for HITL review
 	patchOut, err := cfg.Patch(config.PatchRequest{
 		Caller: "user",
-		Ops:    []config.PatchOp{{Path: "agent.capabilities.apiConnectors", Value: true}},
+		Ops: []config.PatchOp{
+			{Path: "agent.capabilities.apiConnectors", Value: true},
+			{Path: "agent.autonomy", Value: "strict"},
+		},
 	})
 	if err == nil || patchOut.HITLCard == nil {
 		t.Fatalf("expected HITL when enabling apiConnectors")

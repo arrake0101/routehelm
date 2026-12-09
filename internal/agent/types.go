@@ -54,7 +54,7 @@ type UIMessagePart struct {
 	Risk                string                   `json:"risk,omitempty"`                // "high"
 	RiskTier            string                   `json:"riskTier,omitempty"`            // "L0" | "L1" | "L2"
 	RiskReason          string                   `json:"riskReason,omitempty"`
-	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true ONLY for single-host L1 in smart mode
+	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true for eligible single-host/local L1 HITL cards
 	ApprovalStatus      string                   `json:"approvalStatus,omitempty"`      // "pending" | "approved" | "rejected" | "completed"
 	Command          string                   `json:"command,omitempty"`
 	EditedCommand    string                   `json:"editedCommand,omitempty"`
@@ -297,7 +297,7 @@ type HITLState struct {
 	Summary             string                   `json:"summary"`
 	RiskTier            string                   `json:"riskTier,omitempty"`            // "L0" | "L1" | "L2"
 	RiskReason          string                   `json:"riskReason,omitempty"`
-	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true ONLY for single-host L1 in smart mode
+	CanGrantSessionHost bool                     `json:"canGrantSessionHost,omitempty"` // true for eligible single-host/local L1 HITL cards
 	Command             string                   `json:"command,omitempty"`
 	EditedCommand  string                   `json:"editedCommand,omitempty"`
 	RemotePath     string                   `json:"remotePath,omitempty"`

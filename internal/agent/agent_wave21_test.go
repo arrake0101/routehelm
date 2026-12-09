@@ -548,6 +548,7 @@ func TestWave21CapabilitySwitchesAndIsolation(t *testing.T) {
 
 func TestWave21SubscriptionToolsSecurityAndHITL(t *testing.T) {
 	mgr, st, v, cfg, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Sub Test"})
 	if err != nil {
@@ -751,7 +752,8 @@ func TestWave21SubscriptionToolsSecurityAndHITL(t *testing.T) {
 }
 
 func TestWave21ProbeHubTelemetryAndWave16To19GapTools(t *testing.T) {
-	mgr, st, v, _, _, probePort, nicPort, wfManagePort, emitted, evMu := newWave21TestHarness(t)
+	mgr, st, v, cfg, _, probePort, nicPort, wfManagePort, emitted, evMu := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Probe & Gaps"})
 	if err != nil {
@@ -958,7 +960,8 @@ func TestWave21ProbeHubTelemetryAndWave16To19GapTools(t *testing.T) {
 }
 
 func TestWave21RemainingHITLActionsAndRejectCleanup(t *testing.T) {
-	mgr, st, v, _, subPort, probePort, _, wfManagePort, _, _ := newWave21TestHarness(t)
+	mgr, st, v, cfg, subPort, probePort, _, wfManagePort, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Full Coverage"})
 	if err != nil {
@@ -1051,7 +1054,8 @@ func TestWave21RemainingHITLActionsAndRejectCleanup(t *testing.T) {
 }
 
 func TestWave21_SecurityAndPayloadHardeningRegressions(t *testing.T) {
-	mgr, st, v, _, _, _, _, _, _, _ := newWave21TestHarness(t)
+	mgr, st, v, cfg, _, _, _, _, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Hardening"})
 	if err != nil {
@@ -1160,7 +1164,8 @@ func TestWave21_SecurityAndPayloadHardeningRegressions(t *testing.T) {
 }
 
 func TestWave21ResidentialConnectorImportDetourAndRejectCleanup(t *testing.T) {
-	mgr, st, v, _, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	mgr, st, v, cfg, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Webshare Residential"})
 	if err != nil {
@@ -1366,7 +1371,8 @@ func TestWave21ResidentialConnectorImportDetourAndRejectCleanup(t *testing.T) {
 }
 
 func TestWave21RoutingIncrementalPatchAndDiagnostics(t *testing.T) {
-	mgr, _, _, _, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	mgr, _, _, cfg, subPort, _, _, _, _, _ := newWave21TestHarness(t)
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "strict"})
 	ctx := context.Background()
 	sess, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave21 Routing Patch & Sim"})
 	if err != nil {

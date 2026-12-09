@@ -32,8 +32,7 @@ type PolicyRequest struct {
 
 // EvaluateToolPolicy is the single unified PolicyEngine for every Agent tool (L0 / L1 / L2).
 // - L0: always auto-executes (read-only tools, expanded L0 SSH, flow_upsert local draft, read-only/trusted flow_run).
-// - L1: respects strict / smart (+ in-memory session grant) / auto_ops across SSH/SFTP write, subscription CRUD/publish,
-//       probe hub regular config, terminal snippets, connector POST/PUT/PATCH writes, and connector skill save.
+// - L1: auto-executes in smart (default) & auto_ops; in strict mode prompts once per host/scope with optional in-session grant.
 // - L2: hard red line — NEVER auto-executes in ANY mode and NEVER grants session scope!
 func EvaluateToolPolicy(
 	req PolicyRequest,
@@ -180,7 +179,7 @@ func decideAutoByAutonomy(
 			CanGrantSessionHost: false,
 		}
 	default: // RiskTierL1
-		if norm == "auto_ops" {
+		if norm == "smart" || norm == "auto_ops" {
 			return RiskDecision{
 				Tier:                RiskTierL1,
 				Reason:              reason,
@@ -189,30 +188,21 @@ func decideAutoByAutonomy(
 				GrantHostID:         hid,
 			}
 		}
-		if norm == "smart" {
-			if hid != "" && sessionID != "" && hasSessionGrant != nil && hasSessionGrant(sessionID, hid) {
-				return RiskDecision{
-					Tier:                RiskTierL1,
-					Reason:              reason + " (session_host_granted)",
-					AutoExecute:         true,
-					CanGrantSessionHost: false,
-					GrantHostID:         hid,
-				}
-			}
+		// "strict" (and legacy "controlled"): L1 prompts and offers in-session grant for that host/scope.
+		if hid != "" && sessionID != "" && hasSessionGrant != nil && hasSessionGrant(sessionID, hid) {
 			return RiskDecision{
 				Tier:                RiskTierL1,
-				Reason:              reason,
-				AutoExecute:         false,
-				CanGrantSessionHost: hid != "",
+				Reason:              reason + " (session_host_granted)",
+				AutoExecute:         true,
+				CanGrantSessionHost: false,
 				GrantHostID:         hid,
 			}
 		}
-		// "strict" (and legacy "controlled"): L1 always requires per-action approval.
 		return RiskDecision{
 			Tier:                RiskTierL1,
 			Reason:              reason,
 			AutoExecute:         false,
-			CanGrantSessionHost: false,
+			CanGrantSessionHost: hid != "",
 			GrantHostID:         hid,
 		}
 	}
@@ -241,8 +231,11 @@ func EvaluateSSHRisk(
 	command string,
 	hasSessionGrant func(sessionID, hostID string) bool,
 ) RiskDecision {
-	// Untrusted multi-host execution (len(hostIDs) > 1) is ALWAYS L2!
+	// Pure read-only multi-host SSH is L0; multi-host writes/mutations stay L2.
 	if len(hostIDs) > 1 {
+		if IsSafeReadOnlySSHCommand(command) {
+			return decideAutoByAutonomy(autonomy, RiskTierL0, "safe_readonly_multihost_ssh", sessionID, "", hasSessionGrant)
+		}
 		return decideAutoByAutonomy(autonomy, RiskTierL2, "multihost_batch_exec", sessionID, "", hasSessionGrant)
 	}
 	singleHost := ""
@@ -331,13 +324,9 @@ func (m *Manager) RevokeSessionGrants(sessionID string) {
 }
 
 // canRecordGrantSessionHost verifies from the persisted HITL record (and any edited command)
-// that ONLY an eligible single-host L1 approval in non-strict mode may confer an in-memory
-// session host grant. L2 approvals (or L2 edited commands) NEVER confer a session host grant
-// even if grantSessionHost=true.
-func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, currentAutonomy string) (string, bool) {
-	if config.NormalizeAutonomy(currentAutonomy) == "strict" {
-		return "", false
-	}
+// that ONLY an eligible single-host/local L1 approval may confer an in-memory session grant.
+// L2 approvals (or L2 edited commands) NEVER confer a session host grant even if grantSessionHost=true.
+func canRecordGrantSessionHost(kind, payloadJSON, editedCommand, _ string) (string, bool) {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(payloadJSON), &raw); err != nil || raw == nil {
 		return "", false

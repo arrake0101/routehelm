@@ -237,40 +237,45 @@ func TestWave30NativeCFSMProbeHubActionsAndPolicyTiers(t *testing.T) {
 		t.Fatalf("expected cross-scope apiSecretRef rejection, got %v", err)
 	}
 
-	// 4. connect_cfsm = L1 via unified PolicyEngine: strict -> HITL(no grant), smart -> HITL(grantable), auto_ops -> auto-exec!
+	// 4. connect_cfsm = L1 via unified PolicyEngine: strict -> HITL(grantable once per session), smart/auto_ops -> auto-exec!
 	strictConn, err := mustExecTool(t, mgr, sess.ID, "probe_hub_manage", map[string]any{
 		"action":       "connect_cfsm",
 		"panelUrl":     "https://status.example.com",
 		"apiSecretRef": secMeta.Ref,
 	})
-	if err != nil || strictConn.PendingHITL == nil || strictConn.PendingHITL.RiskTier != RiskTierL1 || strictConn.PendingHITL.CanGrantSessionHost {
-		t.Fatalf("expected strict connect_cfsm L1 HITL with CanGrantSessionHost=false, got out=%+v err=%v", strictConn.PendingHITL, err)
+	if err != nil || strictConn.PendingHITL == nil || strictConn.PendingHITL.RiskTier != RiskTierL1 || !strictConn.PendingHITL.CanGrantSessionHost {
+		t.Fatalf("expected strict connect_cfsm L1 HITL with CanGrantSessionHost=true, got out=%+v err=%v", strictConn.PendingHITL, err)
 	}
-
-	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "smart"})
-	smartConn, err := mustExecTool(t, mgr, sess.ID, "probe_hub_manage", map[string]any{
-		"action":       "connect_cfsm",
-		"panelUrl":     "https://status.example.com",
-		"apiSecretRef": secMeta.Ref,
-	})
-	if err != nil || smartConn.PendingHITL == nil || smartConn.PendingHITL.RiskTier != RiskTierL1 || !smartConn.PendingHITL.CanGrantSessionHost {
-		t.Fatalf("expected smart connect_cfsm L1 HITL with CanGrantSessionHost=true, got %+v err=%v", smartConn.PendingHITL, err)
-	}
-	if _, err := mgr.ApproveHITLWithScope(ctx, smartConn.PendingHITL.ApprovalID, "", "", "", true); err != nil {
+	if _, err := mgr.ApproveHITLWithScope(ctx, strictConn.PendingHITL.ApprovalID, "", "", "", true); err != nil {
 		t.Fatalf("ApproveHITLWithScope(connect_cfsm): %v", err)
 	}
 	if len(cfsmPort.connectCalls) != 1 || !mgr.HasSessionHostL1Grant(sess.ID, LocalOpsGrantScope) {
 		t.Fatalf("expected connect_cfsm executed & LocalOpsGrantScope recorded (calls=%d)", len(cfsmPort.connectCalls))
 	}
 
-	// Subsequent connect_cfsm in same granted smart session auto-executes!
-	smartConn2, err := mustExecTool(t, mgr, sess.ID, "probe_hub_manage", map[string]any{
+	// Subsequent connect_cfsm in same granted strict session auto-executes!
+	strictConn2, err := mustExecTool(t, mgr, sess.ID, "probe_hub_manage", map[string]any{
 		"action":       "connect_cfsm",
 		"panelUrl":     "https://status2.example.com",
 		"apiSecretRef": secMeta.Ref,
 	})
-	if err != nil || smartConn2.PendingHITL != nil || len(cfsmPort.connectCalls) != 2 {
-		t.Fatalf("expected granted smart connect_cfsm to auto-execute, got hitl=%+v err=%v calls=%d", smartConn2.PendingHITL, err, len(cfsmPort.connectCalls))
+	if err != nil || strictConn2.PendingHITL != nil || len(cfsmPort.connectCalls) != 2 {
+		t.Fatalf("expected granted strict connect_cfsm to auto-execute, got hitl=%+v err=%v calls=%d", strictConn2.PendingHITL, err, len(cfsmPort.connectCalls))
+	}
+
+	// In smart mode on a fresh session, connect_cfsm auto-executes directly with zero popup!
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "smart"})
+	sessSmartCF, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave30 Smart Auto"})
+	if err != nil {
+		t.Fatalf("CreateSession smart: %v", err)
+	}
+	smartConn, err := mustExecTool(t, mgr, sessSmartCF.ID, "probe_hub_manage", map[string]any{
+		"action":       "connect_cfsm",
+		"panelUrl":     "https://status-smart.example.com",
+		"apiSecretRef": secMeta.Ref,
+	})
+	if err != nil || smartConn.PendingHITL != nil || len(cfsmPort.connectCalls) != 3 {
+		t.Fatalf("expected smart connect_cfsm to auto-execute directly, got hitl=%+v err=%v calls=%d", smartConn.PendingHITL, err, len(cfsmPort.connectCalls))
 	}
 
 	// 5. deploy_cfsm = L2 HARD RED LINE — NEVER auto-executes even under auto_ops + active session grants!
@@ -351,35 +356,34 @@ func TestWave30NativeCFSMProbeHubActionsAndPolicyTiers(t *testing.T) {
 		"themeOptions":  map[string]any{"density": "compact"},
 		"saveAsDefault": true,
 	})
-	if err != nil || strictTheme.PendingHITL == nil || strictTheme.PendingHITL.RiskTier != RiskTierL1 || strictTheme.PendingHITL.CanGrantSessionHost {
-		t.Fatalf("expected strict apply_theme L1 HITL with CanGrantSessionHost=false, got %+v err=%v", strictTheme.PendingHITL, err)
+	if err != nil || strictTheme.PendingHITL == nil || strictTheme.PendingHITL.RiskTier != RiskTierL1 || !strictTheme.PendingHITL.CanGrantSessionHost {
+		t.Fatalf("expected strict apply_theme L1 HITL with CanGrantSessionHost=true, got %+v err=%v", strictTheme.PendingHITL, err)
 	}
 
-	// 6c. adopt_panel_server validates serverId; L1 under strict/smart/auto_ops
+	// 6c. adopt_panel_server validates serverId; L1 under strict (grantable)/smart/auto_ops
 	if _, err := mustExecTool(t, mgr, sess30B.ID, "probe_hub_manage", map[string]any{
 		"action": "adopt_panel_server",
 	}); err == nil || !strings.Contains(err.Error(), "serverId") {
 		t.Fatalf("expected serverId validation error, got %v", err)
 	}
-	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "smart"})
-	smartAdopt, err := mustExecTool(t, mgr, sess30B.ID, "probe_hub_manage", map[string]any{
+	strictAdopt, err := mustExecTool(t, mgr, sess30B.ID, "probe_hub_manage", map[string]any{
 		"action":   "adopt_panel_server",
 		"serverId": "srv-unmanaged-01",
 		"name":     "SG-Edge-02",
 		"ip":       "198.51.100.77",
 		"os":       "Debian 12",
 	})
-	if err != nil || smartAdopt.PendingHITL == nil || smartAdopt.PendingHITL.RiskTier != RiskTierL1 || !smartAdopt.PendingHITL.CanGrantSessionHost {
-		t.Fatalf("expected smart adopt_panel_server L1 HITL with CanGrantSessionHost=true, got %+v err=%v", smartAdopt.PendingHITL, err)
+	if err != nil || strictAdopt.PendingHITL == nil || strictAdopt.PendingHITL.RiskTier != RiskTierL1 || !strictAdopt.PendingHITL.CanGrantSessionHost {
+		t.Fatalf("expected strict adopt_panel_server L1 HITL with CanGrantSessionHost=true, got %+v err=%v", strictAdopt.PendingHITL, err)
 	}
-	if _, err := mgr.ApproveHITLWithScope(ctx, smartAdopt.PendingHITL.ApprovalID, "", "", "", true); err != nil {
+	if _, err := mgr.ApproveHITLWithScope(ctx, strictAdopt.PendingHITL.ApprovalID, "", "", "", true); err != nil {
 		t.Fatalf("ApproveHITLWithScope(adopt_panel_server): %v", err)
 	}
 	if len(cfsmPort.adoptServerCalls) != 1 || stringArg(cfsmPort.adoptServerCalls[0], "ip") != "198.51.100.77" {
-		t.Fatalf("expected AdoptPanelServer invoked after smart approval, got %+v", cfsmPort.adoptServerCalls)
+		t.Fatalf("expected AdoptPanelServer invoked after strict approval, got %+v", cfsmPort.adoptServerCalls)
 	}
 
-	// Subsequent apply_theme (Official Default "") and link adopt_panel_server (with hostId) auto-execute in granted smart session!
+	// Subsequent apply_theme (Official Default "") and link adopt_panel_server (with hostId) auto-execute in granted strict session!
 	autoTheme, err := mustExecTool(t, mgr, sess30B.ID, "probe_hub_manage", map[string]any{
 		"action":        "apply_theme",
 		"themeUrl":      "",
@@ -388,7 +392,7 @@ func TestWave30NativeCFSMProbeHubActionsAndPolicyTiers(t *testing.T) {
 		"saveAsDefault": true,
 	})
 	if err != nil || autoTheme.PendingHITL != nil || len(cfsmPort.applyThemeCalls) != 1 {
-		t.Fatalf("expected granted smart apply_theme to auto-execute, got hitl=%+v err=%v calls=%d", autoTheme.PendingHITL, err, len(cfsmPort.applyThemeCalls))
+		t.Fatalf("expected granted strict apply_theme to auto-execute, got hitl=%+v err=%v calls=%d", autoTheme.PendingHITL, err, len(cfsmPort.applyThemeCalls))
 	}
 	if !boolArg(cfsmPort.applyThemeCalls[0], "saveAsDefault") || stringArg(cfsmPort.applyThemeCalls[0], "siteTitle") != "Official Panel" {
 		t.Fatalf("unexpected ApplyCFSMTheme args: %+v", cfsmPort.applyThemeCalls[0])
@@ -400,7 +404,20 @@ func TestWave30NativeCFSMProbeHubActionsAndPolicyTiers(t *testing.T) {
 		"hostId":   "edge-jp-01",
 	})
 	if err != nil || autoLink.PendingHITL != nil || len(cfsmPort.adoptServerCalls) != 2 || stringArg(cfsmPort.adoptServerCalls[1], "hostId") != "edge-jp-01" {
-		t.Fatalf("expected granted smart link adopt_panel_server to auto-execute, got hitl=%+v err=%v calls=%+v", autoLink.PendingHITL, err, cfsmPort.adoptServerCalls)
+		t.Fatalf("expected granted strict link adopt_panel_server to auto-execute, got hitl=%+v err=%v calls=%+v", autoLink.PendingHITL, err, cfsmPort.adoptServerCalls)
+	}
+
+	// Under smart on fresh session, apply_theme & adopt_panel_server auto-execute directly!
+	setCapTest(t, cfg, config.PatchOp{Path: "agent.autonomy", Value: "smart"})
+	sessSmart30B, err := mgr.CreateSession(ctx, CreateSessionInput{Title: "Wave30B Smart"})
+	if err != nil {
+		t.Fatalf("CreateSession smart30B: %v", err)
+	}
+	if out, err := mustExecTool(t, mgr, sessSmart30B.ID, "probe_hub_manage", map[string]any{
+		"action":   "apply_theme",
+		"themeUrl": "https://cdn.example.org/themes/atlas",
+	}); err != nil || out.PendingHITL != nil || len(cfsmPort.applyThemeCalls) != 2 {
+		t.Fatalf("expected smart apply_theme auto-exec, got hitl=%+v err=%v calls=%d", out.PendingHITL, err, len(cfsmPort.applyThemeCalls))
 	}
 
 	// Under auto_ops on fresh session, apply_theme & adopt_panel_server both auto-execute directly!
@@ -412,7 +429,7 @@ func TestWave30NativeCFSMProbeHubActionsAndPolicyTiers(t *testing.T) {
 	if out, err := mustExecTool(t, mgr, sessAuto30B.ID, "probe_hub_manage", map[string]any{
 		"action":   "apply_theme",
 		"themeUrl": "https://cdn.example.org/themes/atlas",
-	}); err != nil || out.PendingHITL != nil || len(cfsmPort.applyThemeCalls) != 2 {
+	}); err != nil || out.PendingHITL != nil || len(cfsmPort.applyThemeCalls) != 3 {
 		t.Fatalf("expected auto_ops apply_theme auto-exec, got hitl=%+v err=%v calls=%d", out.PendingHITL, err, len(cfsmPort.applyThemeCalls))
 	}
 	if out, err := mustExecTool(t, mgr, sessAuto30B.ID, "probe_hub_manage", map[string]any{

@@ -50,34 +50,71 @@ func (r *CapabilityRegistry) execSSHOrWorkflowRun(ctx context.Context, sessionID
 		return toolExecOutcome{}, errors.New("INVALID_ARGS: no target hostId specified")
 	}
 
-	// Wave 25 D8: 3-tier risk classification (L0 read-only / L1 reversible / L2 high-risk)
 	sshDecision := RiskDecision{Tier: RiskTierL2, Reason: "workflow_multihost"}
 	if workflowID == "" {
 		sshDecision = EvaluateSSHRisk(cfg.Agent.Autonomy, sessionID, hostIDs, command, r.hasSessionGrant)
-		if sshDecision.AutoExecute && len(hostIDs) == 1 && r.sshPort != nil {
-			execRes, eerr := r.sshPort.ExecCommand(ctx, hostIDs[0], command, ExecBridgeOpts{
-				Timeout:        30 * time.Second,
-				MaxOutputBytes: 64 * 1024,
-				Mutating:       sshDecision.Tier != RiskTierL0,
-			})
-			if eerr != nil {
-				return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(eerr.Error()))
+		if sshDecision.AutoExecute && r.sshPort != nil {
+			if len(hostIDs) == 1 {
+				execRes, eerr := r.sshPort.ExecCommand(ctx, hostIDs[0], command, ExecBridgeOpts{
+					Timeout:        30 * time.Second,
+					MaxOutputBytes: 64 * 1024,
+					Mutating:       sshDecision.Tier != RiskTierL0,
+				})
+				if eerr != nil {
+					return toolExecOutcome{DurationMs: time.Since(start).Milliseconds()}, errors.New(r.scrubText(eerr.Error()))
+				}
+				return toolExecOutcome{
+					Result: r.sanitizeAgentResult(map[string]any{
+						"hostId":       hostIDs[0],
+						"command":      r.scrubText(command),
+						"exitCode":     execRes.ExitCode,
+						"stdout":       r.scrubText(execRes.Stdout),
+						"stderr":       r.scrubText(execRes.Stderr),
+						"durationMs":   execRes.DurationMs,
+						"truncated":    execRes.Truncated,
+						"riskTier":     sshDecision.Tier,
+						"autoExecuted": true,
+					}),
+					ReadOnly:   sshDecision.Tier == RiskTierL0,
+					DurationMs: time.Since(start).Milliseconds(),
+				}, nil
 			}
-			return toolExecOutcome{
-				Result: r.sanitizeAgentResult(map[string]any{
-					"hostId":       hostIDs[0],
-					"command":      r.scrubText(command),
-					"exitCode":     execRes.ExitCode,
-					"stdout":       r.scrubText(execRes.Stdout),
-					"stderr":       r.scrubText(execRes.Stderr),
-					"durationMs":   execRes.DurationMs,
-					"truncated":    execRes.Truncated,
-					"riskTier":     sshDecision.Tier,
-					"autoExecuted": true,
-				}),
-				ReadOnly:   sshDecision.Tier == RiskTierL0,
-				DurationMs: time.Since(start).Milliseconds(),
-			}, nil
+			if len(hostIDs) > 1 && sshDecision.Tier == RiskTierL0 {
+				results := make([]map[string]any, 0, len(hostIDs))
+				for _, hid := range hostIDs {
+					execRes, eerr := r.sshPort.ExecCommand(ctx, hid, command, ExecBridgeOpts{
+						Timeout:        30 * time.Second,
+						MaxOutputBytes: 64 * 1024,
+						Mutating:       false,
+					})
+					if eerr != nil {
+						results = append(results, map[string]any{
+							"hostId": hid,
+							"error":  r.scrubText(eerr.Error()),
+						})
+						continue
+					}
+					results = append(results, map[string]any{
+						"hostId":     hid,
+						"exitCode":   execRes.ExitCode,
+						"stdout":     r.scrubText(execRes.Stdout),
+						"stderr":     r.scrubText(execRes.Stderr),
+						"durationMs": execRes.DurationMs,
+						"truncated":  execRes.Truncated,
+					})
+				}
+				return toolExecOutcome{
+					Result: r.sanitizeAgentResult(map[string]any{
+						"hostIds":      hostIDs,
+						"command":      r.scrubText(command),
+						"results":      results,
+						"riskTier":     RiskTierL0,
+						"autoExecuted": true,
+					}),
+					ReadOnly:   true,
+					DurationMs: time.Since(start).Milliseconds(),
+				}, nil
+			}
 		}
 	}
 
