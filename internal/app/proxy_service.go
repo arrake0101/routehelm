@@ -216,12 +216,25 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 		CacheDir:          cacheDir,
 		CoreServiceClient: d.CoreService,
 		EnsureWintunFunc:  probe.EnsureWintunDLL,
+		FastResolveKernelFunc: func(customPath string) proxy.KernelInfo {
+			cp := strings.TrimSpace(customPath)
+			if cp == "" && d.Config != nil {
+				cp = strings.TrimSpace(d.Config.Get().LocalProxy.CustomBinPath)
+			}
+			info := probe.ManagedSingBoxFastStatusWithCustom(dataDir, cp)
+			return proxy.KernelInfo{
+				Installed: info.Installed,
+				Path:      info.Path,
+				Source:    info.Source,
+				Version:   info.Version,
+			}
+		},
 		ResolveKernelFunc: func(customPath string) proxy.KernelInfo {
 			cp := strings.TrimSpace(customPath)
 			if cp == "" && d.Config != nil {
 				cp = strings.TrimSpace(d.Config.Get().LocalProxy.CustomBinPath)
 			}
-			info := probe.ManagedSingBoxStatusWithCustom(dataDir, cp)
+			info := probe.ManagedSingBoxVersionStatusWithCustom(dataDir, cp)
 			return proxy.KernelInfo{
 				Installed: info.Installed,
 				Path:      info.Path,
@@ -688,7 +701,7 @@ func (s *ProxyService) syncManagerKernelInfo(customBinPath string) {
 		return
 	}
 	cp := strings.TrimSpace(customBinPath)
-	kInfo := probe.ManagedSingBoxStatusWithCustom(s.effectiveDataDir(), cp)
+	kInfo := probe.ManagedSingBoxVersionStatusWithCustom(s.effectiveDataDir(), cp)
 	s.deps.Proxy.SetKernelInfo(proxy.KernelInfo{
 		Installed: kInfo.Installed,
 		Path:      kInfo.Path,

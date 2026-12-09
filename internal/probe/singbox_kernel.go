@@ -68,8 +68,10 @@ type singBoxMetaCacheKey struct {
 }
 
 type singBoxMetaCacheEntry struct {
-	version string
-	sha256  string
+	version    string
+	versionSet bool
+	sha256     string
+	sha256Set  bool
 }
 
 var (
@@ -142,6 +144,10 @@ func lookupPinnedSingBoxSHA256(ver, assetName string) (string, bool) {
 }
 
 func cachedSingBoxBinaryMetadata(binPath string) (version, sha256Hex string) {
+	return cachedSingBoxBinaryMetadataOpts(binPath, true, true)
+}
+
+func cachedSingBoxBinaryMetadataOpts(binPath string, needVersion, needSHA bool) (version, sha256Hex string) {
 	cleanPath := filepath.Clean(strings.TrimSpace(binPath))
 	if cleanPath == "" || cleanPath == "." {
 		return "", ""
@@ -156,31 +162,65 @@ func cachedSingBoxBinaryMetadata(binPath string) (version, sha256Hex string) {
 		modTimeUnixNano: st.ModTime().UnixNano(),
 	}
 	singBoxMetaCacheMu.RLock()
-	if entry, ok := singBoxMetaCache[key]; ok {
-		singBoxMetaCacheMu.RUnlock()
-		return entry.version, entry.sha256
-	}
+	entry, ok := singBoxMetaCache[key]
 	singBoxMetaCacheMu.RUnlock()
 
+	if !needVersion && !needSHA {
+		if ok {
+			return entry.version, entry.sha256
+		}
+		return "", ""
+	}
+	haveVer := ok && entry.versionSet
+	haveSHA := ok && entry.sha256Set
+	if (!needVersion || haveVer) && (!needSHA || haveSHA) {
+		return entry.version, entry.sha256
+	}
+
 	singBoxMetaCacheMisses.Add(1)
-	ver := detectSingBoxBinaryVersion(cleanPath)
-	sum := computeFileSHA256(cleanPath)
+	ver := entry.version
+	verSet := haveVer
+	if needVersion && !verSet {
+		ver = detectSingBoxBinaryVersion(cleanPath)
+		verSet = true
+	}
+	sum := entry.sha256
+	shaSet := haveSHA
+	if needSHA && !shaSet {
+		sum = computeFileSHA256(cleanPath)
+		shaSet = true
+	}
 
 	singBoxMetaCacheMu.Lock()
+	existing, existsSame := singBoxMetaCache[key]
 	for k := range singBoxMetaCache {
-		if k.cleanPath == cleanPath {
+		if k.cleanPath == cleanPath && k != key {
 			delete(singBoxMetaCache, k)
 		}
 	}
 	if len(singBoxMetaCache) >= 64 {
 		clear(singBoxMetaCache)
+		existsSame = false
 	}
-	singBoxMetaCache[key] = singBoxMetaCacheEntry{
-		version: ver,
-		sha256:  sum,
+	merged := singBoxMetaCacheEntry{
+		version:    ver,
+		versionSet: verSet,
+		sha256:     sum,
+		sha256Set:  shaSet,
 	}
+	if existsSame {
+		if !merged.versionSet && existing.versionSet {
+			merged.version = existing.version
+			merged.versionSet = true
+		}
+		if !merged.sha256Set && existing.sha256Set {
+			merged.sha256 = existing.sha256
+			merged.sha256Set = true
+		}
+	}
+	singBoxMetaCache[key] = merged
 	singBoxMetaCacheMu.Unlock()
-	return ver, sum
+	return merged.version, merged.sha256
 }
 
 func storeSingBoxBinaryMetadataCache(binPath, ver, sum string) {
@@ -207,8 +247,10 @@ func storeSingBoxBinaryMetadataCache(binPath, ver, sum string) {
 		fileSize:        st.Size(),
 		modTimeUnixNano: st.ModTime().UnixNano(),
 	}] = singBoxMetaCacheEntry{
-		version: ver,
-		sha256:  sum,
+		version:    ver,
+		versionSet: ver != "",
+		sha256:     sum,
+		sha256Set:  sum != "",
 	}
 }
 
@@ -311,6 +353,23 @@ func ResolveSingBoxBinary(dataDir, customPath string) (binPath, source string) {
 
 // ManagedSingBoxStatusWithCustom resolves sing-box status honoring an optional user-configured custom binary path.
 func ManagedSingBoxStatusWithCustom(dataDir, customPath string) ManagedSingBoxInfo {
+	return managedSingBoxStatusOpts(dataDir, customPath, true, true)
+}
+
+// ManagedSingBoxFastStatusWithCustom resolves the sing-box binary path via os.Stat only,
+// populating Version/SHA256 solely from an existing metadata cache hit without spawning
+// a subprocess or hashing the binary.
+func ManagedSingBoxFastStatusWithCustom(dataDir, customPath string) ManagedSingBoxInfo {
+	return managedSingBoxStatusOpts(dataDir, customPath, false, false)
+}
+
+// ManagedSingBoxVersionStatusWithCustom resolves sing-box path and version without
+// computing the full binary SHA-256 (for callers that do not use the digest).
+func ManagedSingBoxVersionStatusWithCustom(dataDir, customPath string) ManagedSingBoxInfo {
+	return managedSingBoxStatusOpts(dataDir, customPath, true, false)
+}
+
+func managedSingBoxStatusOpts(dataDir, customPath string, needVersion, needSHA bool) ManagedSingBoxInfo {
 	expected := ManagedSingBoxPath(dataDir)
 	binPath, src := ResolveSingBoxBinary(dataDir, customPath)
 	if binPath == "" {
@@ -320,7 +379,7 @@ func ManagedSingBoxStatusWithCustom(dataDir, customPath string) ManagedSingBoxIn
 			Source:       "missing",
 		}
 	}
-	ver, sum := cachedSingBoxBinaryMetadata(binPath)
+	ver, sum := cachedSingBoxBinaryMetadataOpts(binPath, needVersion, needSHA)
 	return ManagedSingBoxInfo{
 		Installed:    true,
 		Path:         binPath,

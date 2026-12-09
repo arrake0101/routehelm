@@ -113,9 +113,10 @@ type StartOptions struct {
 type ManagerConfig struct {
 	DataDir            string
 	CacheDir           string
-	CompileFunc        func(ctx context.Context, req CompileRequest) (CompileResult, error)
-	ResolveKernelFunc  func(customPath string) KernelInfo
-	ScrubFunc          func(string) string
+	CompileFunc           func(ctx context.Context, req CompileRequest) (CompileResult, error)
+	ResolveKernelFunc     func(customPath string) KernelInfo
+	FastResolveKernelFunc func(customPath string) KernelInfo
+	ScrubFunc             func(string) string
 	EmitFunc           func(event string, data any)
 	SysProxyBackend    SysProxyBackend
 	GuardSpawner       GuardSpawner
@@ -225,7 +226,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 		},
 	}
 
-	if m.resolveKernelFn != nil {
+	if cfg.FastResolveKernelFunc != nil {
+		m.refreshKernelInfoLocked(cfg.FastResolveKernelFunc(""))
+	} else if m.resolveKernelFn != nil {
 		m.refreshKernelInfoLocked(m.resolveKernelFn(""))
 	}
 	return m
