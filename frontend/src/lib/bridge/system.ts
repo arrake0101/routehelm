@@ -1,9 +1,42 @@
 import { ensureLocaleLoaded, persistLocaleHint } from '../i18n';
-import type { Settings } from '../settings-schema';
+import { normalizeMonitorSnapshot } from '../probe-types';
+import type { Settings, SetupInboxStatus } from '../settings-schema';
 import type { ShellBootstrapState, PaletteItem, QuitGuardStatus, GuardChoice, UpdaterStatus, BackupSnapshotInfo } from './types';
 import { detectRuntimeMode, callBackend, emitStandalone } from './shared';
 
 const loadStandalone = () => import('../standalone/system-standalone');
+
+function normalizeBootstrapSetupInbox(
+  raw: SetupInboxStatus | null | undefined,
+): SetupInboxStatus | null {
+  if (!raw) return null;
+  const safeItems = Array.isArray(raw.items)
+    ? raw.items.map((it) => ({
+        ...it,
+        scopes: Array.isArray(it.scopes) ? it.scopes : [],
+        missingScopes: Array.isArray(it.missingScopes) ? it.missingScopes : [],
+        guideSteps: Array.isArray(it.guideSteps) ? it.guideSteps : [],
+        guideStepsEn: Array.isArray(it.guideStepsEn) ? it.guideStepsEn : [],
+        quickActions: Array.isArray(it.quickActions) ? it.quickActions : [],
+      }))
+    : [];
+  const rawPanel = raw.probePanel;
+  return {
+    llmReady: Boolean(raw.llmReady),
+    llmProvider: raw.llmProvider ?? '',
+    pendingCount: typeof raw.pendingCount === 'number' ? raw.pendingCount : 0,
+    expiredCount: typeof raw.expiredCount === 'number' ? raw.expiredCount : 0,
+    items: safeItems,
+    probePanel: {
+      configured: Boolean(rawPanel?.configured),
+      activeBackend: rawPanel?.activeBackend ?? '',
+      targetLabel: rawPanel?.targetLabel ?? '',
+      endpoint: rawPanel?.endpoint ?? '',
+      eligibleHosts: Array.isArray(rawPanel?.eligibleHosts) ? rawPanel.eligibleHosts : [],
+      excludedHosts: Array.isArray(rawPanel?.excludedHosts) ? rawPanel.excludedHosts : [],
+    },
+  };
+}
 
 export const ShellApi = {
   async getBootstrapState(): Promise<ShellBootstrapState> {
@@ -18,6 +51,16 @@ export const ShellApi = {
         locales: Array.isArray(raw.locales) ? raw.locales : [],
         recentLogs: Array.isArray(raw.recentLogs) ? raw.recentLogs : [],
         themePresets: Array.isArray(raw.themePresets) ? raw.themePresets : [],
+        credentials: Array.isArray(raw.credentials) ? raw.credentials : undefined,
+        unreadCronCount:
+          typeof raw.unreadCronCount === 'number' ? raw.unreadCronCount : undefined,
+        cronSessions: Array.isArray(raw.cronSessions) ? raw.cronSessions : undefined,
+        updaterStatus: raw.updaterStatus ?? null,
+        setupInbox: normalizeBootstrapSetupInbox(raw.setupInbox),
+        proxyStatus: raw.proxyStatus ?? null,
+        monitorSnapshot: raw.monitorSnapshot
+          ? normalizeMonitorSnapshot(raw.monitorSnapshot)
+          : null,
         needsDataDirConfirm: needsConfirm,
         needsConfirm,
         recommendedDataDir: raw.recommendedDataDir || raw.dataDir,

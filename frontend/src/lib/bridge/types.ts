@@ -1,5 +1,15 @@
 import type { LocaleInfo } from '../i18n';
-import type { ConnectorEndpoint, Settings, ThemePreset } from '../settings-schema';
+import type { MonitorSnapshotDTO } from '../probe-types';
+import type { ProxyRuntimeStatus } from '../proxy-types';
+import type { ConnectorEndpoint, Settings, SetupInboxStatus, ThemePreset } from '../settings-schema';
+
+export interface BootstrapCronSession {
+  scheduleId: string;
+  slug: string;
+  name: string;
+  cronExpr: string;
+  kind: string;
+}
 
 export interface ShellBootstrapState {
   settings: Settings;
@@ -8,6 +18,13 @@ export interface ShellBootstrapState {
   locales: LocaleInfo[];
   recentLogs: LogEntry[];
   themePresets: ThemePreset[];
+  credentials?: CredentialMeta[];
+  unreadCronCount?: number;
+  cronSessions?: BootstrapCronSession[];
+  updaterStatus?: UpdaterStatus | null;
+  setupInbox?: SetupInboxStatus | null;
+  proxyStatus?: ProxyRuntimeStatus | null;
+  monitorSnapshot?: MonitorSnapshotDTO | null;
   homeDir: string;
   dataDir: string;
   cacheDir: string;

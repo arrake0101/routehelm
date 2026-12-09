@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import type * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
-import { FlowApi, UpdaterApi, type LogEntry } from '@/lib/bridge';
+import { FlowApi, LogsApi, UpdaterApi, type LogEntry } from '@/lib/bridge';
+import { defaultSettings } from '@/lib/settings-schema';
 import type { HostTelemetryFrame, ProbeHubStatus, ProbeTelemetryEvent } from '@/lib/probe-types';
 import {
   applyMonitorSnapshot,
@@ -532,5 +533,162 @@ describe('Wave 27 Track 5 — External Runtime Stores, Tray-Idle Suspension, Laz
     });
     expect(getHostProbeStage('h-stage')).toBeNull();
     expect(screen.getByTestId('stage-probe').textContent).toBe('idle');
+  });
+
+  it('collapses cold-boot shell IPC calls into 1 ShellService.GetBootstrapState RPC in desktop/HTTP mode', async () => {
+    const win = window as unknown as { __ROUTEHELM_HTTP_API__?: string };
+    const prevApi = win.__ROUTEHELM_HTTP_API__;
+    win.__ROUTEHELM_HTTP_API__ = 'http://127.0.0.1:18490';
+
+    const rpcMethods: string[] = [];
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation(() => () => {});
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      const rpcIdx = url.indexOf('/api/rpc/');
+      const method = rpcIdx >= 0 ? url.slice(rpcIdx + '/api/rpc/'.length) : url;
+      rpcMethods.push(method);
+
+      let result: unknown = {};
+      if (method === 'ShellService.GetBootstrapState') {
+        result = {
+          settings: defaultSettings(),
+          effectiveLocale: 'zh-CN',
+          locales: [
+            { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
+            { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
+          ],
+          recentLogs: [],
+          themePresets: [],
+          credentials: [],
+          unreadCronCount: 0,
+          cronSessions: [
+            {
+              scheduleId: 'sch-1',
+              slug: 'nightly-check',
+              name: 'Nightly Check',
+              cronExpr: '0 3 * * *',
+              kind: 'CRON',
+            },
+          ],
+          updaterStatus: {
+            currentVersion: '1.1.0',
+            channel: 'stable',
+            checkInterval: 'daily',
+            downloadPolicy: 'notify-only',
+            proxyMode: 'system',
+            state: 'idle',
+            updateAvailable: false,
+            skipped: false,
+            assetSize: 0,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            progressPercent: 0,
+            verified: false,
+            installOnQuit: false,
+            restartPending: false,
+          },
+          setupInbox: {
+            llmReady: true,
+            llmProvider: 'openai',
+            pendingCount: 0,
+            expiredCount: 0,
+            items: [],
+            probePanel: {
+              configured: false,
+              activeBackend: 'none',
+              targetLabel: '',
+              endpoint: '',
+              eligibleHosts: [],
+              excludedHosts: [],
+            },
+          },
+          proxyStatus: {
+            running: false,
+            state: 'stopped',
+            mode: 'rule',
+            mixedListen: '127.0.0.1:7897',
+            mixedPort: 7897,
+            allowLan: false,
+            systemProxyEnabled: false,
+            tunEnabled: false,
+            tunMode: 'disabled',
+            tunStack: 'system',
+            tunInterface: 'utun-rh',
+            runningViaService: false,
+            serviceInstalled: false,
+            serviceRunning: false,
+            serviceVersion: '',
+            kernelInstalled: false,
+            kernelPath: '',
+            kernelSource: 'missing',
+            kernelVersion: '',
+            activeSourceKind: '',
+            activeProfileId: '',
+            activeProfileName: '',
+            upRateBps: 0,
+            downRateBps: 0,
+            antiLoopHostCount: 0,
+            antiLoopProbeDomain: '',
+            cachedRuleSets: 0,
+          },
+          monitorSnapshot: {
+            status: makeStatus({ connectionState: 'disconnected' }),
+            frames: [],
+            panelServers: [],
+            panelServersUpdatedAt: '',
+            panelServersStale: false,
+            syncing: false,
+            seq: 1,
+          },
+          homeDir: '/tmp/rh',
+          dataDir: '/tmp/rh/data',
+          cacheDir: '/tmp/rh/cache',
+        };
+      } else if (method === 'HostService.ListHosts') {
+        result = [];
+      } else if (method === 'SSHService.ListActiveSessions') {
+        result = [];
+      }
+      return new Response(JSON.stringify({ result }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    try {
+      const { unmount } = render(<App initialRoute="hosts" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('host-workbench')).toBeInTheDocument();
+        expect(rpcMethods).toContain('ShellService.GetBootstrapState');
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      unmount();
+
+      const shellBootRpcs = rpcMethods.filter((m) =>
+        [
+          'ShellService.GetBootstrapState',
+          'SettingsService.GetSettings',
+          'I18nService.ListLocales',
+          'LogService.List',
+          'VaultService.ListCredentials',
+          'AgentService.UnreadCronCount',
+          'FlowService.ListFlows',
+          'UpdaterService.GetStatus',
+          'SettingsService.GetSetupInboxStatus',
+          'ProxyService.GetStatus',
+          'ProbeService.GetMonitorSnapshot',
+        ].includes(m),
+      );
+      expect(shellBootRpcs).toEqual(['ShellService.GetBootstrapState']);
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      if (prevApi === undefined) {
+        delete win.__ROUTEHELM_HTTP_API__;
+      } else {
+        win.__ROUTEHELM_HTTP_API__ = prevApi;
+      }
+    }
   });
 });

@@ -1163,32 +1163,142 @@ type ShellService struct{ deps *Deps }
 
 func NewShellService(deps *Deps) *ShellService { return &ShellService{deps: deps} }
 
+type BootstrapCronSession struct {
+	ScheduleID string `json:"scheduleId"`
+	Slug       string `json:"slug"`
+	Name       string `json:"name"`
+	CronExpr   string `json:"cronExpr"`
+	Kind       string `json:"kind"`
+}
+
 type BootstrapState struct {
-	Settings            config.Settings      `json:"settings"`
-	EffectiveLocale     string               `json:"effectiveLocale"`
-	Catalog             map[string]string    `json:"catalog"`
-	Locales             []i18n.LocaleInfo    `json:"locales"`
-	RecentLogs          []LogEntry           `json:"recentLogs"`
-	ThemePresets        []config.ThemePreset `json:"themePresets"`
-	HomeDir             string               `json:"homeDir"`
-	DataDir             string               `json:"dataDir"`
-	CacheDir            string               `json:"cacheDir"`
-	DataDirMode         string               `json:"dataDirMode,omitempty"`
-	NeedsDataDirConfirm bool                 `json:"needsDataDirConfirm,omitempty"`
-	LegacyDir           string               `json:"legacyDir,omitempty"`
-	LegacyDetected      bool                 `json:"legacyDetected,omitempty"`
+	Settings            config.Settings           `json:"settings"`
+	EffectiveLocale     string                    `json:"effectiveLocale"`
+	Catalog             map[string]string         `json:"catalog,omitempty"`
+	Locales             []i18n.LocaleInfo         `json:"locales"`
+	RecentLogs          []LogEntry                `json:"recentLogs"`
+	ThemePresets        []config.ThemePreset      `json:"themePresets"`
+	Credentials         []vault.CredentialMeta    `json:"credentials"`
+	UnreadCronCount     int                       `json:"unreadCronCount"`
+	CronSessions        []BootstrapCronSession    `json:"cronSessions"`
+	UpdaterStatus       *updater.StatusDTO        `json:"updaterStatus,omitempty"`
+	SetupInbox          *SetupInboxStatus         `json:"setupInbox,omitempty"`
+	ProxyStatus         *ProxyRuntimeStatusDTO    `json:"proxyStatus,omitempty"`
+	MonitorSnapshot     *probe.MonitorSnapshotDTO `json:"monitorSnapshot,omitempty"`
+	HomeDir             string                    `json:"homeDir"`
+	DataDir             string                    `json:"dataDir"`
+	CacheDir            string                    `json:"cacheDir"`
+	DataDirMode         string                    `json:"dataDirMode,omitempty"`
+	NeedsDataDirConfirm bool                      `json:"needsDataDirConfirm,omitempty"`
+	LegacyDir           string                    `json:"legacyDir,omitempty"`
+	LegacyDetected      bool                      `json:"legacyDetected,omitempty"`
 }
 
 func (s *ShellService) GetBootstrapState() BootstrapState {
-	cfg := s.deps.Config.Get()
-	loc := s.deps.I18n.ResolveEffectiveUILocale(cfg.UI.Locale, "zh-CN")
+	return s.getBootstrapState(false)
+}
+
+func (s *ShellService) getBootstrapState(includeCatalog bool) BootstrapState {
+	if s == nil || s.deps == nil {
+		return BootstrapState{
+			Locales:      []i18n.LocaleInfo{},
+			RecentLogs:   []LogEntry{},
+			ThemePresets: config.GetBuiltinPresets(),
+			Credentials:  []vault.CredentialMeta{},
+			CronSessions: []BootstrapCronSession{},
+		}
+	}
+	ctx := context.Background()
+	cfg := config.DefaultSettings()
+	if s.deps.Config != nil {
+		cfg = s.deps.Config.Get()
+	}
+	loc := "zh-CN"
+	locales := []i18n.LocaleInfo{}
+	var catalog map[string]string
+	if s.deps.I18n != nil {
+		loc = s.deps.I18n.ResolveEffectiveUILocale(cfg.UI.Locale, "zh-CN")
+		if includeCatalog {
+			catalog = s.deps.I18n.Catalog(loc)
+		}
+		if list := s.deps.I18n.ListLocales(); list != nil {
+			locales = list
+		}
+	}
+	recentLogs := []LogEntry{}
+	if s.deps.Logs != nil {
+		if list := s.deps.Logs.List("all", "", 100); list != nil {
+			recentLogs = list
+		}
+	}
+	creds := []vault.CredentialMeta{}
+	if s.deps.Vault != nil {
+		if list, err := s.deps.Vault.ListMeta(ctx, ""); err == nil && list != nil {
+			creds = list
+		}
+	}
+	unreadCron := 0
+	if s.deps.Agent != nil {
+		unreadCron = s.deps.Agent.UnreadCronCount(ctx)
+	}
+	cronSessions := []BootstrapCronSession{}
+	if s.deps.Store != nil {
+		if scheds, err := s.deps.Store.ListEnabledFlowSchedules(ctx); err == nil && len(scheds) > 0 {
+			cronSessions = make([]BootstrapCronSession, 0, len(scheds))
+			for idx, sch := range scheds {
+				schedID := strings.TrimSpace(sch.ID)
+				if schedID == "" {
+					schedID = strconv.Itoa(idx)
+				}
+				name := strings.TrimSpace(sch.Name)
+				if name == "" {
+					name = sch.Slug
+				}
+				cronSessions = append(cronSessions, BootstrapCronSession{
+					ScheduleID: schedID,
+					Slug:       sch.Slug,
+					Name:       name,
+					CronExpr:   sch.CronExpr,
+					Kind:       "CRON",
+				})
+			}
+		}
+	}
+	var updSt *updater.StatusDTO
+	if s.deps.Updater != nil {
+		st := s.deps.Updater.GetStatus()
+		updSt = &st
+	}
+	var setupInbox *SetupInboxStatus
+	if s.deps.Settings != nil {
+		inbox := s.deps.Settings.GetSetupInboxStatus()
+		setupInbox = &inbox
+	}
+	var proxyStatus *ProxyRuntimeStatusDTO
+	if s.deps.ProxySvc != nil && s.deps.Proxy != nil {
+		if st, err := s.deps.ProxySvc.GetStatus(); err == nil {
+			proxyStatus = &st
+		}
+	}
+	var monitorSnap *probe.MonitorSnapshotDTO
+	if s.deps.ProbeSvc != nil && s.deps.ProbeHub != nil {
+		snap := s.deps.ProbeSvc.GetMonitorSnapshot()
+		monitorSnap = &snap
+	}
 	return BootstrapState{
 		Settings:            cfg,
 		EffectiveLocale:     loc,
-		Catalog:             s.deps.I18n.Catalog(loc),
-		Locales:             s.deps.I18n.ListLocales(),
-		RecentLogs:          s.deps.Logs.List("all", "", 100),
+		Catalog:             catalog,
+		Locales:             locales,
+		RecentLogs:          recentLogs,
 		ThemePresets:        config.GetBuiltinPresets(),
+		Credentials:         creds,
+		UnreadCronCount:     unreadCron,
+		CronSessions:        cronSessions,
+		UpdaterStatus:       updSt,
+		SetupInbox:          setupInbox,
+		ProxyStatus:         proxyStatus,
+		MonitorSnapshot:     monitorSnap,
 		HomeDir:             s.deps.Paths.HomeDir,
 		DataDir:             s.deps.Paths.DataDir,
 		CacheDir:            s.deps.Paths.CacheDir,

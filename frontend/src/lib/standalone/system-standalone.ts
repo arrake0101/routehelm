@@ -4,6 +4,7 @@ import type { PatchRequest, Settings } from '../settings-schema';
 import { BUILTIN_PRESETS } from '../theme';
 import type {
   BackupSnapshotInfo,
+  BootstrapCronSession,
   GuardChoice,
   PaletteItem,
   QuitGuardStatus,
@@ -16,18 +17,65 @@ import { applyStandalonePatch, standalone } from '../standalone-bridge-state';
 
 export const standaloneShellApi = {
   async getBootstrapState(): Promise<ShellBootstrapState> {
-    const loc = resolveEffectiveLocale(standalone.settings.ui.locale);
+    const [{ SettingsApi, I18nApi, VaultApi }, { AgentApi }, { FlowApi }, { ProxyApi }] =
+      await Promise.all([
+        import('../bridge/settings'),
+        import('../bridge/agent'),
+        import('../bridge/flow'),
+        import('../bridge/proxy'),
+      ]);
+    const [
+      settings,
+      locales,
+      credentials,
+      recentLogs,
+      unreadCronCount,
+      flows,
+      updaterStatus,
+      setupInbox,
+      proxyStatus,
+    ] = await Promise.all([
+      SettingsApi.get(),
+      I18nApi.listLocales(),
+      VaultApi.list().catch(() => []),
+      LogsApi.list('all', '', 100).catch(() => [...standalone.logs]),
+      AgentApi.unreadCronCount().catch(() => 0),
+      FlowApi.listFlows().catch(() => []),
+      UpdaterApi.getStatus().catch(() => null),
+      SettingsApi.getSetupInboxStatus().catch(() => null),
+      ProxyApi.getStatus().catch(() => null),
+    ]);
+    const loc = resolveEffectiveLocale(settings?.ui?.locale ?? standalone.settings.ui.locale);
     const catalog = await ensureLocaleLoaded(loc);
+    const cronSessions: BootstrapCronSession[] = [];
+    for (const flow of flows) {
+      const schedules = flow.schedules ?? [];
+      for (let idx = 0; idx < schedules.length; idx += 1) {
+        const sch = schedules[idx];
+        if (sch.enabled) {
+          cronSessions.push({
+            scheduleId: sch.id || `${idx}`,
+            slug: flow.slug,
+            name: sch.name || flow.name || flow.slug,
+            cronExpr: sch.cronExpr,
+            kind: 'CRON',
+          });
+        }
+      }
+    }
     return {
-      settings: JSON.parse(JSON.stringify(standalone.settings)) as Settings,
+      settings,
       effectiveLocale: loc,
       catalog,
-      locales: [
-        { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
-        { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
-      ],
-      recentLogs: [...standalone.logs],
+      locales,
+      recentLogs,
       themePresets: BUILTIN_PRESETS,
+      credentials,
+      unreadCronCount,
+      cronSessions,
+      updaterStatus,
+      setupInbox,
+      proxyStatus,
       homeDir: standalone.dataDirInfo.dataDir,
       dataDir: standalone.dataDirInfo.dataDir,
       cacheDir: standalone.dataDirInfo.cacheDir,
