@@ -841,21 +841,116 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
     );
     expect(screen.getByTestId('titlebar-proxy-chip')).toHaveTextContent('代理已停止');
     assertZeroCjkInMono(container);
+
+    rerender(
+      <TitlebarProxyChip
+        status={{
+          ...runningStatus,
+          running: true,
+          systemProxyEnabled: false,
+          tunEnabled: true,
+          tunMode: 'enabled',
+          tunStack: 'mixed',
+          tunInterface: 'RouteHelmTun',
+        }}
+        locale="zh-CN"
+      />,
+    );
+    const tunChip = screen.getByTestId('titlebar-proxy-chip');
+    expect(tunChip).toHaveAttribute('data-proxy-state', 'tun');
+    expect(tunChip).toHaveTextContent('TUN 代理');
+    expect(tunChip.getAttribute('title')).toContain('mixed/RouteHelmTun');
+    assertZeroCjkInMono(container);
+
+    rerender(
+      <TitlebarProxyChip
+        status={{
+          ...runningStatus,
+          running: true,
+          systemProxyEnabled: true,
+          tunEnabled: true,
+          tunMode: 'enabled',
+          tunStack: 'mixed',
+          tunInterface: 'RouteHelmTun',
+        }}
+        locale="zh-CN"
+      />,
+    );
+    expect(screen.getByTestId('titlebar-proxy-chip')).toHaveAttribute('data-proxy-state', 'tun');
+    expect(screen.getByTestId('titlebar-proxy-chip')).toHaveTextContent('TUN + 代理');
+    assertZeroCjkInMono(container);
   });
 
-  it('renders LocalProxySettingsTab with CJK-safe kernel path, disabled TUN switch, and saves settings', async () => {
+  it('handles TUN toggle privilege prompt -> 1-click Core Service install -> automatic TUN retry', async () => {
+    const api = createStandaloneProxyApi({
+      coreService: {
+        supported: true,
+        installed: false,
+        running: false,
+        healthy: false,
+        platform: 'windows',
+        elevationMethod: 'uac',
+        needsUpgrade: false,
+      },
+    });
+    const setTunSpy = vi.spyOn(api, 'setTunMode');
+    const installSvcSpy = vi.spyOn(api, 'installCoreService');
+
+    const { container } = render(<ProxyWorkbench locale="zh-CN" api={api} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-tun-card')).toBeInTheDocument();
+      expect(screen.getByTestId('proxy-overview-install-service-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('proxy-overview-tun-switch'));
+    await waitFor(() => {
+      expect(setTunSpy).toHaveBeenCalledWith(true);
+      expect(screen.getByTestId('proxy-tun-elevation-dialog')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('proxy-tun-install-and-enable-btn'));
+    await waitFor(() => {
+      expect(installSvcSpy).toHaveBeenCalledTimes(1);
+      expect(setTunSpy).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId('proxy-tun-elevation-dialog')).not.toBeInTheDocument();
+      expect(screen.getByTestId('proxy-tun-priv-badge')).toHaveTextContent('Service');
+      expect(screen.getByTestId('proxy-tun-stack-iface')).toHaveTextContent('mixed | RouteHelmTun');
+      expect(screen.getByTestId('proxy-tun-startup-badge')).toHaveTextContent('ms');
+    });
+    assertZeroCjkInMono(container);
+
+    fireEvent.click(screen.getByTestId('proxy-dashboard-items-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-dash-toggle-tunMode')).toBeInTheDocument();
+    });
+  });
+
+  it('renders LocalProxySettingsTab with CJK-safe kernel path, Core Service lifecycle, TUN settings save, and rule-set cache warmup', async () => {
     const api = createStandaloneProxyApi({
       status: {
         kernelPath: 'C:/用户/桌面/sing-box.exe',
       },
+      coreService: {
+        supported: true,
+        installed: false,
+        running: false,
+        healthy: false,
+        platform: 'windows',
+        elevationMethod: 'uac',
+        needsUpgrade: false,
+      },
     });
     const saveSpy = vi.spyOn(api, 'saveSettings');
     const clearSpy = vi.spyOn(api, 'clearKernelCache');
+    const installSvcSpy = vi.spyOn(api, 'installCoreService');
+    const warmupSpy = vi.spyOn(api, 'warmupRuleSetCache');
 
     const { container } = render(<LocalProxySettingsTab locale="zh-CN" api={api} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('local-proxy-kernel-card')).toBeInTheDocument();
+      expect(screen.getByTestId('local-proxy-tun-card')).toBeInTheDocument();
       expect(screen.getByTestId('settings-kernel-path-display')).toHaveTextContent(
         'C:/用户/桌面/sing-box.exe',
       );
@@ -864,10 +959,18 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
     expect(screen.getByTestId('settings-kernel-path-display').className).not.toContain('mono');
     assertZeroCjkInMono(container);
 
-    expect(screen.getByTestId('settings-tun-reserved-switch')).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
+    fireEvent.click(screen.getByTestId('settings-service-install-btn'));
+    await waitFor(() => {
+      expect(installSvcSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('settings-service-status-badge')).toHaveTextContent('已运行');
+      expect(screen.getByTestId('settings-service-restart-btn')).toBeInTheDocument();
+      expect(screen.getByTestId('settings-service-uninstall-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('settings-warmup-cache-btn'));
+    await waitFor(() => {
+      expect(warmupSpy).toHaveBeenCalledTimes(1);
+    });
 
     fireEvent.click(screen.getByTestId('settings-clear-cache-btn'));
     await waitFor(() => {
@@ -877,14 +980,29 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
     fireEvent.change(screen.getByTestId('settings-mixed-port-input'), {
       target: { value: '7898' },
     });
+    fireEvent.click(screen.getByTestId('settings-tun-mode-switch'));
+    fireEvent.change(screen.getByTestId('settings-tun-mtu-input'), {
+      target: { value: '1500' },
+    });
+    fireEvent.change(screen.getByTestId('settings-tun-interface-input'), {
+      target: { value: 'RouteHelmTun' },
+    });
+    fireEvent.change(screen.getByTestId('settings-tun-exclude-processes-input'), {
+      target: { value: 'steam.exe, discord.exe' },
+    });
     fireEvent.click(screen.getByTestId('settings-proxy-save-btn'));
     await waitFor(() => {
       expect(saveSpy).toHaveBeenCalledWith(
         expect.objectContaining({
           mixedPort: 7898,
+          tunMode: 'enabled',
+          tunMtu: 1500,
+          tunInterfaceName: 'RouteHelmTun',
+          tunExcludeProcesses: ['steam.exe', 'discord.exe'],
         }),
       );
     });
+    assertZeroCjkInMono(container);
   });
 
   it('supports SFW-style built-in subscription profile manual refresh, auto-update settings modal, and quiet new-version hint without disturbing running proxy', async () => {

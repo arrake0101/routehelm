@@ -4,12 +4,16 @@ import {
   DownloadIcon,
   FolderOpenIcon,
   Loader2,
+  NetworkIcon,
+  RefreshCwIcon,
   SaveIcon,
-  ShieldCheckIcon,
+  ServerIcon,
   SlidersHorizontalIcon,
   Trash2Icon,
   UploadIcon,
+  WrenchIcon,
   XIcon,
+  ZapIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useState } from 'react';
@@ -32,20 +36,28 @@ import {
   DialogTitle,
   Input,
   Progress,
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
   Switch,
 } from '@/components/ui';
 import { ProxyApi } from '@/lib/bridge';
 import {
   DEFAULT_LOCAL_PROXY_SETTINGS,
   formatBytesAscii,
+  getProxyErrorCode,
   isPureAscii,
   normalizeKernelVersion,
   safeMonoAscii,
   tFallback,
+  type CoreServiceStatus,
   type KernelDownloadProgress,
   type LocalProxySettings,
   type ProxyApiBridge,
   type ProxyRuntimeStatus,
+  type ProxyTunStack,
 } from '@/lib/proxy-types';
 
 export interface LocalProxySettingsTabProps {
@@ -74,6 +86,31 @@ function sourceBadgeLabel(source: string, locale: string): string {
   }
 }
 
+function platformServiceLabel(platform: string | undefined, locale: string): string {
+  const t = (key: string, zh: string, en: string) => tFallback(locale, key, zh, en);
+  switch ((platform || '').toLowerCase()) {
+    case 'windows':
+      return 'Windows Service (SCM)';
+    case 'darwin':
+      return 'macOS LaunchDaemon';
+    case 'linux':
+      return 'Linux systemd';
+    default:
+      return t('proxy.service.platformUnknown', '当前平台', 'Current Platform');
+  }
+}
+
+function parseExcludeProcesses(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(/[,;\n]/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
 export function LocalProxySettingsTab({
   locale,
   api = ProxyApi,
@@ -85,21 +122,29 @@ export function LocalProxySettingsTab({
     tFallback(locale, key, zh, en, vars);
 
   const [status, setStatus] = useState<ProxyRuntimeStatus | null>(null);
+  const [serviceStatus, setServiceStatus] = useState<CoreServiceStatus | null>(null);
   const [form, setForm] = useState<LocalProxySettings>(() =>
     syncedSettings ? { ...DEFAULT_LOCAL_PROXY_SETTINGS, ...syncedSettings } : DEFAULT_LOCAL_PROXY_SETTINGS,
   );
   const [portInput, setPortInput] = useState<string>(() =>
     String(syncedSettings?.mixedPort ?? DEFAULT_LOCAL_PROXY_SETTINGS.mixedPort),
   );
+  const [mtuInput, setMtuInput] = useState<string>(() =>
+    String(syncedSettings?.tunMtu ?? DEFAULT_LOCAL_PROXY_SETTINGS.tunMtu),
+  );
+  const [excludeProcessesInput, setExcludeProcessesInput] = useState<string>(() =>
+    (syncedSettings?.tunExcludeProcesses ?? []).join(', '),
+  );
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [clearingCache, setClearingCache] = useState(false);
+  const [warmingCache, setWarmingCache] = useState(false);
+  const [serviceBusy, setServiceBusy] = useState<'install' | 'restart' | 'uninstall' | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<KernelDownloadProgress | null>(null);
   const [feedback, setFeedback] = useState<{ tone: 'success' | 'danger' | 'info'; message: string } | null>(
     null,
   );
 
-  // Import local binary dialog
   const [importOpen, setImportOpen] = useState(false);
   const [importPath, setImportPath] = useState('');
   const [importing, setImporting] = useState(false);
@@ -107,10 +152,20 @@ export function LocalProxySettingsTab({
 
   const loadAll = useCallback(async () => {
     try {
-      const [st, cfg] = await Promise.all([api.getStatus(), api.getSettings()]);
+      const [st, cfg, svc] = await Promise.all([
+        api.getStatus(),
+        api.getSettings(),
+        api.getCoreServiceStatus
+          ? api.getCoreServiceStatus().catch(() => null as CoreServiceStatus | null)
+          : Promise.resolve(null as CoreServiceStatus | null),
+      ]);
+      const merged = { ...DEFAULT_LOCAL_PROXY_SETTINGS, ...cfg };
       setStatus(st);
-      setForm(cfg);
-      setPortInput(String(cfg.mixedPort));
+      if (svc) setServiceStatus(svc);
+      setForm(merged);
+      setPortInput(String(merged.mixedPort));
+      setMtuInput(String(merged.tunMtu || DEFAULT_LOCAL_PROXY_SETTINGS.tunMtu));
+      setExcludeProcessesInput((merged.tunExcludeProcesses ?? []).join(', '));
       setDirty(false);
     } catch (err) {
       setFeedback({
@@ -144,7 +199,6 @@ export function LocalProxySettingsTab({
     };
   }, [api, loadAll]);
 
-  // Keep form synced with live settings whenever user has no uncommitted local edits
   useEffect(() => {
     if (!syncedSettings || dirty) return;
     setForm((prev) => {
@@ -153,6 +207,8 @@ export function LocalProxySettingsTab({
         return prev;
       }
       setPortInput(String(next.mixedPort));
+      setMtuInput(String(next.tunMtu || DEFAULT_LOCAL_PROXY_SETTINGS.tunMtu));
+      setExcludeProcessesInput((next.tunExcludeProcesses ?? []).join(', '));
       return next;
     });
   }, [syncedSettings, dirty]);
@@ -176,11 +232,34 @@ export function LocalProxySettingsTab({
       });
       return;
     }
+    const rawMtu = mtuInput.trim();
+    const mtu = rawMtu === '' ? DEFAULT_LOCAL_PROXY_SETTINGS.tunMtu : Number(rawMtu);
+    if (!Number.isInteger(mtu) || (mtu !== 0 && (mtu < 1280 || mtu > 65535))) {
+      setFeedback({
+        tone: 'danger',
+        message: t('proxy.settings.invalidTunMtu', 'TUN MTU 必须是 1280 - 65535 之间的整数', 'TUN MTU must be an integer between 1280 and 65535'),
+      });
+      return;
+    }
+    const cleanIface = form.tunInterfaceName.trim();
+    if (cleanIface && (/\s/.test(cleanIface) || cleanIface.length > 32)) {
+      setFeedback({
+        tone: 'danger',
+        message: t('proxy.settings.invalidTunInterface', 'TUN 网卡名称不能包含空格且不超过 32 个字符', 'TUN interface name cannot contain spaces and must be <= 32 characters'),
+      });
+      return;
+    }
+    const cleanAddr = form.tunAddress.trim() || DEFAULT_LOCAL_PROXY_SETTINGS.tunAddress;
+    if (!cleanAddr.includes('/')) {
+      setFeedback({
+        tone: 'danger',
+        message: t('proxy.settings.invalidTunAddress', 'TUN 地址必须是合法的 CIDR 网段（例如 172.19.0.1/30）', 'TUN address must be a valid CIDR prefix (e.g. 172.19.0.1/30)'),
+      });
+      return;
+    }
     setSaving(true);
     setFeedback(null);
     try {
-      // Always merge latest activeSourceKind & activeProfileId from live settings/status so
-      // saving port/bypass never overwrites a profile selected in ProxyWorkbench, tray, or Agent.
       const liveSettings = await api.getSettings().catch(() => null);
       const latestActiveSourceKind =
         liveSettings?.activeSourceKind ??
@@ -200,13 +279,20 @@ export function LocalProxySettingsTab({
         mirrorUrl: form.mirrorUrl.trim(),
         customBinPath: form.customBinPath.trim(),
         bypassList: form.bypassList.trim(),
+        tunMtu: mtu,
+        tunInterfaceName: cleanIface,
+        tunAddress: cleanAddr,
+        tunExcludeProcesses: parseExcludeProcesses(excludeProcessesInput),
         activeSourceKind: latestActiveSourceKind,
         activeProfileId: latestActiveProfileId,
       });
-      setForm(saved);
-      setPortInput(String(saved.mixedPort));
+      const mergedSaved = { ...DEFAULT_LOCAL_PROXY_SETTINGS, ...saved };
+      setForm(mergedSaved);
+      setPortInput(String(mergedSaved.mixedPort));
+      setMtuInput(String(mergedSaved.tunMtu || DEFAULT_LOCAL_PROXY_SETTINGS.tunMtu));
+      setExcludeProcessesInput((mergedSaved.tunExcludeProcesses ?? []).join(', '));
       setDirty(false);
-      await onSettingsSaved?.(saved);
+      await onSettingsSaved?.(mergedSaved);
       const nextStatus = await api.getStatus();
       setStatus(nextStatus);
       onStatusMutated?.(nextStatus);
@@ -297,6 +383,11 @@ export function LocalProxySettingsTab({
     setFeedback(null);
     try {
       await api.clearKernelCache();
+      const nextStatus = await api.getStatus().catch(() => null);
+      if (nextStatus) {
+        setStatus(nextStatus);
+        onStatusMutated?.(nextStatus);
+      }
       setFeedback({
         tone: 'info',
         message: t('proxy.settings.cacheCleared', '已清理 sing-box 规则集与 cache.db 缓存。', 'Cleared sing-box rule-set and cache.db cache.'),
@@ -311,6 +402,96 @@ export function LocalProxySettingsTab({
     }
   };
 
+  const formatServiceError = (err: unknown): string => {
+    const code = getProxyErrorCode(err);
+    if (code === 'elevation_canceled') {
+      return t(
+        'proxy.service.errElevationCanceled',
+        '已取消系统权限授权，核心服务未安装。',
+        'System privilege elevation was canceled; Core Service was not installed.',
+      );
+    }
+    if (code === 'service_binary_not_found') {
+      return t(
+        'proxy.service.errBinaryNotFound',
+        '未找到 routehelm-service 可执行文件，请检查安装目录下的 bin 子目录。',
+        'routehelm-service binary was not found. Check the bundled bin directory.',
+      );
+    }
+    if (code === 'unsupported_platform') {
+      return t(
+        'proxy.service.errUnsupported',
+        '当前平台暂不支持核心服务安装。',
+        'Core Service installation is not supported on this platform.',
+      );
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
+  const handleCoreServiceAction = async (action: 'install' | 'restart' | 'uninstall') => {
+    setServiceBusy(action);
+    setFeedback(null);
+    try {
+      const nextSvc =
+        action === 'install'
+          ? await api.installCoreService()
+          : action === 'restart'
+            ? await api.restartCoreService()
+            : await api.uninstallCoreService();
+      setServiceStatus(nextSvc);
+      const nextStatus = await api.getStatus().catch(() => null);
+      if (nextStatus) {
+        setStatus(nextStatus);
+        onStatusMutated?.(nextStatus);
+      }
+      setFeedback({
+        tone: 'success',
+        message:
+          action === 'install'
+            ? t('proxy.service.installOk', 'RouteHelm 核心服务已安装并启动。', 'RouteHelm Core Service installed and started.')
+            : action === 'restart'
+              ? t('proxy.service.restartOk', 'RouteHelm 核心服务已重启。', 'RouteHelm Core Service restarted.')
+              : t('proxy.service.uninstallOk', 'RouteHelm 核心服务已卸载。', 'RouteHelm Core Service uninstalled.'),
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: formatServiceError(err),
+      });
+    } finally {
+      setServiceBusy(null);
+    }
+  };
+
+  const handleWarmupRuleSetCache = async () => {
+    setWarmingCache(true);
+    setFeedback(null);
+    try {
+      const updated = await api.warmupRuleSetCache();
+      const nextStatus = await api.getStatus().catch(() => null);
+      if (nextStatus) {
+        setStatus(nextStatus);
+        onStatusMutated?.(nextStatus);
+      }
+      setFeedback({
+        tone: 'success',
+        message: t(
+          'proxy.settings.warmupCacheOk',
+          '规则集本地缓存预热完成（新增/刷新 {{count}} 项）。',
+          'Rule-set local cache warmup completed ({{count}} updated).',
+          { count: updated },
+        ),
+      });
+    } catch (err) {
+      setFeedback({
+        tone: 'danger',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setWarmingCache(false);
+    }
+  };
+
   const kernelPath = status?.kernelPath || '';
   const kernelPathAscii = isPureAscii(kernelPath);
   const kernelInstalled = Boolean(status?.kernelInstalled);
@@ -319,6 +500,14 @@ export function LocalProxySettingsTab({
   const kernelBadgeLabel = [normalizedVer, shaShort ? `SHA-256 ${shaShort}` : '']
     .filter(Boolean)
     .join(' | ');
+  const svcSupported = serviceStatus ? serviceStatus.supported : true;
+  const svcInstalled = Boolean(serviceStatus?.installed ?? status?.serviceInstalled);
+  const svcRunning = Boolean(serviceStatus?.running ?? status?.serviceRunning);
+  const svcNeedsUpgrade = Boolean(serviceStatus?.needsUpgrade);
+  const svcVersion = normalizeKernelVersion(serviceStatus?.version || status?.serviceVersion);
+  const svcPath = serviceStatus?.serviceBinary || serviceStatus?.binaryPath || '';
+  const svcPathAscii = isPureAscii(svcPath);
+  const cachedRuleSets = status?.cachedRuleSets ?? 0;
 
   return (
     <div
@@ -652,52 +841,452 @@ export function LocalProxySettingsTab({
                 onCheckedChange={(checked) => updateField('autoRestore', checked)}
               />
             </div>
+          </div>
+        </CardContent>
+      </Card>
 
-            <div className="flex items-center justify-between gap-3 py-2.5 opacity-70">
+      <Card data-testid="local-proxy-tun-card">
+        <CardHeader>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <CardTitle className="flex flex-wrap items-center gap-2">
+              <NetworkIcon className="h-4 w-4 shrink-0 text-[var(--rh-brand-text)]" />
+              <span>
+                {t(
+                  'proxy.settings.tunCardTitle',
+                  'TUN 模式与跨平台核心服务',
+                  'TUN Mode & Cross-Platform Core Service',
+                )}
+              </span>
+              <Badge
+                variant={
+                  !svcSupported
+                    ? 'neutral'
+                    : svcNeedsUpgrade
+                      ? 'warning'
+                      : svcRunning
+                        ? 'success'
+                        : svcInstalled
+                          ? 'warning'
+                          : 'neutral'
+                }
+                data-testid="settings-service-status-badge"
+              >
+                {!svcSupported
+                  ? t('proxy.service.statusUnsupported', '不支持', 'Unsupported')
+                  : svcNeedsUpgrade
+                    ? t('proxy.service.statusNeedsUpgrade', '需升级', 'Upgrade Available')
+                    : svcRunning
+                      ? t('proxy.service.statusRunning', '已运行', 'Running')
+                      : svcInstalled
+                        ? t('proxy.service.statusStopped', '已安装未运行', 'Installed (Stopped)')
+                        : t('proxy.service.statusNotInstalled', '未安装', 'Not Installed')}
+              </Badge>
+              {svcVersion && (
+                <Badge variant="neutral" data-testid="settings-service-version-badge">
+                  <span className="mono">{safeMonoAscii(svcVersion)}</span>
+                </Badge>
+              )}
+            </CardTitle>
+            <CardDescription>
+              {t(
+                'proxy.settings.tunCardDesc',
+                '通过轻量核心服务免密接管全局与终端流量，并支持本地规则集预热实现亚秒级启动。',
+                'Manage the lightweight privileged Core Service for transparent system tunneling and local rule-set cache warmup.',
+              )}
+            </CardDescription>
+          </div>
+        </CardHeader>
+
+        <CardContent className="flex flex-col gap-3.5">
+          <div
+            className="flex flex-col gap-2.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-3"
+            data-testid="settings-core-service-section"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                <ServerIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-brand-text)]" />
+                <span>{t('proxy.service.sectionTitle', '轻量核心服务', 'Core Service')}</span>
+                <span className="mono text-[11.5px] font-normal text-[var(--rh-text-muted)]">
+                  {safeMonoAscii(platformServiceLabel(serviceStatus?.platform, locale))}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {!svcInstalled ? (
+                  <Button
+                    size="xs"
+                    variant="primary"
+                    disabled={!svcSupported || serviceBusy !== null}
+                    data-testid="settings-service-install-btn"
+                    onClick={() => void handleCoreServiceAction('install')}
+                  >
+                    {serviceBusy === 'install' ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <WrenchIcon className="h-3 w-3" />
+                    )}
+                    <span>{t('proxy.service.installBtn', '安装服务', 'Install Service')}</span>
+                  </Button>
+                ) : (
+                  <>
+                    {svcNeedsUpgrade && (
+                      <Button
+                        size="xs"
+                        variant="primary"
+                        disabled={serviceBusy !== null}
+                        data-testid="settings-service-upgrade-btn"
+                        onClick={() => void handleCoreServiceAction('install')}
+                      >
+                        {serviceBusy === 'install' ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <DownloadIcon className="h-3 w-3" />
+                        )}
+                        <span>{t('proxy.service.upgradeBtn', '升级服务', 'Upgrade Service')}</span>
+                      </Button>
+                    )}
+                    <Button
+                      size="xs"
+                      variant="default"
+                      disabled={serviceBusy !== null}
+                      data-testid="settings-service-restart-btn"
+                      onClick={() => void handleCoreServiceAction('restart')}
+                    >
+                      <RefreshCwIcon
+                        className={serviceBusy === 'restart' ? 'h-3 w-3 animate-spin' : 'h-3 w-3'}
+                      />
+                      <span>{t('proxy.service.restartBtn', '重启服务', 'Restart')}</span>
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={serviceBusy !== null}
+                      data-testid="settings-service-uninstall-btn"
+                      onClick={() => void handleCoreServiceAction('uninstall')}
+                    >
+                      {serviceBusy === 'uninstall' ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Trash2Icon className="h-3 w-3" />
+                      )}
+                      <span>{t('proxy.service.uninstallBtn', '卸载服务', 'Uninstall')}</span>
+                    </Button>
+                  </>
+                )}
+              </div>
+            </div>
+            {svcPath && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--rh-border-subtle)] pt-2 text-[11.5px]">
+                <span className="text-[var(--rh-text-muted)]">
+                  {t('proxy.service.binaryPathLabel', '服务二进制路径', 'Service Binary Path')}
+                </span>
+                <span
+                  data-testid="settings-service-path-display"
+                  className={
+                    svcPathAscii
+                      ? 'mono break-all text-[var(--rh-text-secondary)]'
+                      : 'break-all text-[var(--rh-text-secondary)]'
+                  }
+                >
+                  {svcPathAscii ? safeMonoAscii(svcPath) : svcPath}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-col divide-y divide-[var(--rh-border-subtle)] rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3">
+            <div className="flex items-center justify-between gap-3 py-2.5">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--rh-text-primary)]">
-                  <span>{t('proxy.settings.tunReserved', 'TUN 虚拟网卡（二期预留）', 'TUN Virtual Interface (Phase 2 Reserved)')}</span>
-                  <Badge variant="neutral">
-                    <ShieldCheckIcon className="h-3 w-3" />
-                    <span>{t('proxy.settings.phase2', '即将推出', 'Reserved')}</span>
-                  </Badge>
+                <div className="text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                  {t('proxy.settings.tunMode', '启用 TUN 虚拟网卡模式', 'Enable TUN Virtual Interface Mode')}
                 </div>
                 <div className="text-[11.5px] text-[var(--rh-text-muted)]">
                   {t(
-                    'proxy.settings.tunReservedDesc',
-                    '当前阶段采用零管理员权限 Mixed 系统代理 + JobObject 隔离，无需提权服务。',
-                    'Current phase uses zero-elevation Mixed system proxy + JobObject isolation.',
+                    'proxy.settings.tunModeDesc',
+                    '通过系统虚拟网卡透明代理全局应用与终端 CLI 流量，自动保留防自环直连。',
+                    'Transparently routes all desktop and CLI traffic through a virtual TUN interface while keeping Anti-Loop Direct bypasses.',
                   )}
                 </div>
               </div>
               <Switch
-                checked={false}
-                disabled
-                aria-label={t('proxy.settings.tunReserved', 'TUN 虚拟网卡（二期预留）', 'TUN Virtual Interface (Reserved)')}
-                data-testid="settings-tun-reserved-switch"
+                checked={form.tunMode === 'enabled'}
+                aria-label={t('proxy.settings.tunMode', '启用 TUN 虚拟网卡模式', 'Enable TUN Virtual Interface Mode')}
+                data-testid="settings-tun-mode-switch"
+                onCheckedChange={(checked) => updateField('tunMode', checked ? 'enabled' : 'disabled')}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                  {t('proxy.settings.tunServiceMode', '优先使用轻量核心服务运行 TUN', 'Prefer Core Service for TUN Mode')}
+                </div>
+                <div className="text-[11.5px] text-[var(--rh-text-muted)]">
+                  {t(
+                    'proxy.settings.tunServiceModeDesc',
+                    '主界面保持普通用户权限运行，仅由 routehelm-service 提权守护 sing-box 进程。',
+                    'Keeps the desktop UI unprivileged while delegating sing-box TUN lifecycle to routehelm-service.',
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={form.tunServiceMode}
+                aria-label={t('proxy.settings.tunServiceMode', '优先使用轻量核心服务运行 TUN', 'Prefer Core Service for TUN Mode')}
+                data-testid="settings-tun-service-mode-switch"
+                onCheckedChange={(checked) => updateField('tunServiceMode', checked)}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                  {t('proxy.settings.tunAutoRoute', '自动配置系统路由 (Auto Route)', 'Auto Route')}
+                </div>
+                <div className="text-[11.5px] text-[var(--rh-text-muted)]">
+                  {t(
+                    'proxy.settings.tunAutoRouteDesc',
+                    '启动 TUN 时自动接管默认路由表，停止时自动清理恢复。',
+                    'Automatically manages system default routes when TUN starts and restores them on stop.',
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={form.tunAutoRoute}
+                aria-label={t('proxy.settings.tunAutoRoute', '自动配置系统路由', 'Auto Route')}
+                data-testid="settings-tun-autoroute-switch"
+                onCheckedChange={(checked) => updateField('tunAutoRoute', checked)}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                  {t('proxy.settings.tunStrictRoute', '严格路由 (Strict Route)', 'Strict Route')}
+                </div>
+                <div className="text-[11.5px] text-[var(--rh-text-muted)]">
+                  {t(
+                    'proxy.settings.tunStrictRouteDesc',
+                    '默认关闭；开启可加强防 DNS/路由泄露，但可能增加 Windows 切网卡耗时。',
+                    'Off by default; enforces stricter route isolation but may increase Windows adapter switch latency.',
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={form.tunStrictRoute}
+                aria-label={t('proxy.settings.tunStrictRoute', '严格路由', 'Strict Route')}
+                data-testid="settings-tun-strict-route-switch"
+                onCheckedChange={(checked) => updateField('tunStrictRoute', checked)}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                  {t('proxy.settings.tunEnableIpv6', '启用 TUN IPv6 地址栈', 'Enable IPv6 on TUN Interface')}
+                </div>
+                <div className="text-[11.5px] text-[var(--rh-text-muted)]">
+                  {t(
+                    'proxy.settings.tunEnableIpv6Desc',
+                    '默认关闭；仅在本地网络与节点均完整支持 IPv6 时建议开启。',
+                    'Off by default; enable only if both your local ISP and proxy nodes support IPv6.',
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={form.tunEnableIpv6}
+                aria-label={t('proxy.settings.tunEnableIpv6', '启用 TUN IPv6 地址栈', 'Enable IPv6 on TUN Interface')}
+                data-testid="settings-tun-ipv6-switch"
+                onCheckedChange={(checked) => updateField('tunEnableIpv6', checked)}
               />
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-1">
-            {dirty && (
-              <Badge variant="warning" data-testid="local-proxy-dirty-badge">
-                {t('proxy.settings.unsavedChanges', '有未保存的更改', 'Unsaved changes')}
-              </Badge>
-            )}
-            <Button
-              type="submit"
-              size="default"
-              variant="primary"
-              disabled={saving || !dirty}
-              data-testid="settings-proxy-save-btn"
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="local-proxy-tun-stack"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
+                {t('proxy.settings.tunStack', 'TUN 协议栈', 'TUN Stack')}
+              </label>
+              <Select
+                value={form.tunStack}
+                onValueChange={(val) => {
+                  if (val === 'mixed' || val === 'system' || val === 'gvisor') {
+                    updateField('tunStack', val as ProxyTunStack);
+                  }
+                }}
+              >
+                <SelectTrigger
+                  id="local-proxy-tun-stack"
+                  aria-label={t('proxy.settings.tunStack', 'TUN 协议栈', 'TUN Stack')}
+                  data-testid="settings-tun-stack-select"
+                >
+                  <SelectValue>
+                    {form.tunStack === 'mixed'
+                      ? t('proxy.settings.tunStackMixed', 'Mixed（推荐）', 'Mixed (Recommended)')
+                      : form.tunStack === 'system'
+                        ? 'System'
+                        : 'gVisor'}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value="mixed" data-testid="settings-tun-stack-opt-mixed">
+                    {t('proxy.settings.tunStackMixed', 'Mixed（推荐）', 'Mixed (Recommended)')}
+                  </SelectItem>
+                  <SelectItem value="system" data-testid="settings-tun-stack-opt-system">
+                    System
+                  </SelectItem>
+                  <SelectItem value="gvisor" data-testid="settings-tun-stack-opt-gvisor">
+                    gVisor
+                  </SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="local-proxy-tun-mtu"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
+                {t('proxy.settings.tunMtu', 'TUN MTU（默认 9000）', 'TUN MTU (default 9000)')}
+              </label>
+              <Input
+                id="local-proxy-tun-mtu"
+                type="number"
+                min={1280}
+                max={65535}
+                value={mtuInput}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setMtuInput(raw);
+                  setDirty(true);
+                  const parsed = raw.trim() === '' ? Number.NaN : Number(raw);
+                  if (Number.isInteger(parsed)) {
+                    setForm((prev) => ({ ...prev, tunMtu: parsed }));
+                  }
+                }}
+                aria-label={t('proxy.settings.tunMtu', 'TUN MTU', 'TUN MTU')}
+                data-testid="settings-tun-mtu-input"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="local-proxy-tun-interface"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
+                {t('proxy.settings.tunInterfaceName', '虚拟网卡名称（留空自动）', 'TUN Interface Name (blank for auto)')}
+              </label>
+              <Input
+                id="local-proxy-tun-interface"
+                value={form.tunInterfaceName}
+                onChange={(e) => updateField('tunInterfaceName', e.target.value)}
+                placeholder="RouteHelmTun / utun / rhtun0"
+                aria-label={t('proxy.settings.tunInterfaceName', '虚拟网卡名称', 'TUN Interface Name')}
+                data-testid="settings-tun-interface-input"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="local-proxy-tun-address"
+                className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
+              >
+                {t('proxy.settings.tunAddress', 'TUN 地址段 (CIDR)', 'TUN Address (CIDR)')}
+              </label>
+              <Input
+                id="local-proxy-tun-address"
+                value={form.tunAddress}
+                onChange={(e) => updateField('tunAddress', e.target.value)}
+                placeholder="172.19.0.1/30"
+                aria-label={t('proxy.settings.tunAddress', 'TUN 地址段', 'TUN Address')}
+                data-testid="settings-tun-address-input"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="local-proxy-tun-exclude-processes"
+              className="text-[12px] font-medium text-[var(--rh-text-secondary)]"
             >
-              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <SaveIcon className="h-3.5 w-3.5" />}
-              <span>{t('proxy.settings.saveBtn', '保存代理与内核设置', 'Save Proxy Settings')}</span>
+              {t('proxy.settings.tunExcludeProcesses', '排除进程列表（逗号分隔）', 'Excluded Processes (comma-separated)')}
+            </label>
+            <Input
+              id="local-proxy-tun-exclude-processes"
+              value={excludeProcessesInput}
+              onChange={(e) => {
+                setExcludeProcessesInput(e.target.value);
+                updateField('tunExcludeProcesses', parseExcludeProcesses(e.target.value));
+              }}
+              placeholder="steam.exe, discord.exe"
+              aria-label={t('proxy.settings.tunExcludeProcesses', '排除进程列表', 'Excluded Processes')}
+              data-testid="settings-tun-exclude-processes-input"
+            />
+            <span className="text-[11px] text-[var(--rh-text-muted)]">
+              {t(
+                'proxy.settings.tunExcludeProcessesHint',
+                'routehelm 与 routehelm-service 将始终自动排除直连，防止代理回环。',
+                'routehelm and routehelm-service are always auto-excluded to prevent routing loops.',
+              )}
+            </span>
+          </div>
+
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2.5"
+            data-testid="settings-ruleset-cache-section"
+          >
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <div className="flex items-center gap-2 text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                <ZapIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-brand-text)]" />
+                <span>{t('proxy.settings.ruleSetCacheTitle', '规则集本地缓存加速', 'Local Rule-Set Cache Acceleration')}</span>
+                <Badge variant="neutral" data-testid="settings-cached-rulesets-badge">
+                  <span className="mono">{safeMonoAscii(`${cachedRuleSets} .srs`)}</span>
+                </Badge>
+              </div>
+              <div className="text-[11.5px] text-[var(--rh-text-muted)]">
+                {t(
+                  'proxy.settings.ruleSetCacheDesc',
+                  '预拉取远程 .srs 规则集至本地缓存，减少 TUN 与代理启动等待时间。',
+                  'Pre-fetch remote .srs rule-sets locally for faster TUN and proxy startups.',
+                )}
+              </div>
+            </div>
+            <Button
+              size="xs"
+              variant="default"
+              disabled={warmingCache}
+              data-testid="settings-warmup-cache-btn"
+              onClick={() => void handleWarmupRuleSetCache()}
+            >
+              {warmingCache ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <ZapIcon className="h-3 w-3" />
+              )}
+              <span>{t('proxy.settings.warmupCacheBtn', '立即预热缓存', 'Warmup Cache Now')}</span>
             </Button>
           </div>
         </CardContent>
       </Card>
+
+      <div className="flex items-center justify-end gap-2 pt-1">
+        {dirty && (
+          <Badge variant="warning" data-testid="local-proxy-dirty-badge">
+            {t('proxy.settings.unsavedChanges', '有未保存的更改', 'Unsaved changes')}
+          </Badge>
+        )}
+        <Button
+          type="submit"
+          size="default"
+          variant="primary"
+          disabled={saving || !dirty}
+          data-testid="settings-proxy-save-btn"
+        >
+          {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <SaveIcon className="h-3.5 w-3.5" />}
+          <span>{t('proxy.settings.saveBtn', '保存代理与内核设置', 'Save Proxy Settings')}</span>
+        </Button>
+      </div>
       </form>
 
       {/* Dialog: Import Local sing-box Binary */}

@@ -17,6 +17,9 @@ import * as config$0 from "../config/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as proxy$0 from "../proxy/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as proxyservice$0 from "../proxyservice/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -91,6 +94,13 @@ export function GetConnections(): $CancellablePromise<proxy$0.ConnectionsSnapsho
 }
 
 /**
+ * GetCoreServiceStatus inspects OS registration and IPC health of routehelm-service.
+ */
+export function GetCoreServiceStatus(): $CancellablePromise<proxyservice$0.ServiceStatus> {
+    return $Call.ByID(3388771147);
+}
+
+/**
  * GetGroups returns outbound proxy groups enriched with self-hosted VPS probe & quota metadata.
  */
 export function GetGroups(): $CancellablePromise<proxy$0.ProxyGroupDTO[] | null> {
@@ -147,6 +157,13 @@ export function ImportLocalKernel(srcPath: string): $CancellablePromise<$models.
 }
 
 /**
+ * InstallCoreService installs and starts routehelm-service using OS privilege elevation.
+ */
+export function InstallCoreService(): $CancellablePromise<proxyservice$0.ServiceStatus> {
+    return $Call.ByID(1516500200);
+}
+
+/**
  * ListExternalProfiles returns registered external sing-box .json/.jsonc profiles.
  */
 export function ListExternalProfiles(): $CancellablePromise<proxy$0.ExternalProxyProfile[] | null> {
@@ -190,6 +207,13 @@ export function RefreshRemoteProfile(id: string): $CancellablePromise<proxy$0.Ex
  */
 export function Reload(): $CancellablePromise<$models.ProxyRuntimeStatusDTO> {
     return $Call.ByID(806264950);
+}
+
+/**
+ * RestartCoreService restarts the installed routehelm-service daemon.
+ */
+export function RestartCoreService(): $CancellablePromise<proxyservice$0.ServiceStatus> {
+    return $Call.ByID(2513392088);
 }
 
 /**
@@ -244,6 +268,13 @@ export function SetSystemProxy(enabled: boolean): $CancellablePromise<$models.Pr
 }
 
 /**
+ * SetTunMode enables or disables TUN mode, hot-reloading the active sidecar when running.
+ */
+export function SetTunMode(enabled: boolean): $CancellablePromise<$models.ProxyRuntimeStatusDTO> {
+    return $Call.ByID(2406481479, enabled);
+}
+
+/**
  * Start compiles the active profile with Anti-Loop rules and launches the sing-box Sidecar.
  */
 export function Start(req: $models.ProxyStartRequest): $CancellablePromise<$models.ProxyRuntimeStatusDTO> {
@@ -272,6 +303,13 @@ export function TestNodeDelay(node: string, testURL: string, timeoutMs: number):
 }
 
 /**
+ * UninstallCoreService stops any service-managed proxy and uninstalls routehelm-service.
+ */
+export function UninstallCoreService(): $CancellablePromise<proxyservice$0.ServiceStatus> {
+    return $Call.ByID(2907257323);
+}
+
+/**
  * UpdateBuiltinProfileSettings persists autoUpdate and intervalMinutes for a built-in SubscriptionProfile snapshot.
  */
 export function UpdateBuiltinProfileSettings(profileId: string, autoUpdate: boolean, intervalMinutes: number): $CancellablePromise<$models.ProxyRuntimeStatusDTO> {
@@ -284,4 +322,11 @@ export function UpdateBuiltinProfileSettings(profileId: string, autoUpdate: bool
  */
 export function UpdateManagedProfile(req: $models.UpdateManagedProfileRequest): $CancellablePromise<proxy$0.ExternalProxyProfile> {
     return $Call.ByID(1051099204, req);
+}
+
+/**
+ * WarmupRuleSetCache pre-fetches uncached or stale remote .srs rule-sets for the active profile.
+ */
+export function WarmupRuleSetCache(): $CancellablePromise<number> {
+    return $Call.ByID(298354379);
 }

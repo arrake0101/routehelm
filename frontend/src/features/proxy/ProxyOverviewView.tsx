@@ -6,12 +6,14 @@ import {
   FolderIcon,
   GitBranchIcon,
   GlobeIcon,
+  Loader2,
   NetworkIcon,
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   Trash2Icon,
+  WrenchIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useMemo, useRef } from 'react';
@@ -31,6 +33,7 @@ import {
   isPureAscii,
   safeMonoAscii,
   tFallback,
+  type CoreServiceStatus,
   type ExternalProxyProfile,
   type ProxyMode,
   type ProxyRuntimeStatus,
@@ -44,6 +47,7 @@ export type DashboardCardId =
   | 'status'
   | 'connections'
   | 'systemProxy'
+  | 'tunMode'
   | 'clashMode'
   | 'profile';
 
@@ -60,6 +64,7 @@ export const DEFAULT_DASHBOARD_CARDS: DashboardCardConfig[] = [
   { id: 'status', enabled: true },
   { id: 'connections', enabled: true },
   { id: 'systemProxy', enabled: true },
+  { id: 'tunMode', enabled: true },
   { id: 'clashMode', enabled: true },
   { id: 'profile', enabled: true },
 ];
@@ -121,6 +126,7 @@ export function saveDashboardCards(cards: DashboardCardConfig[]): void {
 export interface ProxyOverviewViewProps {
   locale: string;
   status: ProxyRuntimeStatus;
+  serviceStatus?: CoreServiceStatus | null;
   upHistory: number[];
   downHistory: number[];
   subscriptionProfiles: ProxySubscriptionProfileOption[];
@@ -132,6 +138,8 @@ export interface ProxyOverviewViewProps {
   onSelectMode: (mode: ProxyMode) => void | Promise<void>;
   onSelectProfile: (sourceKind: ProxySourceKind, profileId: string) => void | Promise<void>;
   onToggleSystemProxy: (enabled: boolean) => void | Promise<void>;
+  onToggleTunMode?: (enabled: boolean) => void | Promise<void>;
+  onInstallCoreService?: () => void | Promise<void>;
   onOpenAddProfile: () => void;
   onRefreshBuiltinProfile?: () => void | Promise<void>;
   onOpenEditBuiltinProfile?: () => void;
@@ -233,9 +241,10 @@ function isWindowsHost(): boolean {
   return /win/i.test(navigator.platform || navigator.userAgent || '');
 }
 
-function pairGroupOf(id: DashboardCardId): 'traffic' | 'statistics' | null {
+function pairGroupOf(id: DashboardCardId): 'traffic' | 'statistics' | 'proxyControls' | null {
   if (id === 'uploadTraffic' || id === 'downloadTraffic') return 'traffic';
   if (id === 'status' || id === 'connections') return 'statistics';
+  if (id === 'systemProxy' || id === 'tunMode') return 'proxyControls';
   return null;
 }
 
@@ -248,6 +257,7 @@ function modeGridColsClass(count: number): string {
 export function ProxyOverviewView({
   locale,
   status,
+  serviceStatus,
   upHistory,
   downHistory,
   subscriptionProfiles,
@@ -259,6 +269,8 @@ export function ProxyOverviewView({
   onSelectMode,
   onSelectProfile,
   onToggleSystemProxy,
+  onToggleTunMode,
+  onInstallCoreService,
   onOpenAddProfile,
   onRefreshBuiltinProfile,
   onOpenEditBuiltinProfile,
@@ -792,6 +804,123 @@ export function ProxyOverviewView({
             </div>
           </div>
         );
+
+      case 'tunMode': {
+        const tunActive = Boolean(status.tunEnabled);
+        const serviceInstalled = Boolean(serviceStatus?.installed ?? status.serviceInstalled);
+        const serviceRunning = Boolean(serviceStatus?.running ?? status.serviceRunning);
+        const serviceSupported = serviceStatus ? serviceStatus.supported : true;
+        const tunStackLabel = status.tunStack || 'mixed';
+        const tunIfaceLabel = status.tunInterface || 'RouteHelmTun';
+        const startupMs = status.startupMs ?? 0;
+        const cachedRuleSets = status.cachedRuleSets ?? 0;
+
+        return (
+          <div className={CARD_CLS} data-testid="proxy-tun-card" key="tunMode">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-[var(--rh-text-primary)]">
+                  <NetworkIcon
+                    className={
+                      tunActive
+                        ? 'h-4 w-4 shrink-0 text-[var(--rh-brand-text)]'
+                        : 'h-4 w-4 shrink-0 text-[var(--rh-text-muted)]'
+                    }
+                  />
+                  <span>{t('proxy.tun.cardTitle', 'TUN 模式', 'TUN Mode')}</span>
+                  {tunActive && (
+                    <Badge variant="primary" data-testid="proxy-tun-priv-badge">
+                      <span className="mono">
+                        {safeMonoAscii(status.runningViaService ? 'Service' : 'Admin')}
+                      </span>
+                    </Badge>
+                  )}
+                  {tunActive && startupMs > 0 && (
+                    <Badge variant="neutral" data-testid="proxy-tun-startup-badge">
+                      <span className="mono">{safeMonoAscii(`${startupMs}ms`)}</span>
+                    </Badge>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--rh-text-muted)]">
+                  {tunActive ? (
+                    <>
+                      <span
+                        className="mono text-[var(--rh-text-secondary)]"
+                        data-testid="proxy-tun-stack-iface"
+                      >
+                        {safeMonoAscii(`${tunStackLabel} | ${tunIfaceLabel}`)}
+                      </span>
+                      {cachedRuleSets > 0 && (
+                        <>
+                          <span>·</span>
+                          <span data-testid="proxy-tun-cached-rulesets">
+                            {t(
+                              'proxy.tun.cachedRuleSetsShort',
+                              '{{count}} 项规则缓存',
+                              '{{count}} cached rule-sets',
+                              { count: cachedRuleSets },
+                            )}
+                          </span>
+                        </>
+                      )}
+                    </>
+                  ) : serviceRunning ? (
+                    <span>
+                      {t(
+                        'proxy.tun.readyWithService',
+                        '核心服务已运行，可一键透明接管全局流量',
+                        'Core Service ready for transparent full-tunnel routing',
+                      )}
+                    </span>
+                  ) : !serviceInstalled && serviceSupported ? (
+                    <>
+                      <span>
+                        {t(
+                          'proxy.tun.serviceNotInstalledHint',
+                          '未安装核心服务',
+                          'Core Service not installed',
+                        )}
+                      </span>
+                      {onInstallCoreService && (
+                        <Button
+                          size="xs"
+                          variant="default"
+                          disabled={busyAction === 'service' || busyAction === 'tun'}
+                          data-testid="proxy-overview-install-service-btn"
+                          onClick={() => void onInstallCoreService()}
+                        >
+                          {busyAction === 'service' ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <WrenchIcon className="h-3 w-3" />
+                          )}
+                          <span>{t('proxy.service.installBtnShort', '安装服务', 'Install Service')}</span>
+                        </Button>
+                      )}
+                    </>
+                  ) : (
+                    <span>
+                      {t(
+                        'proxy.tun.offDesc',
+                        '开启后接管终端与全系统流量',
+                        'Transparent virtual interface for desktop and CLI traffic',
+                      )}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <Switch
+                checked={tunActive}
+                disabled={busyAction === 'tun' || busyAction === 'service' || !onToggleTunMode}
+                aria-label={t('proxy.tun.switchAria', 'TUN 模式开关', 'Toggle TUN mode')}
+                data-testid="proxy-overview-tun-switch"
+                onCheckedChange={(checked) => void onToggleTunMode?.(checked)}
+              />
+            </div>
+          </div>
+        );
+      }
 
       case 'clashMode': {
         if (effectiveModeList.length <= 1) {

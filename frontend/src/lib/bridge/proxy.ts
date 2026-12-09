@@ -1,5 +1,30 @@
 import { normalizeLocalProxySettings, type LocalProxySettingsSchema } from '../settings-schema';
-import type { ConnectionsSnapshotDTO, ConnectivityCheckResult, ConnectivityCheckTarget, CreateManagedProfileInput, ExternalProxyProfile, KernelDownloadProgress, LocalProxySettings, ProxyApiBridge, ProxyGroupDTO, ProxyImportExternalInput, ProxyLogEntry, ProxyLogLevel, ProxyMemorySample, ProxyMode, ProxyRuleDTO, ProxyRuntimeStatus, ProxySourceKind, ProxyStartInput, ProxySubscriptionProfileOption, ProxyTrafficSample, STUNCheckResult, UpdateManagedProfileInput } from '../proxy-types';
+import {
+  getProxyErrorCode,
+  type ConnectionsSnapshotDTO,
+  type ConnectivityCheckResult,
+  type ConnectivityCheckTarget,
+  type CoreServiceStatus,
+  type CreateManagedProfileInput,
+  type ExternalProxyProfile,
+  type KernelDownloadProgress,
+  type LocalProxySettings,
+  type ProxyApiBridge,
+  type ProxyGroupDTO,
+  type ProxyImportExternalInput,
+  type ProxyLogEntry,
+  type ProxyLogLevel,
+  type ProxyMemorySample,
+  type ProxyMode,
+  type ProxyRuleDTO,
+  type ProxyRuntimeStatus,
+  type ProxySourceKind,
+  type ProxyStartInput,
+  type ProxySubscriptionProfileOption,
+  type ProxyTrafficSample,
+  type STUNCheckResult,
+  type UpdateManagedProfileInput,
+} from '../proxy-types';
 import type { SimulateRouteInput, SimulateRouteResult } from '../subscription-types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, subscribeEvent } from './shared';
 
@@ -66,6 +91,32 @@ function normalizeConnectionsSnapshot(
   };
 }
 
+function annotateProxyError(rawErr: unknown): Error & { code?: string } {
+  const err =
+    rawErr instanceof Error
+      ? (rawErr as Error & { code?: string })
+      : (new Error(String(rawErr)) as Error & { code?: string });
+  if (!err.code) {
+    const inferred = getProxyErrorCode(err);
+    if (inferred) {
+      err.code = inferred;
+    }
+  }
+  return err;
+}
+
+async function callProxyBackend<T>(
+  serviceMethod: string,
+  httpPayload?: unknown,
+  wailsArgs: unknown[] = [],
+): Promise<T> {
+  try {
+    return await callBackend<T>(serviceMethod, httpPayload, wailsArgs);
+  } catch (err) {
+    throw annotateProxyError(err);
+  }
+}
+
 export const ProxyApi: ProxyApiBridge = {
   async getStatus(): Promise<ProxyRuntimeStatus> {
     if (detectRuntimeMode() === 'standalone') {
@@ -81,7 +132,7 @@ export const ProxyApi: ProxyApiBridge = {
       return standaloneProxyApi.start(input);
     }
     const payload = input ?? {};
-    return callBackend<ProxyRuntimeStatus>('ProxyService.Start', payload, [payload]);
+    return callProxyBackend<ProxyRuntimeStatus>('ProxyService.Start', payload, [payload]);
   },
 
   async stop(): Promise<ProxyRuntimeStatus> {
@@ -113,7 +164,58 @@ export const ProxyApi: ProxyApiBridge = {
       const { standaloneProxyApi } = await loadProxyStandalone();
       return standaloneProxyApi.setSystemProxy(enabled);
     }
-    return callBackend<ProxyRuntimeStatus>('ProxyService.SetSystemProxy', { enabled }, [enabled]);
+    return callProxyBackend<ProxyRuntimeStatus>('ProxyService.SetSystemProxy', { enabled }, [
+      enabled,
+    ]);
+  },
+
+  async setTunMode(enabled: boolean): Promise<ProxyRuntimeStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
+      return standaloneProxyApi.setTunMode(enabled);
+    }
+    return callProxyBackend<ProxyRuntimeStatus>('ProxyService.SetTunMode', { enabled }, [enabled]);
+  },
+
+  async getCoreServiceStatus(): Promise<CoreServiceStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
+      return standaloneProxyApi.getCoreServiceStatus();
+    }
+    return callProxyBackend<CoreServiceStatus>('ProxyService.GetCoreServiceStatus', {}, []);
+  },
+
+  async installCoreService(): Promise<CoreServiceStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
+      return standaloneProxyApi.installCoreService();
+    }
+    return callProxyBackend<CoreServiceStatus>('ProxyService.InstallCoreService', {}, []);
+  },
+
+  async uninstallCoreService(): Promise<CoreServiceStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
+      return standaloneProxyApi.uninstallCoreService();
+    }
+    return callProxyBackend<CoreServiceStatus>('ProxyService.UninstallCoreService', {}, []);
+  },
+
+  async restartCoreService(): Promise<CoreServiceStatus> {
+    if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
+      return standaloneProxyApi.restartCoreService();
+    }
+    return callProxyBackend<CoreServiceStatus>('ProxyService.RestartCoreService', {}, []);
+  },
+
+  async warmupRuleSetCache(): Promise<number> {
+    if (detectRuntimeMode() === 'standalone') {
+      const { standaloneProxyApi } = await loadProxyStandalone();
+      return standaloneProxyApi.warmupRuleSetCache();
+    }
+    const count = await callProxyBackend<number | null>('ProxyService.WarmupRuleSetCache', {}, []);
+    return typeof count === 'number' && Number.isFinite(count) ? count : 0;
   },
 
   async selectProfile(

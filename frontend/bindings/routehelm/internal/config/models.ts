@@ -134,6 +134,15 @@ export interface LocalProxySettings {
     "customBinPath": string;
     "mirrorUrl": string;
     "tunMode": string;
+    "tunStack": string;
+    "tunMtu": number;
+    "tunStrictRoute": boolean;
+    "tunAutoRoute": boolean;
+    "tunInterfaceName": string;
+    "tunAddress": string;
+    "tunEnableIpv6": boolean;
+    "tunServiceMode": boolean;
+    "tunExcludeProcesses"?: string[] | null;
     "activeSourceKind": string;
     "activeProfileId": string;
 }

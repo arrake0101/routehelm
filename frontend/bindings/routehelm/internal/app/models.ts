@@ -333,7 +333,16 @@ export interface ProxyRuntimeStatusDTO {
     "allowLan": boolean;
     "systemProxyEnabled": boolean;
     "sysProxyGuardActive": boolean;
+    "tunEnabled": boolean;
     "tunMode": string;
+    "tunStack"?: string;
+    "tunInterface"?: string;
+    "serviceInstalled": boolean;
+    "serviceRunning": boolean;
+    "serviceVersion"?: string;
+    "runningViaService": boolean;
+    "startupMs"?: number;
+    "cachedRuleSets": number;
     "activeSourceKind": string;
     "activeProfileId": string;
     "activeProfileName": string;
@@ -362,6 +371,7 @@ export interface ProxyStartRequest {
     "profileId"?: string;
     "mode"?: string;
     "systemProxy"?: boolean | null;
+    "tunEnabled"?: boolean | null;
 }
 
 export interface QuitGuardStatus {

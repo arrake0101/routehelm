@@ -11,6 +11,7 @@ import {
   type ProxyMode,
   type ProxySourceKind,
   type ProxyTunMode,
+  type ProxyTunStack,
 } from './proxy-types';
 
 export const SETTINGS_SCHEMA_ID = 'routehelm://schemas/settings.v1.json';
@@ -352,7 +353,28 @@ export function normalizeLocalProxySettings(
       ? raw.mixedPort
       : base.mixedPort;
   const tunMode: ProxyTunMode =
-    raw.tunMode === 'disabled' || raw.tunMode === 'reserved' ? raw.tunMode : base.tunMode;
+    raw.tunMode === 'enabled' ? 'enabled' : 'disabled';
+  const tunStack: ProxyTunStack =
+    raw.tunStack === 'mixed' || raw.tunStack === 'system' || raw.tunStack === 'gvisor'
+      ? raw.tunStack
+      : base.tunStack;
+  const tunMtu =
+    typeof raw.tunMtu === 'number' &&
+    Number.isInteger(raw.tunMtu) &&
+    raw.tunMtu >= 1280 &&
+    raw.tunMtu <= 65535
+      ? raw.tunMtu
+      : base.tunMtu;
+  const tunExcludeProcesses = Array.isArray(raw.tunExcludeProcesses)
+    ? Array.from(
+        new Set(
+          raw.tunExcludeProcesses
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter(Boolean),
+        ),
+      )
+    : [];
   const activeSourceKind: ProxySourceKind =
     raw.activeSourceKind === 'subscription_profile' || raw.activeSourceKind === 'external_file'
       ? raw.activeSourceKind
@@ -374,6 +396,23 @@ export function normalizeLocalProxySettings(
     customBinPath: typeof raw.customBinPath === 'string' ? raw.customBinPath : base.customBinPath,
     mirrorUrl: typeof raw.mirrorUrl === 'string' ? raw.mirrorUrl : base.mirrorUrl,
     tunMode,
+    tunStack,
+    tunMtu,
+    tunStrictRoute:
+      typeof raw.tunStrictRoute === 'boolean' ? raw.tunStrictRoute : base.tunStrictRoute,
+    tunAutoRoute:
+      typeof raw.tunAutoRoute === 'boolean' ? raw.tunAutoRoute : base.tunAutoRoute,
+    tunInterfaceName:
+      typeof raw.tunInterfaceName === 'string' ? raw.tunInterfaceName.trim() : base.tunInterfaceName,
+    tunAddress:
+      typeof raw.tunAddress === 'string' && raw.tunAddress.trim()
+        ? raw.tunAddress.trim()
+        : base.tunAddress,
+    tunEnableIpv6:
+      typeof raw.tunEnableIpv6 === 'boolean' ? raw.tunEnableIpv6 : base.tunEnableIpv6,
+    tunServiceMode:
+      typeof raw.tunServiceMode === 'boolean' ? raw.tunServiceMode : base.tunServiceMode,
+    tunExcludeProcesses,
     activeSourceKind,
     activeProfileId:
       typeof raw.activeProfileId === 'string' ? raw.activeProfileId : base.activeProfileId,
@@ -1190,13 +1229,23 @@ export function validateSettingsClient(raw: unknown): {
         'autoRestore',
         'lastRunning',
         'lastSystemProxy',
+        'tunStrictRoute',
+        'tunAutoRoute',
+        'tunEnableIpv6',
+        'tunServiceMode',
       ] as const) {
         const val = lp[boolKey];
         if (val !== undefined && typeof val !== 'boolean') {
           errors.push(`localProxy.${boolKey} must be a boolean`);
         }
       }
-      for (const strKey of ['bypassList', 'customBinPath', 'activeProfileId'] as const) {
+      for (const strKey of [
+        'bypassList',
+        'customBinPath',
+        'activeProfileId',
+        'tunInterfaceName',
+        'tunAddress',
+      ] as const) {
         const val = lp[strKey];
         if (val !== undefined && typeof val !== 'string') {
           errors.push(`localProxy.${strKey} must be a string`);
@@ -1210,8 +1259,36 @@ export function validateSettingsClient(raw: unknown): {
         }
       }
       if (lp.tunMode !== undefined && (lp.tunMode as string) !== '') {
-        if (lp.tunMode !== 'disabled' && lp.tunMode !== 'reserved') {
-          errors.push('localProxy.tunMode must be disabled or reserved');
+        if (lp.tunMode !== 'disabled' && lp.tunMode !== 'enabled') {
+          errors.push('localProxy.tunMode must be disabled or enabled');
+        }
+      }
+      if (lp.tunStack !== undefined && (lp.tunStack as string) !== '') {
+        if (lp.tunStack !== 'mixed' && lp.tunStack !== 'system' && lp.tunStack !== 'gvisor') {
+          errors.push('localProxy.tunStack must be mixed, system, or gvisor');
+        }
+      }
+      if (lp.tunMtu !== undefined && lp.tunMtu !== 0) {
+        if (
+          typeof lp.tunMtu !== 'number' ||
+          !Number.isInteger(lp.tunMtu) ||
+          lp.tunMtu < 1280 ||
+          lp.tunMtu > 65535
+        ) {
+          errors.push('localProxy.tunMtu must be 0 or an integer between 1280 and 65535');
+        }
+      }
+      if (typeof lp.tunInterfaceName === 'string' && lp.tunInterfaceName.trim() !== '') {
+        if (/\s/.test(lp.tunInterfaceName.trim()) || lp.tunInterfaceName.trim().length > 32) {
+          errors.push('localProxy.tunInterfaceName must be <= 32 chars without spaces');
+        }
+      }
+      if (lp.tunExcludeProcesses !== undefined && lp.tunExcludeProcesses !== null) {
+        if (
+          !Array.isArray(lp.tunExcludeProcesses) ||
+          lp.tunExcludeProcesses.some((item) => typeof item !== 'string')
+        ) {
+          errors.push('localProxy.tunExcludeProcesses must be an array of strings');
         }
       }
       if (lp.activeSourceKind !== undefined && (lp.activeSourceKind as string) !== '') {

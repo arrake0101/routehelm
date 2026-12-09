@@ -7,7 +7,25 @@ export type ProxyMode = string;
 
 export type ProxySourceKind = 'subscription_profile' | 'external_file';
 
-export type ProxyTunMode = 'disabled' | 'reserved';
+export type ProxyTunMode = 'disabled' | 'enabled';
+
+export type ProxyTunStack = 'mixed' | 'system' | 'gvisor';
+
+export type CoreServiceElevationMethod = 'uac' | 'osascript' | 'pkexec' | string;
+
+export interface CoreServiceStatus {
+  supported: boolean;
+  installed: boolean;
+  running: boolean;
+  healthy: boolean;
+  version?: string;
+  binaryPath?: string;
+  serviceBinary?: string;
+  platform: string;
+  elevationMethod?: CoreServiceElevationMethod;
+  needsUpgrade: boolean;
+  error?: string;
+}
 
 export type ProxyLogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error';
 
@@ -33,7 +51,16 @@ export interface ProxyRuntimeStatus {
   allowLan: boolean;
   systemProxyEnabled: boolean;
   sysProxyGuardActive: boolean;
+  tunEnabled?: boolean;
   tunMode: ProxyTunMode;
+  tunStack?: ProxyTunStack | string;
+  tunInterface?: string;
+  serviceInstalled?: boolean;
+  serviceRunning?: boolean;
+  serviceVersion?: string;
+  runningViaService?: boolean;
+  startupMs?: number;
+  cachedRuleSets?: number;
   activeSourceKind: ProxySourceKind;
   activeProfileId: string;
   activeProfileName: string;
@@ -179,6 +206,15 @@ export interface LocalProxySettings {
   customBinPath: string;
   mirrorUrl: string;
   tunMode: ProxyTunMode;
+  tunStack: ProxyTunStack;
+  tunMtu: number;
+  tunStrictRoute: boolean;
+  tunAutoRoute: boolean;
+  tunInterfaceName: string;
+  tunAddress: string;
+  tunEnableIpv6: boolean;
+  tunServiceMode: boolean;
+  tunExcludeProcesses?: string[];
   activeSourceKind: ProxySourceKind;
   activeProfileId: string;
 }
@@ -210,6 +246,7 @@ export interface ProxyStartInput {
   profileId?: string;
   mode?: ProxyMode;
   systemProxy?: boolean;
+  tunEnabled?: boolean;
 }
 
 export interface ProxyImportExternalInput {
@@ -232,6 +269,12 @@ export interface ProxyApiBridge {
   reload(): Promise<ProxyRuntimeStatus>;
   setMode(mode: ProxyMode): Promise<ProxyRuntimeStatus>;
   setSystemProxy(enabled: boolean): Promise<ProxyRuntimeStatus>;
+  setTunMode(enabled: boolean): Promise<ProxyRuntimeStatus>;
+  getCoreServiceStatus(): Promise<CoreServiceStatus>;
+  installCoreService(): Promise<CoreServiceStatus>;
+  uninstallCoreService(): Promise<CoreServiceStatus>;
+  restartCoreService(): Promise<CoreServiceStatus>;
+  warmupRuleSetCache(): Promise<number>;
   selectProfile(sourceKind: ProxySourceKind, profileId: string): Promise<ProxyRuntimeStatus>;
   refreshBuiltinProfile?(profileId: string): Promise<ProxyRuntimeStatus>;
   updateBuiltinProfileSettings?(
@@ -291,6 +334,15 @@ export const DEFAULT_LOCAL_PROXY_SETTINGS: LocalProxySettings = {
   customBinPath: '',
   mirrorUrl: '',
   tunMode: 'disabled',
+  tunStack: 'mixed',
+  tunMtu: 9000,
+  tunStrictRoute: false,
+  tunAutoRoute: true,
+  tunInterfaceName: '',
+  tunAddress: '172.19.0.1/30',
+  tunEnableIpv6: false,
+  tunServiceMode: true,
+  tunExcludeProcesses: [],
   activeSourceKind: 'subscription_profile',
   activeProfileId: '',
 };
@@ -391,4 +443,34 @@ export function isPortConflictError(message?: string): boolean {
       lower.includes('address already in use') ||
       lower.includes('eaddrinuse'))
   );
+}
+
+export function getProxyErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err) {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && code.trim()) {
+      return code.trim();
+    }
+  }
+  const msg = (err instanceof Error ? err.message : String(err ?? '')).toLowerCase();
+  if (
+    msg.includes('tun_privilege_required') ||
+    msg.includes('administrator privileges or routehelm core service required')
+  ) {
+    return 'tun_privilege_required';
+  }
+  if (msg.includes('elevation_canceled') || msg.includes('privilege elevation canceled')) {
+    return 'elevation_canceled';
+  }
+  if (msg.includes('service_binary_not_found') || msg.includes('routehelm-service binary not found')) {
+    return 'service_binary_not_found';
+  }
+  if (msg.includes('unsupported_platform') || msg.includes('not supported on this platform')) {
+    return 'unsupported_platform';
+  }
+  return '';
+}
+
+export function isTunPrivilegeError(err: unknown): boolean {
+  return getProxyErrorCode(err) === 'tun_privilege_required';
 }

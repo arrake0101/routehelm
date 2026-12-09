@@ -4,6 +4,7 @@ import {
   type ConnectionsSnapshotDTO,
   type ConnectivityCheckResult,
   type ConnectivityCheckTarget,
+  type CoreServiceStatus,
   type CreateManagedProfileInput,
   type ExternalProxyProfile,
   type KernelDownloadProgress,
@@ -38,6 +39,7 @@ const LOG_LEVEL_RANK: Record<string, number> = {
 export interface StandaloneProxySeed {
   status?: Partial<ProxyRuntimeStatus>;
   settings?: Partial<LocalProxySettings>;
+  coreService?: Partial<CoreServiceStatus>;
   groups?: ProxyGroupDTO[];
   connections?: ConnectionsSnapshotDTO;
   rules?: ProxyRuleDTO[];
@@ -383,7 +385,16 @@ function defaultStatus(): ProxyRuntimeStatus {
     allowLan: false,
     systemProxyEnabled: true,
     sysProxyGuardActive: true,
+    tunEnabled: false,
     tunMode: 'disabled',
+    tunStack: 'mixed',
+    tunInterface: 'RouteHelmTun',
+    serviceInstalled: false,
+    serviceRunning: false,
+    serviceVersion: '',
+    runningViaService: false,
+    startupMs: 280,
+    cachedRuleSets: 4,
     activeSourceKind: 'subscription_profile',
     activeProfileId: 'sp_desktop_claude',
     activeProfileName: 'claude (Desktop Primary · 14 Nodes)',
@@ -412,6 +423,25 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
     ...DEFAULT_LOCAL_PROXY_SETTINGS,
     activeProfileId: 'sp_desktop_claude',
     ...(seed?.settings ?? {}),
+  };
+  let coreService: CoreServiceStatus = {
+    supported: true,
+    installed: Boolean(seed?.status?.serviceInstalled),
+    running: Boolean(seed?.status?.serviceRunning),
+    healthy: Boolean(seed?.status?.serviceRunning),
+    version: seed?.status?.serviceVersion ?? '',
+    binaryPath: 'C:/Program Files/RouteHelm/bin/routehelm-service.exe',
+    serviceBinary: 'C:/Program Files/RouteHelm/bin/routehelm-service.exe',
+    platform: 'windows',
+    elevationMethod: 'uac',
+    needsUpgrade: false,
+    ...(seed?.coreService ?? {}),
+  };
+  status = {
+    ...status,
+    serviceInstalled: coreService.installed,
+    serviceRunning: coreService.running,
+    serviceVersion: coreService.version,
   };
   let groups: ProxyGroupDTO[] = deepClone(seed?.groups ?? defaultGroups());
   let connections: ConnectionsSnapshotDTO = deepClone(seed?.connections ?? defaultConnections());
@@ -518,6 +548,14 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       const nextProfileId = input?.profileId ?? status.activeProfileId;
       const nextMode = input?.mode ?? (status.mode || 'Rule');
       const nextSysProxy = input?.systemProxy ?? status.systemProxyEnabled;
+      const wantTun = input?.tunEnabled ?? settings.tunMode === 'enabled';
+      if (wantTun && !coreService.running) {
+        const err = new Error(
+          'administrator privileges or RouteHelm Core Service required for TUN mode',
+        ) as Error & { code?: string };
+        err.code = 'tun_privilege_required';
+        throw err;
+      }
       const listenHost = settings.allowLan ? '0.0.0.0' : settings.mixedHost || '127.0.0.1';
       const nextModeList =
         status.modeList && status.modeList.length > 0
@@ -539,6 +577,12 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         allowLan: settings.allowLan,
         systemProxyEnabled: nextSysProxy,
         sysProxyGuardActive: nextSysProxy,
+        tunEnabled: wantTun,
+        tunMode: wantTun ? 'enabled' : settings.tunMode,
+        tunStack: settings.tunStack,
+        tunInterface: settings.tunInterfaceName || 'RouteHelmTun',
+        runningViaService: wantTun && coreService.running,
+        startupMs: wantTun ? 320 : 210,
         activeSourceKind: nextSourceKind,
         activeProfileId: nextProfileId,
         activeProfileName: resolveProfileName(nextSourceKind, nextProfileId),
@@ -566,6 +610,8 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         hasGroups: false,
         systemProxyEnabled: false,
         sysProxyGuardActive: false,
+        tunEnabled: false,
+        runningViaService: false,
         lastError: undefined,
       };
       appendLog('info', 'sing-box stopped cleanly; system proxy restored');
@@ -606,6 +652,116 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
       );
       emitStatus();
       return deepClone(status);
+    },
+
+    async setTunMode(enabled: boolean): Promise<ProxyRuntimeStatus> {
+      if (enabled && status.running && !coreService.running) {
+        const err = new Error(
+          'administrator privileges or RouteHelm Core Service required for TUN mode',
+        ) as Error & { code?: string };
+        err.code = 'tun_privilege_required';
+        throw err;
+      }
+      settings = {
+        ...settings,
+        tunMode: enabled ? 'enabled' : 'disabled',
+      };
+      status = {
+        ...status,
+        tunMode: settings.tunMode,
+        tunEnabled: status.running && enabled,
+        tunStack: settings.tunStack,
+        tunInterface: settings.tunInterfaceName || 'RouteHelmTun',
+        runningViaService: status.running && enabled && coreService.running,
+        startupMs: status.running ? (enabled ? 310 : 190) : status.startupMs,
+      };
+      appendLog(
+        'info',
+        enabled
+          ? `tun: enabled (${status.tunStack} / ${status.tunInterface})`
+          : 'tun: disabled virtual interface',
+      );
+      emitStatus();
+      return deepClone(status);
+    },
+
+    async getCoreServiceStatus(): Promise<CoreServiceStatus> {
+      return deepClone(coreService);
+    },
+
+    async installCoreService(): Promise<CoreServiceStatus> {
+      coreService = {
+        ...coreService,
+        installed: true,
+        running: true,
+        healthy: true,
+        version: '1.0.0',
+        needsUpgrade: false,
+        error: undefined,
+      };
+      status = {
+        ...status,
+        serviceInstalled: true,
+        serviceRunning: true,
+        serviceVersion: coreService.version,
+      };
+      appendLog('info', 'service: installed and started routehelm-service v1.0.0');
+      emitStatus();
+      return deepClone(coreService);
+    },
+
+    async uninstallCoreService(): Promise<CoreServiceStatus> {
+      coreService = {
+        ...coreService,
+        installed: false,
+        running: false,
+        healthy: false,
+        version: '',
+        needsUpgrade: false,
+        error: undefined,
+      };
+      status = {
+        ...status,
+        serviceInstalled: false,
+        serviceRunning: false,
+        serviceVersion: '',
+        runningViaService: false,
+        tunEnabled: false,
+      };
+      appendLog('info', 'service: uninstalled routehelm-service');
+      emitStatus();
+      return deepClone(coreService);
+    },
+
+    async restartCoreService(): Promise<CoreServiceStatus> {
+      coreService = {
+        ...coreService,
+        installed: true,
+        running: true,
+        healthy: true,
+        version: coreService.version || '1.0.0',
+        error: undefined,
+      };
+      status = {
+        ...status,
+        serviceInstalled: coreService.installed,
+        serviceRunning: coreService.running,
+        serviceVersion: coreService.version,
+      };
+      appendLog('info', 'service: restarted routehelm-service');
+      emitStatus();
+      return deepClone(coreService);
+    },
+
+    async warmupRuleSetCache(): Promise<number> {
+      const nextCount = Math.max(6, (status.cachedRuleSets ?? 0) + 2);
+      status = {
+        ...status,
+        cachedRuleSets: nextCount,
+      };
+      appendLog('info', `ruleset_cache: warmed up ${nextCount} local .srs bundles`);
+      emitStatus();
+      return 2;
     },
 
     async selectProfile(sourceKind: ProxySourceKind, profileId: string): Promise<ProxyRuntimeStatus> {
@@ -973,6 +1129,8 @@ export function createStandaloneProxyApi(seed?: StandaloneProxySeed): ProxyApiBr
         mixedPort: settings.mixedPort,
         allowLan: settings.allowLan,
         tunMode: settings.tunMode,
+        tunStack: settings.tunStack,
+        tunInterface: settings.tunInterfaceName || 'RouteHelmTun',
         kernelSource: settings.customBinPath.trim() ? 'custom' : status.kernelSource,
         kernelPath: settings.customBinPath.trim() || status.kernelPath,
       };

@@ -13,6 +13,7 @@ import {
   LayersIcon,
   ListFilterIcon,
   Loader2,
+  NetworkIcon,
   PlayIcon,
   RefreshCwIcon,
   RotateCcwIcon,
@@ -21,6 +22,7 @@ import {
   SquareIcon,
   TerminalIcon,
   UploadIcon,
+  WrenchIcon,
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
@@ -46,12 +48,15 @@ import { LogsApi, ProxyApi } from '@/lib/bridge';
 import {
   formatBytesAscii,
   formatUptimeAscii,
+  getProxyErrorCode,
   isPortConflictError,
   isPureAscii,
+  isTunPrivilegeError,
   normalizeKernelVersion,
   safeMonoAscii,
   tFallback,
   type ConnectionsSnapshotDTO,
+  type CoreServiceStatus,
   type ExternalProxyProfile,
   type KernelDownloadProgress,
   type ProxyApiBridge,
@@ -171,6 +176,7 @@ export function ProxyWorkbench({
 
   const [activeView, setActiveView] = useState<ProxySubViewId>(initialView);
   const [status, setStatus] = useState<ProxyRuntimeStatus>(INITIAL_STATUS);
+  const [serviceStatus, setServiceStatus] = useState<CoreServiceStatus | null>(null);
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [displayUptimeSec, setDisplayUptimeSec] = useState<number>(0);
   const [groups, setGroups] = useState<ProxyGroupDTO[]>([]);
@@ -230,11 +236,13 @@ export function ProxyWorkbench({
   const [editProfileSaving, setEditProfileSaving] = useState(false);
   const [editProfileError, setEditProfileError] = useState('');
 
-  // Import local kernel dialog
   const [importKernelOpen, setImportKernelOpen] = useState(false);
   const [importKernelPath, setImportKernelPath] = useState('');
   const [importKernelError, setImportKernelError] = useState('');
   const [importingKernel, setImportingKernel] = useState(false);
+
+  const [tunElevationOpen, setTunElevationOpen] = useState(false);
+  const [tunElevationError, setTunElevationError] = useState('');
 
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
@@ -318,16 +326,22 @@ export function ProxyWorkbench({
 
   const refreshCore = useCallback(async () => {
     try {
-      const [nextStatus, nextExt, nextSubs] = await Promise.all([
+      const [nextStatus, nextExt, nextSubs, nextSvc] = await Promise.all([
         api.getStatus(),
         api.listExternalProfiles().catch(() => [] as ExternalProxyProfile[]),
         api.listSubscriptionProfiles
           ? api.listSubscriptionProfiles().catch(() => [] as ProxySubscriptionProfileOption[])
           : Promise.resolve([] as ProxySubscriptionProfileOption[]),
+        api.getCoreServiceStatus
+          ? api.getCoreServiceStatus().catch(() => null as CoreServiceStatus | null)
+          : Promise.resolve(null as CoreServiceStatus | null),
       ]);
       applyStatus(nextStatus);
       setExternalProfiles(nextExt);
       setFetchedSubProfiles(nextSubs);
+      if (nextSvc) {
+        setServiceStatus(nextSvc);
+      }
       if (nextStatus.running) {
         await syncGroups();
       } else {
@@ -751,6 +765,8 @@ export function ProxyWorkbench({
         return t('proxy.overview.connections', '连接', 'Connections');
       case 'systemProxy':
         return t('proxy.overview.sysHttpProxy', '系统 HTTP 代理', 'System HTTP Proxy');
+      case 'tunMode':
+        return t('proxy.tun.cardTitle', 'TUN 模式', 'TUN Mode');
       case 'clashMode':
         return t('proxy.overview.mode', '模式', 'Mode');
       case 'profile':
@@ -807,6 +823,32 @@ export function ProxyWorkbench({
     }
   };
 
+  const formatServiceActionError = (err: unknown): string => {
+    const code = getProxyErrorCode(err);
+    if (code === 'elevation_canceled') {
+      return t(
+        'proxy.service.errElevationCanceled',
+        '已取消系统权限授权，核心服务未安装。',
+        'System privilege elevation was canceled; Core Service was not installed.',
+      );
+    }
+    if (code === 'service_binary_not_found') {
+      return t(
+        'proxy.service.errBinaryNotFound',
+        '未找到 routehelm-service 可执行文件，请检查安装目录下的 bin 子目录。',
+        'routehelm-service binary was not found. Check the bundled bin directory.',
+      );
+    }
+    if (code === 'unsupported_platform') {
+      return t(
+        'proxy.service.errUnsupported',
+        '当前平台暂不支持核心服务安装。',
+        'Core Service installation is not supported on this platform.',
+      );
+    }
+    return err instanceof Error ? err.message : String(err);
+  };
+
   const handleToggleSysProxy = async (enabled: boolean) => {
     setActionError('');
     setBusyAction('sysproxy');
@@ -815,6 +857,59 @@ export function ProxyWorkbench({
       applyStatus(next);
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleTunMode = async (enabled: boolean) => {
+    setActionError('');
+    setTunElevationError('');
+    setBusyAction('tun');
+    try {
+      const next = await api.setTunMode(enabled);
+      applyStatus(next);
+      if (api.getCoreServiceStatus) {
+        const nextSvc = await api.getCoreServiceStatus().catch(() => null);
+        if (nextSvc) setServiceStatus(nextSvc);
+      }
+    } catch (err) {
+      if (enabled && isTunPrivilegeError(err)) {
+        if (api.getCoreServiceStatus) {
+          const nextSvc = await api.getCoreServiceStatus().catch(() => null);
+          if (nextSvc) setServiceStatus(nextSvc);
+        }
+        setTunElevationOpen(true);
+      } else {
+        setActionError(formatServiceActionError(err));
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleInstallCoreService = async (andEnableTun = false) => {
+    setActionError('');
+    setTunElevationError('');
+    setBusyAction('service');
+    try {
+      const nextSvc = await api.installCoreService();
+      setServiceStatus(nextSvc);
+      if (andEnableTun) {
+        const nextStatus = await api.setTunMode(true);
+        applyStatus(nextStatus);
+        setTunElevationOpen(false);
+      } else {
+        const nextStatus = await api.getStatus();
+        applyStatus(nextStatus);
+      }
+    } catch (err) {
+      const msg = formatServiceActionError(err);
+      if (andEnableTun || tunElevationOpen) {
+        setTunElevationError(msg);
+      } else {
+        setActionError(msg);
+      }
     } finally {
       setBusyAction(null);
     }
@@ -1521,6 +1616,7 @@ export function ProxyWorkbench({
                   <ProxyOverviewView
                     locale={locale}
                     status={status}
+                    serviceStatus={serviceStatus}
                     upHistory={upHistory}
                     downHistory={downHistory}
                     subscriptionProfiles={subscriptionProfiles}
@@ -1532,6 +1628,8 @@ export function ProxyWorkbench({
                     onSelectMode={handleSetMode}
                     onSelectProfile={handleSelectProfile}
                     onToggleSystemProxy={handleToggleSysProxy}
+                    onToggleTunMode={handleToggleTunMode}
+                    onInstallCoreService={() => handleInstallCoreService(false)}
                     onOpenAddProfile={openAddProfileDialog}
                     onRefreshBuiltinProfile={handleRefreshBuiltinProfile}
                     onOpenEditBuiltinProfile={handleOpenEditBuiltinProfile}
@@ -2347,6 +2445,92 @@ export function ProxyWorkbench({
               </Button>
             </DialogFooter>
           </form>
+        </DialogPopup>
+      </Dialog>
+
+      <Dialog
+        open={tunElevationOpen}
+        onOpenChange={(open) => {
+          setTunElevationOpen(open);
+          if (!open) setTunElevationError('');
+        }}
+      >
+        <DialogPopup
+          className="max-w-[460px]"
+          closeLabel={t('proxy.common.close', '关闭', 'Close')}
+          data-testid="proxy-tun-elevation-dialog"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <NetworkIcon className="h-4 w-4 text-[var(--rh-brand-text)]" />
+              <span>
+                {t(
+                  'proxy.tun.elevationDialogTitle',
+                  '开启 TUN 模式需要安装轻量核心服务',
+                  'Install Lightweight Core Service for TUN Mode',
+                )}
+              </span>
+            </DialogTitle>
+            <DialogDescription>
+              {t(
+                'proxy.tun.elevationDialogDesc',
+                'TUN 虚拟网卡需要一次系统授权以注册 routehelm-service 轻量核心服务；安装完成后日常切换 TUN 无需再以管理员身份运行主程序。',
+                'Creating a virtual TUN interface requires a one-time elevation to register the lightweight routehelm-service daemon. Once installed, toggling TUN requires no further privilege prompts.',
+              )}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3 px-4 py-3">
+            <div className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-3 py-2 text-[12px]">
+              <span className="text-[var(--rh-text-muted)]">
+                {t('proxy.service.elevationMethodLabel', '系统授权方式', 'Platform Elevation')}
+              </span>
+              <Badge variant="neutral" data-testid="proxy-tun-elevation-method">
+                {serviceStatus?.elevationMethod === 'osascript' || serviceStatus?.platform === 'darwin'
+                  ? t('proxy.service.elevationMac', 'macOS 管理员授权 (LaunchDaemon)', 'macOS Administrator (LaunchDaemon)')
+                  : serviceStatus?.elevationMethod === 'pkexec' || serviceStatus?.platform === 'linux'
+                    ? t('proxy.service.elevationLinux', 'Linux PolicyKit (systemd)', 'Linux PolicyKit (systemd)')
+                    : t('proxy.service.elevationWindows', 'Windows UAC (SCM 服务)', 'Windows UAC (SCM Service)')}
+              </Badge>
+            </div>
+            {tunElevationError && (
+              <div
+                className="text-[12px] text-[var(--rh-danger)]"
+                data-testid="proxy-tun-elevation-error"
+              >
+                {tunElevationError}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busyAction === 'service'}
+              onClick={() => setTunElevationOpen(false)}
+            >
+              {t('proxy.common.cancel', '取消', 'Cancel')}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busyAction === 'service'}
+              data-testid="proxy-tun-install-and-enable-btn"
+              onClick={() => void handleInstallCoreService(true)}
+            >
+              {busyAction === 'service' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <WrenchIcon className="h-3.5 w-3.5" />
+              )}
+              <span>
+                {t(
+                  'proxy.tun.installAndEnableBtn',
+                  '安装轻量服务并开启 TUN',
+                  'Install Core Service & Enable TUN',
+                )}
+              </span>
+            </Button>
+          </DialogFooter>
         </DialogPopup>
       </Dialog>
     </div>

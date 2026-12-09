@@ -50,7 +50,26 @@ describe('Local Proxy Shell, Settings & Schema Integration', () => {
     expect(normalized.mixedPort).toBe(8899);
     expect(normalized.mixedHost).toBe('127.0.0.1');
     expect(normalized.tunMode).toBe('disabled');
+    expect(normalized.tunStack).toBe('mixed');
+    expect(normalized.tunMtu).toBe(9000);
+    expect(normalized.tunAutoRoute).toBe(true);
+    expect(normalized.tunServiceMode).toBe(true);
+    expect(normalized.tunAddress).toBe('172.19.0.1/30');
     expect(normalized.lastMode).toBe('rule');
+
+    const badTunMtu = { ...clean, localProxy: { ...clean.localProxy!, tunMtu: 500 } };
+    expect(validateSettingsClient(badTunMtu).valid).toBe(false);
+    const validTun = {
+      ...clean,
+      localProxy: {
+        ...clean.localProxy!,
+        tunMode: 'enabled' as const,
+        tunStack: 'gvisor' as const,
+        tunMtu: 1500,
+        tunExcludeProcesses: ['steam.exe'],
+      },
+    };
+    expect(validateSettingsClient(validTun).valid).toBe(true);
   });
 
   it('wires NavRail proxy route, TitlebarProxyChip, ProxyWorkbench -> Settings localProxy & Routing links', async () => {
