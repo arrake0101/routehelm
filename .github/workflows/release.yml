@@ -114,14 +114,10 @@ jobs:
             os: windows-latest
             goos: windows
             goarch: amd64
-          - platform: macos-aarch64
-            os: macos-latest
+          - platform: macos
+            os: macos-15-intel
             goos: darwin
-            goarch: arm64
-          - platform: macos-x64
-            os: macos-latest
-            goos: darwin
-            goarch: amd64
+            goarch: universal
           - platform: linux-x64
             os: ubuntu-24.04
             goos: linux
@@ -157,6 +153,7 @@ jobs:
             file
 
       - name: Install Wails v3 CLI
+        if: runner.os != 'macOS'
         shell: bash
         run: |
           go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0
@@ -339,7 +336,7 @@ jobs:
 
           gh release upload "$env:TAG" $nsisName $zipName --clobber --repo "${env:GITHUB_REPOSITORY}"
 
-      - name: Build, deep ad-hoc sign & upload macOS App, tar.gz & DMG
+      - name: Build, deep ad-hoc sign & upload macOS Apps, tar.gz & DMGs (aarch64 + x64)
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -348,73 +345,85 @@ jobs:
           VERSION: ${{ needs.prepare-release.outputs.version }}
           EXTRA_LDFLAGS: ${{ steps.ldflags.outputs.extra }}
           GOOS: darwin
-          GOARCH: ${{ matrix.goarch }}
           CGO_ENABLED: "1"
           MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: |
           set -euo pipefail
-          mkdir -p bin bin/bin
+          UPLOADS=()
 
-          if [ "${{ matrix.platform }}" = "macos-aarch64" ]; then
-            ARCH_LABEL="aarch64"
-            export CGO_CFLAGS="-arch arm64 -mmacosx-version-min=12.0"
-            export CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=12.0"
-          else
-            ARCH_LABEL="x64"
-            export CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=12.0"
-            export CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=12.0"
-          fi
+          for TARGET in "arm64:aarch64:arm64" "amd64:x64:x86_64"; do
+            IFS=":" read -r TARGET_GOARCH ARCH_LABEL CLANG_ARCH <<<"$TARGET"
+            OUT_DIR="bin/darwin-${ARCH_LABEL}"
+            rm -rf "$OUT_DIR"
+            mkdir -p "$OUT_DIR/bin"
 
-          go build -tags "production,release" -trimpath -buildvcs=false \
-            -ldflags="-w -s ${EXTRA_LDFLAGS}" \
-            -o bin/routehelm ./cmd/routehelm
+            export GOARCH="${TARGET_GOARCH}"
+            export CGO_CFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
+            export CGO_CXXFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
+            export CGO_LDFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
 
-          CGO_ENABLED=0 go build -tags "production,release" -trimpath -buildvcs=false \
-            -ldflags="-w -s ${EXTRA_LDFLAGS}" \
-            -o bin/bin/routehelm-service ./cmd/routehelm-service
+            go build -tags "production,release" -trimpath -buildvcs=false \
+              -ldflags="-w -s ${EXTRA_LDFLAGS}" \
+              -o "${OUT_DIR}/routehelm" ./cmd/routehelm
 
-          node scripts/fetch-bundled-singbox.mjs --os darwin --arch "${GOARCH}" --out bin/bin
+            CGO_ENABLED=0 go build -tags "production,release" -trimpath -buildvcs=false \
+              -ldflags="-w -s ${EXTRA_LDFLAGS}" \
+              -o "${OUT_DIR}/bin/routehelm-service" ./cmd/routehelm-service
 
-          APP_PATH="bin/RouteHelm.app"
-          rm -rf "$APP_PATH"
-          mkdir -p "$APP_PATH/Contents/MacOS/bin" "$APP_PATH/Contents/Resources"
-          cp build/darwin/icons.icns "$APP_PATH/Contents/Resources/"
-          if [ -f build/darwin/Assets.car ]; then
-            cp build/darwin/Assets.car "$APP_PATH/Contents/Resources/"
-          fi
-          cp bin/routehelm "$APP_PATH/Contents/MacOS/routehelm"
-          chmod 0755 "$APP_PATH/Contents/MacOS/routehelm"
-          cp bin/bin/sing-box "$APP_PATH/Contents/MacOS/bin/sing-box"
-          cp bin/bin/routehelm-service "$APP_PATH/Contents/MacOS/bin/routehelm-service"
-          cp bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-          chmod 0755 "$APP_PATH/Contents/MacOS/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/routehelm-service"
-          chmod 0644 "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
-          cp build/darwin/Info.plist "$APP_PATH/Contents/Info.plist"
+            node scripts/fetch-bundled-singbox.mjs --os darwin --arch "${TARGET_GOARCH}" --out "${OUT_DIR}/bin"
 
-          # 1. Clean extended attributes and enforce strict deep ad-hoc signature seal (including bundled sidecars)
-          xattr -cr "$APP_PATH"
-          codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/sing-box"
-          codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/routehelm-service"
-          codesign --force --deep --sign - "$APP_PATH"
-          codesign --verify --deep --strict --verbose=2 "$APP_PATH"
+            for BIN_FILE in "${OUT_DIR}/routehelm" "${OUT_DIR}/bin/routehelm-service" "${OUT_DIR}/bin/sing-box"; do
+              ACTUAL_ARCH="$(lipo -archs "$BIN_FILE" | xargs)"
+              echo "[verify] ${BIN_FILE}: ${ACTUAL_ARCH}"
+              if [ "$ACTUAL_ARCH" != "$CLANG_ARCH" ]; then
+                echo "Architecture mismatch for ${BIN_FILE}: expected ${CLANG_ARCH}, got ${ACTUAL_ARCH}" >&2
+                exit 1
+              fi
+            done
 
-          # 2. Pack updater .app.tar.gz AFTER deep ad-hoc seal so signature matches sealed bundle
-          TAR_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.app.tar.gz"
-          COPYFILE_DISABLE=1 GZIP=-9 tar -czf "$TAR_NAME" -C "$(dirname "$APP_PATH")" "RouteHelm.app"
+            APP_PATH="${OUT_DIR}/RouteHelm.app"
+            rm -rf "$APP_PATH"
+            mkdir -p "$APP_PATH/Contents/MacOS/bin" "$APP_PATH/Contents/Resources"
+            cp build/darwin/icons.icns "$APP_PATH/Contents/Resources/"
+            if [ -f build/darwin/Assets.car ]; then
+              cp build/darwin/Assets.car "$APP_PATH/Contents/Resources/"
+            fi
+            cp "${OUT_DIR}/routehelm" "$APP_PATH/Contents/MacOS/routehelm"
+            chmod 0755 "$APP_PATH/Contents/MacOS/routehelm"
+            cp "${OUT_DIR}/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/sing-box"
+            cp "${OUT_DIR}/bin/routehelm-service" "$APP_PATH/Contents/MacOS/bin/routehelm-service"
+            cp "${OUT_DIR}/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            chmod 0755 "$APP_PATH/Contents/MacOS/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/routehelm-service"
+            chmod 0644 "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            cp build/darwin/Info.plist "$APP_PATH/Contents/Info.plist"
 
-          # 3. Build clean LZMA-compressed ULMO DMG (macOS 10.15+, target >= 12.0) with /Applications drag target
-          DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.dmg"
-          STAGE_DIR="$(mktemp -d)"
-          ditto "$APP_PATH" "$STAGE_DIR/RouteHelm.app"
-          ln -s /Applications "$STAGE_DIR/Applications"
+            # 1. Clean extended attributes and enforce strict deep ad-hoc signature seal (including bundled sidecars)
+            xattr -cr "$APP_PATH"
+            codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/sing-box"
+            codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/routehelm-service"
+            codesign --force --deep --sign - "$APP_PATH"
+            codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
-          hdiutil create -volname "RouteHelm" \
-            -srcfolder "$STAGE_DIR" \
-            -ov -format ULMO \
-            "$DMG_NAME"
-          rm -rf "$STAGE_DIR"
+            # 2. Pack updater .app.tar.gz AFTER deep ad-hoc seal so signature matches sealed bundle
+            TAR_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.app.tar.gz"
+            COPYFILE_DISABLE=1 GZIP=-9 tar -czf "$TAR_NAME" -C "$(dirname "$APP_PATH")" "RouteHelm.app"
 
-          gh release upload "$TAG" "$DMG_NAME" "$TAR_NAME" --clobber --repo "${GITHUB_REPOSITORY}"
+            # 3. Build clean LZMA-compressed ULMO DMG (macOS 10.15+, target >= 12.0) with /Applications drag target
+            DMG_NAME="RouteHelm_${VERSION}_${ARCH_LABEL}.dmg"
+            STAGE_DIR="$(mktemp -d)"
+            ditto "$APP_PATH" "$STAGE_DIR/RouteHelm.app"
+            ln -s /Applications "$STAGE_DIR/Applications"
+
+            hdiutil create -volname "RouteHelm" \
+              -srcfolder "$STAGE_DIR" \
+              -ov -format ULMO \
+              "$DMG_NAME"
+            rm -rf "$STAGE_DIR"
+
+            UPLOADS+=("$DMG_NAME" "$TAR_NAME")
+          done
+
+          gh release upload "$TAG" "${UPLOADS[@]}" --clobber --repo "${GITHUB_REPOSITORY}"
 
       - name: Build, package & upload Linux DEB & AppImage assets
         if: runner.os == 'Linux'
