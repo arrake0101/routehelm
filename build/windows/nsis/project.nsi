@@ -37,6 +37,7 @@ SetCompressorDictSize 64
 ####
 !include "wails_tools.nsh"
 !include "LogicLib.nsh"
+!include "webview2_install.nsh"
 
 # The version information for this two must consist of 4 parts
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
@@ -90,7 +91,7 @@ FunctionEnd
 Section
     !insertmacro wails.setShellContext
 
-    !insertmacro wails.webview2runtime
+    !insertmacro routehelm.webview2runtime
 
     SetOutPath $INSTDIR
     
