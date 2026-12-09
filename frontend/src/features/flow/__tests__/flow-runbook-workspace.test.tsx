@@ -469,14 +469,19 @@ describe('Phase 4 Multi-Flow Sidebar & State-Reconciling Runbook Panel', () => {
     expect(screen.queryByTestId('flow-total-elapsed')).not.toBeInTheDocument();
     expect(screen.queryByTestId('flow-reset-btn')).not.toBeInTheDocument();
 
-    // Idle step click -> inline Script tab (zero modal)
+    // Idle step click -> inline Script tab shows entry command, expands source on demand (zero modal)
     fireEvent.click(step1Row);
+    expect((await screen.findByTestId('flow-step-sheet-script-01-inspect')).textContent).toContain(
+      'sh scripts/01-inspect/run.sh',
+    );
+    expect(readFileSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('flow-step-sheet-script-toggle-01-inspect'));
     await waitFor(() => {
       expect(readFileSpy).toHaveBeenCalledWith('vps-onboarding', 'scripts/01-inspect/run.sh');
     });
-    expect((await screen.findByTestId('flow-step-sheet-script-01-inspect')).textContent).toContain(
-      'net.ipv4.tcp_congestion_control',
-    );
+    expect(
+      (await screen.findByTestId('flow-step-sheet-script-source-01-inspect')).textContent,
+    ).toContain('net.ipv4.tcp_congestion_control');
     fireEvent.click(step1Row);
 
     fireEvent.click(screen.getByTestId('flow-toggle-ai-prompt-btn'));
@@ -1305,8 +1310,14 @@ describe('Phase 4 Multi-Flow Sidebar & State-Reconciling Runbook Panel', () => {
 
     fireEvent.click(step1Row);
     expect((await screen.findByTestId('flow-step-sheet-script-01-inspect')).textContent).toContain(
-      'echo inspect-v1',
+      'sh scripts/01-inspect/run.sh',
     );
+    fireEvent.click(screen.getByTestId('flow-step-sheet-script-toggle-01-inspect'));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('flow-step-sheet-script-source-01-inspect').textContent,
+      ).toContain('echo inspect-v1');
+    });
 
     currentDto = {
       ...onboarding.dto,
@@ -1325,9 +1336,9 @@ describe('Phase 4 Multi-Flow Sidebar & State-Reconciling Runbook Panel', () => {
 
     await waitFor(() => {
       expect(readFileSpy).toHaveBeenCalledTimes(2);
-      expect(screen.getByTestId('flow-step-sheet-script-01-inspect').textContent).toContain(
-        'echo inspect-v2-updated',
-      );
+      expect(
+        screen.getByTestId('flow-step-sheet-script-source-01-inspect').textContent,
+      ).toContain('echo inspect-v2-updated');
     });
     expect((screen.getByTestId('flow-host-select') as HTMLSelectElement).value).toBe(
       'us-alpine-nat',

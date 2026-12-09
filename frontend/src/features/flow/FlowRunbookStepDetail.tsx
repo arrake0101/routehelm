@@ -147,6 +147,7 @@ function FlowRunbookStepDetailImpl({
     ? `${primaryScriptFile.sha256 || ''}:${primaryScriptFile.size ?? 0}:${primaryScriptFile.modTime || ''}:${primaryScriptUpdatedAt}`
     : '';
   const hasState = Boolean(stepRec) || isPriorCheckpoint;
+  const effectiveTab: InlineSheetTabId = !hasState && activeTab === 'result' ? 'script' : activeTab;
 
   const [diskScriptContent, setDiskScriptContent] = useState<string>('');
   const [scriptLoading, setScriptLoading] = useState(false);
@@ -174,7 +175,7 @@ function FlowRunbookStepDetailImpl({
   }, [slug, primaryScriptPath, step.id]);
 
   useEffect(() => {
-    if (activeTab !== 'script' || !showFullScript || !primaryScriptPath || !slug) return;
+    if (effectiveTab !== 'script' || !showFullScript || !primaryScriptPath || !slug) return;
     let cancelled = false;
     setScriptLoading(true);
     void FlowApi.readFlowFile(slug, primaryScriptPath)
@@ -190,7 +191,7 @@ function FlowRunbookStepDetailImpl({
     return () => {
       cancelled = true;
     };
-  }, [activeTab, showFullScript, primaryScriptPath, primaryScriptFingerprint, slug]);
+  }, [effectiveTab, showFullScript, primaryScriptPath, primaryScriptFingerprint, slug]);
 
   const speedRows = useMemo(() => extractSpeedtestRows(outputObj), [outputObj]);
   const choiceProtocols = useMemo(
@@ -242,7 +243,6 @@ function FlowRunbookStepDetailImpl({
     (step.uses === 'app.speedtest_and_register' || step.uses === 'app.speedtest');
 
   const cleanSummary = sanitizeCommercialFlowText(stepRec?.summary, locale);
-  const effectiveTab: InlineSheetTabId = !hasState && activeTab === 'result' ? 'script' : activeTab;
 
   return (
     <div

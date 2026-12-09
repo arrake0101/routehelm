@@ -197,12 +197,19 @@ describe('Phase 4 Clean-Slate Runbook FlowWorkspace, Sidebar & DataDir Lifecycle
     fireEvent.click(step1);
     expect(await screen.findByTestId('flow-step-sheet-01-inspect')).toBeInTheDocument();
     expect(screen.queryByTestId('flow-step-inspector')).not.toBeInTheDocument();
+    expect((await screen.findByTestId('flow-step-sheet-script-01-inspect')).textContent).toContain(
+      'sh ',
+    );
+    expect(readFileSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('flow-step-sheet-script-toggle-01-inspect'));
     await waitFor(() => {
       expect(readFileSpy).toHaveBeenCalled();
     });
-    expect((await screen.findByTestId('flow-step-sheet-script-01-inspect')).textContent).toContain(
-      'echo inspect-host',
-    );
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('flow-step-sheet-script-source-01-inspect').textContent,
+      ).toContain('echo inspect-host');
+    });
 
     fireEvent.click(screen.getByTestId('flow-run-btn'));
     await waitFor(() => {
