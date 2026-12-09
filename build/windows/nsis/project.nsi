@@ -36,6 +36,7 @@ SetCompressorDictSize 64
 ## Include the wails tools
 ####
 !include "wails_tools.nsh"
+!include "LogicLib.nsh"
 
 # The version information for this two must consist of 4 parts
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
@@ -95,6 +96,16 @@ Section
     
     !insertmacro wails.files
 
+    !ifdef ARG_BUNDLE_BIN_DIR
+        ; Install external sidecar binaries and GPL-3.0 notice alongside the app binary
+        SetOutPath "$INSTDIR\bin"
+        File "${ARG_BUNDLE_BIN_DIR}\sing-box.exe"
+        File "${ARG_BUNDLE_BIN_DIR}\wintun.dll"
+        File "${ARG_BUNDLE_BIN_DIR}\routehelm-service.exe"
+        File "${ARG_BUNDLE_BIN_DIR}\THIRD_PARTY_SINGBOX_LICENSE.txt"
+        SetOutPath $INSTDIR
+    !endif
+
     CreateShortcut "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
     CreateShortCut "$DESKTOP\${INFO_PRODUCTNAME}.lnk" "$INSTDIR\${PRODUCT_EXECUTABLE}"
 
@@ -107,12 +118,25 @@ SectionEnd
 Section "uninstall"
     !insertmacro wails.setShellContext
 
+    ; Gracefully stop and uninstall RouteHelmService if registered (ignore non-zero if not installed)
+    ${If} ${FileExists} "$INSTDIR\bin\routehelm-service.exe"
+        DetailPrint "Stopping and removing RouteHelm Core Service (if installed)..."
+        nsExec::ExecToLog '"$INSTDIR\bin\routehelm-service.exe" uninstall'
+        Pop $0
+    ${EndIf}
+
     ; Clear disposable WebView2 cache only (never touch user data!)
     RMDir /r "$LOCALAPPDATA\RouteHelm\webview2"
     RMDir /r "$AppData\${PRODUCT_EXECUTABLE}"
 
-    ; Remove ONLY installed application binary/uninstaller & shortcuts — NEVER run `RMDir /r $INSTDIR`,
+    ; Remove ONLY installed application & sidecar binaries/uninstaller & shortcuts — NEVER run `RMDir /r $INSTDIR`,
     ; so user data inside `$INSTDIR\data\` (SQLite DB, Vault key, flows/, skills/, workspace/) is preserved!
+    Delete "$INSTDIR\bin\sing-box.exe"
+    Delete "$INSTDIR\bin\wintun.dll"
+    Delete "$INSTDIR\bin\routehelm-service.exe"
+    Delete "$INSTDIR\bin\THIRD_PARTY_SINGBOX_LICENSE.txt"
+    Delete "$INSTDIR\bin\.bundle-manifest.json"
+    RMDir "$INSTDIR\bin"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     Delete "$INSTDIR\uninstall.exe"
     RMDir "$INSTDIR"

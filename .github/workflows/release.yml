@@ -86,6 +86,7 @@ jobs:
           - **Linux (x64)**：
             - \`RouteHelm_${VERSION}_amd64.deb\` — Debian 13+ / Ubuntu 24.04+ 安装包（GTK4 + WebKitGTK 6.0）
             - \`RouteHelm_${VERSION}_amd64.AppImage\` — 通用免安装包
+          - **内置侧车与跨平台 TUN 核心服务**：各平台安装包均独立打包外部 \`sing-box\` 侧车（GPL-3.0，附 \`THIRD_PARTY_SINGBOX_LICENSE.txt\`）与 \`routehelm-service\` 跨平台核心服务（Windows 另内置官方签名 \`wintun.dll\`），支持开箱即用的本地代理与 TUN 模式。
           - **更新清单与校验文件**：\`latest.json\`（Ed25519 签名更新清单）· \`SHA256SUMS.txt\`
           EOF
             PRE_FLAG=()
@@ -274,14 +275,26 @@ jobs:
           GOARCH: amd64
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          New-Item -ItemType Directory -Force -Path bin, bin/bin | Out-Null
 
           Push-Location build
           wails3 generate syso -arch amd64 -icon windows/icon.ico -manifest windows/wails.exe.manifest -info windows/info.json -out ../cmd/routehelm/wails_windows_amd64.syso
+          if ($LASTEXITCODE -ne 0) { throw "wails3 generate syso failed!" }
           Pop-Location
 
           go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui ${env:EXTRA_LDFLAGS}" -o bin/routehelm.exe ./cmd/routehelm
+          if ($LASTEXITCODE -ne 0) { throw "go build routehelm.exe failed!" }
           Remove-Item -Force -ErrorAction SilentlyContinue cmd/routehelm/*.syso
+
+          go build -tags "production,release" -trimpath -buildvcs=false -ldflags="-w -s ${env:EXTRA_LDFLAGS}" -o bin/bin/routehelm-service.exe ./cmd/routehelm-service
+          if ($LASTEXITCODE -ne 0) { throw "go build routehelm-service.exe failed!" }
+
+          node scripts/fetch-bundled-singbox.mjs --os windows --arch amd64 --out bin/bin
+          if ($LASTEXITCODE -ne 0) { throw "fetch-bundled-singbox.mjs failed!" }
+
+          foreach ($req in @("bin/bin/sing-box.exe", "bin/bin/wintun.dll", "bin/bin/routehelm-service.exe", "bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt")) {
+            if (-not (Test-Path $req)) { throw "Missing required bundled sidecar file: $req" }
+          }
 
           # 1. Build NSIS setup installer
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
@@ -289,9 +302,12 @@ jobs:
             $env:Path = "C:\Program Files (x86)\NSIS;$env:Path"
           }
           wails3 generate webview2bootstrapper -dir "$PWD/build/windows/nsis"
+          if ($LASTEXITCODE -ne 0) { throw "wails3 generate webview2bootstrapper failed!" }
           $binFull = (Resolve-Path "bin/routehelm.exe").Path
+          $bundleBinFull = (Resolve-Path "bin/bin").Path
           Push-Location build/windows/nsis
-          makensis "-DINFO_PRODUCTVERSION=${env:WIN_VERSION}" "-DARG_WAILS_AMD64_BINARY=$binFull" project.nsi
+          makensis "-DINFO_PRODUCTVERSION=${env:WIN_VERSION}" "-DARG_WAILS_AMD64_BINARY=$binFull" "-DARG_BUNDLE_BIN_DIR=$bundleBinFull" project.nsi
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed!" }
           Pop-Location
 
           $rawNsis = Get-ChildItem "bin/*installer.exe" | Select-Object -First 1
@@ -299,11 +315,15 @@ jobs:
           $nsisName = "RouteHelm_${env:VERSION}_x64-setup.exe"
           Copy-Item -Force $rawNsis.FullName $nsisName
 
-          # 2. Build portable zip (with portable.flag for Scoop & green portable mode)
+          # 2. Build portable zip (with portable.flag and external bin/ sidecars for Scoop & green portable mode)
           $stageDir = "portable-stage"
           Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $stageDir
-          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          New-Item -ItemType Directory -Force -Path $stageDir, "$stageDir/bin" | Out-Null
           Copy-Item "bin/routehelm.exe" -Destination "$stageDir/routehelm.exe"
+          Copy-Item "bin/bin/sing-box.exe" -Destination "$stageDir/bin/sing-box.exe"
+          Copy-Item "bin/bin/wintun.dll" -Destination "$stageDir/bin/wintun.dll"
+          Copy-Item "bin/bin/routehelm-service.exe" -Destination "$stageDir/bin/routehelm-service.exe"
+          Copy-Item "bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" -Destination "$stageDir/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
           New-Item -ItemType File -Force -Path "$stageDir/portable.flag" | Out-Null
           if (Test-Path "LICENSE") {
             Copy-Item "LICENSE" -Destination "$stageDir/LICENSE"
@@ -333,7 +353,7 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: "12.0"
         run: |
           set -euo pipefail
-          mkdir -p bin
+          mkdir -p bin bin/bin
 
           if [ "${{ matrix.platform }}" = "macos-aarch64" ]; then
             ARCH_LABEL="aarch64"
@@ -349,19 +369,32 @@ jobs:
             -ldflags="-w -s ${EXTRA_LDFLAGS}" \
             -o bin/routehelm ./cmd/routehelm
 
+          CGO_ENABLED=0 go build -tags "production,release" -trimpath -buildvcs=false \
+            -ldflags="-w -s ${EXTRA_LDFLAGS}" \
+            -o bin/bin/routehelm-service ./cmd/routehelm-service
+
+          node scripts/fetch-bundled-singbox.mjs --os darwin --arch "${GOARCH}" --out bin/bin
+
           APP_PATH="bin/RouteHelm.app"
           rm -rf "$APP_PATH"
-          mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
+          mkdir -p "$APP_PATH/Contents/MacOS/bin" "$APP_PATH/Contents/Resources"
           cp build/darwin/icons.icns "$APP_PATH/Contents/Resources/"
           if [ -f build/darwin/Assets.car ]; then
             cp build/darwin/Assets.car "$APP_PATH/Contents/Resources/"
           fi
           cp bin/routehelm "$APP_PATH/Contents/MacOS/routehelm"
-          chmod +x "$APP_PATH/Contents/MacOS/routehelm"
+          chmod 0755 "$APP_PATH/Contents/MacOS/routehelm"
+          cp bin/bin/sing-box "$APP_PATH/Contents/MacOS/bin/sing-box"
+          cp bin/bin/routehelm-service "$APP_PATH/Contents/MacOS/bin/routehelm-service"
+          cp bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+          chmod 0755 "$APP_PATH/Contents/MacOS/bin/sing-box" "$APP_PATH/Contents/MacOS/bin/routehelm-service"
+          chmod 0644 "$APP_PATH/Contents/MacOS/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
           cp build/darwin/Info.plist "$APP_PATH/Contents/Info.plist"
 
-          # 1. Clean extended attributes and enforce strict deep ad-hoc signature seal
+          # 1. Clean extended attributes and enforce strict deep ad-hoc signature seal (including bundled sidecars)
           xattr -cr "$APP_PATH"
+          codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/sing-box"
+          codesign --force --sign - "$APP_PATH/Contents/MacOS/bin/routehelm-service"
           codesign --force --deep --sign - "$APP_PATH"
           codesign --verify --deep --strict --verbose=2 "$APP_PATH"
 
@@ -397,35 +430,73 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
           set -euo pipefail
-          mkdir -p bin
+          REPO_ROOT="${PWD}"
+          mkdir -p bin bin/bin
 
           go build -tags "production,release" -trimpath -buildvcs=false \
             -ldflags="-w -s ${EXTRA_LDFLAGS}" \
             -o bin/routehelm ./cmd/routehelm
 
+          CGO_ENABLED=0 go build -tags "production,release" -trimpath -buildvcs=false \
+            -ldflags="-w -s ${EXTRA_LDFLAGS}" \
+            -o bin/bin/routehelm-service ./cmd/routehelm-service
+
+          node scripts/fetch-bundled-singbox.mjs --os linux --arch amd64 --out bin/bin
+          chmod 0755 bin/bin/sing-box bin/bin/routehelm-service
+          chmod 0644 bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt
+
           wails3 generate .desktop \
             -name "routehelm" \
             -exec "routehelm" \
             -icon "routehelm" \
-            -outputfile "${PWD}/build/linux/routehelm.desktop" \
+            -outputfile "${REPO_ROOT}/build/linux/routehelm.desktop" \
             -categories "Development;"
 
-          # 1. Build .deb package via nfpm
+          # 1. Build .deb package via nfpm (includes /usr/local/lib/routehelm/bin/ sidecars & preremove.sh)
           GIT_COMMITTER_NAME="RouteHelm" GIT_COMMITTER_EMAIL="release@routehelm.io" \
             wails3 tool package -name "routehelm" -format deb \
-            -config ./build/linux/nfpm/nfpm.yaml -out "${PWD}/bin"
+            -config ./build/linux/nfpm/nfpm.yaml -out "${REPO_ROOT}/bin"
 
-          # 2. Build .AppImage package
+          # 2. Build .AppImage package and inject external bin/ sidecars into usr/bin/bin/
           (
-            cd build/linux/appimage
-            cp ../../../bin/routehelm routehelm
-            cp ../../appicon.png routehelm.png
+            cd "${REPO_ROOT}/build/linux/appimage"
+            cp "${REPO_ROOT}/bin/routehelm" routehelm
+            cp "${REPO_ROOT}/build/appicon.png" routehelm.png
             wails3 generate appimage \
               -binary "routehelm" \
               -icon routehelm.png \
               -desktopfile ../routehelm.desktop \
-              -outputdir ../../../bin \
+              -outputdir "${REPO_ROOT}/bin" \
               -builddir "${PWD}/build"
+
+            APP_DIR="$(find "${PWD}/build" -maxdepth 1 -type d -name '*.AppDir' | head -n1)"
+            LINUXDEPLOY="$(find "${PWD}/build" -maxdepth 1 -type f -name 'linuxdeploy-*.AppImage' | head -n1)"
+            if [ -z "$APP_DIR" ] || [ -z "$LINUXDEPLOY" ]; then
+              echo "Failed to locate AppDir or linuxdeploy after wails3 generate appimage!" >&2
+              ls -la "${PWD}/build" >&2
+              exit 1
+            fi
+
+            mkdir -p "${APP_DIR}/usr/bin/bin"
+            cp "${REPO_ROOT}/bin/bin/sing-box" "${APP_DIR}/usr/bin/bin/sing-box"
+            cp "${REPO_ROOT}/bin/bin/routehelm-service" "${APP_DIR}/usr/bin/bin/routehelm-service"
+            cp "${REPO_ROOT}/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt" "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+            chmod 0755 "${APP_DIR}/usr/bin/bin/sing-box" "${APP_DIR}/usr/bin/bin/routehelm-service"
+            chmod 0644 "${APP_DIR}/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt"
+
+            shopt -s nullglob
+            GENERATED_APPIMG=("${REPO_ROOT}"/bin/*.AppImage)
+            if [ ${#GENERATED_APPIMG[@]} -eq 0 ]; then
+              echo "wails3 generate appimage produced no AppImage!" >&2
+              exit 1
+            fi
+            OUT_APPIMG_BASENAME="$(basename "${GENERATED_APPIMG[0]}")"
+            (
+              cd "${PWD}/build"
+              NO_STRIP=1 OUTPUT="${OUT_APPIMG_BASENAME}" \
+                "${LINUXDEPLOY}" --appimage-extract-and-run --appdir "${APP_DIR}" --output appimage
+              mv -f "${OUT_APPIMG_BASENAME}" "${REPO_ROOT}/bin/${OUT_APPIMG_BASENAME}"
+            )
           )
 
           shopt -s nullglob
@@ -442,6 +513,21 @@ jobs:
           cp -f "${DEB_SRC[0]}" "$DEB_NAME"
           cp -f "${APPIMG_SRC[0]}" "$APPIMG_NAME"
           chmod +x "$APPIMG_NAME"
+
+          # Verify bundled sidecars & GPL-3.0 notice exist inside both .deb and .AppImage
+          dpkg-deb -c "$DEB_NAME" | grep -q '/usr/local/lib/routehelm/bin/sing-box'
+          dpkg-deb -c "$DEB_NAME" | grep -q '/usr/local/lib/routehelm/bin/routehelm-service'
+          dpkg-deb -c "$DEB_NAME" | grep -q '/usr/local/lib/routehelm/bin/THIRD_PARTY_SINGBOX_LICENSE.txt'
+
+          VERIFY_DIR="$(mktemp -d)"
+          (
+            cd "$VERIFY_DIR"
+            "${REPO_ROOT}/${APPIMG_NAME}" --appimage-extract "usr/bin/bin" >/dev/null
+            test -x squashfs-root/usr/bin/bin/sing-box
+            test -x squashfs-root/usr/bin/bin/routehelm-service
+            test -f squashfs-root/usr/bin/bin/THIRD_PARTY_SINGBOX_LICENSE.txt
+          )
+          rm -rf "$VERIFY_DIR"
 
           gh release upload "$TAG" "$DEB_NAME" "$APPIMG_NAME" --clobber --repo "${GITHUB_REPOSITORY}"
 
