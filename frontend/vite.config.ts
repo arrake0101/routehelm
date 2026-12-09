@@ -8,7 +8,10 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import wails from '@wailsio/runtime/plugins/vite';
-import { buildDeduplicatedLocaleModules } from './src/lib/locale-dedupe';
+import {
+  buildDeduplicatedLocaleModules,
+  extractLocaleDictFromSource,
+} from './src/lib/locale-dedupe';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bindingsDir = path.resolve(__dirname, 'bindings');
@@ -867,12 +870,7 @@ function cfsmPreviewPlugin(): Plugin {
 function evalLocaleDict(filePath: string): Record<string, string> | null {
   if (!fs.existsSync(filePath)) return null;
   const src = fs.readFileSync(filePath, 'utf8');
-  const eqIdx = src.indexOf('=');
-  if (eqIdx < 0) return null;
-  const body = src.slice(eqIdx + 1).trim();
-  const parsed = new Function(`return (${body.replace(/;\s*$/, '')});`)() as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  return parsed as Record<string, string>;
+  return extractLocaleDictFromSource(src, filePath);
 }
 
 function dedupeLocaleKeysPlugin(): Plugin {

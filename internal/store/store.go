@@ -969,6 +969,11 @@ ALTER TABLE subscription_profiles ADD COLUMN publish_version INTEGER NOT NULL DE
 		version: 21,
 		sql:     speedtestAndRouteTablesDDL,
 	},
+	{
+		version: 22,
+		sql: `
+CREATE INDEX IF NOT EXISTS idx_credential_refs_owner ON credential_refs(owner_type, owner_id);`,
+	},
 }
 
 const speedtestAndRouteTablesDDL = `
@@ -1288,9 +1293,12 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 	}
 	// Self-healing idempotent guard: even if an existing user DB already had overlapping
 	// schema_migrations version numbers recorded from another branch/build, guarantee
-	// speedtest_runs and route_trace_runs tables & indexes exist.
+	// speedtest_runs, route_trace_runs, and credential_refs owner index exist.
 	if _, err := s.db.ExecContext(ctx, speedtestAndRouteTablesDDL); err != nil {
 		return fmt.Errorf("ensure speedtest & route_trace tables: %w", err)
+	}
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_credential_refs_owner ON credential_refs(owner_type, owner_id);`); err != nil {
+		return fmt.Errorf("ensure idx_credential_refs_owner: %w", err)
 	}
 	if err := seedBuiltinRoutingProfileDB(ctx, s.db); err != nil {
 		return err

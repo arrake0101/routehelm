@@ -524,18 +524,42 @@ function modulesToSvgPath(modules: Uint8Array, size: number, margin: number): st
   return path;
 }
 
+const SAFE_QR_SVG_COLOR_RE =
+  /^(?:transparent|none|currentColor|#[0-9a-fA-F]{3,4}|#[0-9a-fA-F]{6}|#[0-9a-fA-F]{8}|[a-zA-Z]{3,20}|(?:rgba?|hsla?)\(\s*[0-9.,%/\s+-]+\s*\)|var\(--[a-zA-Z0-9_-]+\))$/;
+
+function validateQrSvgColor(
+  raw: string | undefined,
+  fallback: string,
+  allowEmpty = false,
+): string {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed === '') {
+    return allowEmpty ? '' : fallback;
+  }
+  if (!SAFE_QR_SVG_COLOR_RE.test(trimmed)) {
+    throw new Error(`Invalid QR SVG color value: ${trimmed}`);
+  }
+  return trimmed;
+}
+
 export function renderQrSvg(text: string, options: QrSvgOptions = {}): string {
   const ecLevel = options.errorCorrectionLevel ?? 'M';
   const margin = options.margin ?? 4;
-  const dark = options.color?.dark ?? '#000000';
-  const light = options.color?.light ?? '#ffffff';
+  if (!Number.isFinite(margin) || margin < 0 || !Number.isInteger(margin)) {
+    throw new Error(`Invalid QR SVG margin: ${String(margin)}`);
+  }
+  const dark = validateQrSvgColor(options.color?.dark, '#000000', false);
+  const light = validateQrSvgColor(options.color?.light, '#ffffff', true);
 
   const { modules, size } = encodeQrMatrix(text, ecLevel);
   const total = size + margin * 2;
   const widthAttr =
-    options.width && options.width > 0 ? `width="${options.width}" height="${options.width}" ` : '';
+    options.width !== undefined && Number.isFinite(options.width) && options.width > 0
+      ? `width="${Number(options.width)}" height="${Number(options.width)}" `
+      : '';
   const bg =
-    light && light !== 'transparent'
+    light && light !== 'transparent' && light !== 'none'
       ? `<path fill="${light}" d="M0 0h${total}v${total}H0z"/>`
       : '';
   const fg = `<path stroke="${dark}" d="${modulesToSvgPath(modules, size, margin)}"/>`;

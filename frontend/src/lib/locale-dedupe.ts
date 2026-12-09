@@ -1,7 +1,90 @@
+import ts from 'typescript';
+
 /**
- * Build-time locale key-table deduplication helper.
+ * Build-time locale key-table deduplication & static AST extraction helpers.
  * Imported only by Vite build config and unit tests (never bundled into app runtime).
  */
+function unwrapTsExpr(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur) ||
+    ts.isAsExpression(cur) ||
+    ts.isSatisfiesExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function evalStaticTsString(expr: ts.Expression): string | null {
+  const unwrapped = unwrapTsExpr(expr);
+  if (ts.isStringLiteral(unwrapped) || ts.isNoSubstitutionTemplateLiteral(unwrapped)) {
+    return unwrapped.text;
+  }
+  if (
+    ts.isBinaryExpression(unwrapped) &&
+    unwrapped.operatorToken.kind === ts.SyntaxKind.PlusToken
+  ) {
+    const left = evalStaticTsString(unwrapped.left);
+    const right = evalStaticTsString(unwrapped.right);
+    if (left === null || right === null) return null;
+    return left + right;
+  }
+  return null;
+}
+
+export function extractLocaleDictFromSource(
+  src: string,
+  fileName = 'locale.ts',
+): Record<string, string> | null {
+  const sf = ts.createSourceFile(fileName, src, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  let objExpr: ts.ObjectLiteralExpression | null = null;
+
+  for (const stmt of sf.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      const isExported = Boolean(
+        stmt.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+      );
+      if (!isExported) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (!decl.initializer) continue;
+        const init = unwrapTsExpr(decl.initializer);
+        if (ts.isObjectLiteralExpression(init)) {
+          objExpr = init;
+          break;
+        }
+      }
+      if (objExpr) break;
+    } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+      const init = unwrapTsExpr(stmt.expression);
+      if (ts.isObjectLiteralExpression(init)) {
+        objExpr = init;
+        break;
+      }
+    }
+  }
+
+  if (!objExpr) return null;
+  const out: Record<string, string> = Object.create(null) as Record<string, string>;
+  for (const prop of objExpr.properties) {
+    if (!ts.isPropertyAssignment(prop)) return null;
+    let key: string | null = null;
+    if (
+      ts.isStringLiteral(prop.name) ||
+      ts.isNoSubstitutionTemplateLiteral(prop.name) ||
+      ts.isIdentifier(prop.name) ||
+      ts.isNumericLiteral(prop.name)
+    ) {
+      key = prop.name.text;
+    }
+    if (key === null) return null;
+    const val = evalStaticTsString(prop.initializer);
+    if (val === null) return null;
+    out[key] = val;
+  }
+  return out;
+}
+
 export function buildDeduplicatedLocaleModules(
   zh: Record<string, string>,
   en: Record<string, string>,

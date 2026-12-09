@@ -491,4 +491,42 @@ describe('qr-svg ISO/IEC 18004 encoder', () => {
     expect(() => encodeQrMatrix('a'.repeat(2954), 'L')).toThrow();
     expect(() => qrSvg.toSvg('')).toThrow();
   });
+
+  it('validates SVG color and margin options against attribute injection', () => {
+    // Valid color formats pass cleanly
+    const rgbSvg = renderQrSvg('https://example.com', {
+      margin: 2,
+      width: 128,
+      color: { dark: 'rgb(17, 24, 39)', light: 'transparent' },
+    });
+    expect(rgbSvg).toContain('stroke="rgb(17, 24, 39)"');
+    expect(rgbSvg).not.toContain('fill="transparent"');
+
+    const varSvg = renderQrSvg('https://example.com', {
+      color: { dark: 'var(--rh-text-primary)', light: '#fff' },
+    });
+    expect(varSvg).toContain('stroke="var(--rh-text-primary)"');
+    expect(varSvg).toContain('fill="#fff"');
+
+    // Malicious SVG attribute breakout payloads MUST be rejected
+    const hostileColors = [
+      '#000000" onload="alert(1)',
+      '#fff"/><script>alert(1)</script><path d="',
+      'url(javascript:alert(1))',
+      'red;fill:blue',
+      'expression(alert(1))',
+      '#12345',
+    ];
+    for (const bad of hostileColors) {
+      expect(() => renderQrSvg('hello', { color: { dark: bad } }), `dark=${bad}`).toThrow(
+        /Invalid QR SVG color/,
+      );
+      expect(() => renderQrSvg('hello', { color: { light: bad } }), `light=${bad}`).toThrow(
+        /Invalid QR SVG color/,
+      );
+    }
+
+    expect(() => renderQrSvg('hello', { margin: -1 })).toThrow(/Invalid QR SVG margin/);
+    expect(() => renderQrSvg('hello', { margin: 1.5 })).toThrow(/Invalid QR SVG margin/);
+  });
 });

@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -838,6 +837,8 @@ var (
 	reMTRLine       = lazyre.Regexp{Pattern: `^\s*(\d+)\.\|--\s+(\S+)(?:\s+(AS\d+|\?\?\?))?\s+([0-9.]+)%?\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)`}
 	reFloatMs       = lazyre.Regexp{Pattern: `([0-9]+(?:\.[0-9]+)?)\s*ms`}
 	reASNToken      = lazyre.Regexp{Pattern: `\bAS(\d{2,10})\b`}
+	rePingTimeMs    = lazyre.Regexp{Pattern: `time[=<]([0-9.]+)\s*ms`}
+	reBytesFrom     = lazyre.Regexp{Pattern: `(?i)bytes\s+from\s+([0-9a-fA-F.:]+)`}
 )
 
 // ParseWindowsTracertOutput parses full Windows `tracert -d` output.
@@ -1181,8 +1182,6 @@ func ParseTracepathOutput(raw string) []RouteHop {
 func ParsePingTTLSweep(raw string) []RouteHop {
 	var out []RouteHop
 	var targetReachedIP string
-	rePingTimeMs := regexp.MustCompile(`time[=<]([0-9.]+)\s*ms`)
-	reBytesFrom := regexp.MustCompile(`(?i)bytes\s+from\s+([0-9a-fA-F.:]+)`)
 
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		if !strings.HasPrefix(line, "TTL=") {
