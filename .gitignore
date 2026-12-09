@@ -11,6 +11,7 @@ dist/
 frontend/node_modules/
 frontend/dist/
 frontend/dist-embed/*.gz
+frontend/dist-embed/*.bin
 bin/
 build/bin/
 *.exe
