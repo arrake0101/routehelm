@@ -63,6 +63,7 @@ export interface AgentSettingsTabProps {
     ops: Array<{ path: string; value: unknown }>,
     options?: HighRiskPatchOptions,
   ) => void | Promise<void>;
+  onLowRiskPatch?: (ops: Array<{ path: string; value: unknown }>) => void | Promise<void>;
 }
 
 const ROUTE_NONE = '__none__';
@@ -101,6 +102,7 @@ export function AgentSettingsTab({
   settings,
   locale,
   onProposeHighRiskPatch,
+  onLowRiskPatch,
 }: AgentSettingsTabProps): React.ReactElement {
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
 
@@ -131,11 +133,22 @@ export function AgentSettingsTab({
   const [fallbackRoute, setFallbackRoute] = useState(settings.agent.routing.fallback || '');
   const [patrolRoute, setPatrolRoute] = useState(settings.agent.routing.patrolModel || '');
 
+  // Tool loop cap state (0 = unlimited DSH mode, RiskLow)
+  const committedMaxToolRounds = settings.agent.maxToolRounds ?? 0;
+  const [maxToolRoundsInput, setMaxToolRoundsInput] = useState(String(committedMaxToolRounds));
+  const [maxToolRoundsError, setMaxToolRoundsError] = useState('');
+  const [savingMaxToolRounds, setSavingMaxToolRounds] = useState(false);
+
   useEffect(() => {
     setPrimaryRoute(settings.agent.routing.primary);
     setFallbackRoute(settings.agent.routing.fallback || '');
     setPatrolRoute(settings.agent.routing.patrolModel || '');
   }, [settings.agent.routing]);
+
+  useEffect(() => {
+    setMaxToolRoundsInput(String(committedMaxToolRounds));
+    setMaxToolRoundsError('');
+  }, [committedMaxToolRounds]);
 
   // Wipe transient API key on unmount
   useEffect(() => {
@@ -364,6 +377,28 @@ export function AgentSettingsTab({
       ]);
     } finally {
       setSavingRouting(false);
+    }
+  };
+
+  const handleSaveMaxToolRounds = async () => {
+    if (savingMaxToolRounds) return;
+    const raw = maxToolRoundsInput.trim();
+    if (!/^\d+$/.test(raw)) {
+      setMaxToolRoundsError(t('core.agent.maxToolRoundsErrRange'));
+      return;
+    }
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 500) {
+      setMaxToolRoundsError(t('core.agent.maxToolRoundsErrRange'));
+      return;
+    }
+    setMaxToolRoundsError('');
+    setSavingMaxToolRounds(true);
+    try {
+      const applyLowRisk = onLowRiskPatch ?? onProposeHighRiskPatch;
+      await applyLowRisk([{ path: 'agent.maxToolRounds', value: parsed }]);
+    } finally {
+      setSavingMaxToolRounds(false);
     }
   };
 
@@ -851,12 +886,13 @@ export function AgentSettingsTab({
         </CardContent>
       </Card>
 
-      {/* 2. Autonomy (Wave 25 D8: 3-tier smart / auto_ops / strict with legacy compat) */}
+      {/* 2. Autonomy & Tool Loop Limit */}
       <Card>
         <CardHeader>
           <CardTitle>{t('core.agent.autonomy')}</CardTitle>
         </CardHeader>
-        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+        <CardContent className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1 text-[12px] text-[var(--rh-text-secondary)]">
             <div>{t('core.agent.autonomyDesc')}</div>
             <div className="text-[11px] text-[var(--rh-text-muted)]">
@@ -930,6 +966,68 @@ export function AgentSettingsTab({
                 </SelectItem>
               </SelectPopup>
             </Select>
+          </div>
+          </div>
+
+          <div className="flex flex-wrap items-start justify-between gap-3 border-t border-[var(--rh-border-subtle)] pt-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[12.5px] font-medium text-[var(--rh-text-primary)]">
+                  {t('core.agent.maxToolRounds')}
+                </span>
+                {committedMaxToolRounds === 0 && (
+                  <Badge variant="agent" className="text-[10px]" data-testid="agent-max-tool-rounds-badge">
+                    {t('core.agent.maxToolRoundsUnlimitedBadge')}
+                  </Badge>
+                )}
+              </div>
+              <div className="text-[11.5px] text-[var(--rh-text-secondary)]">
+                {t('core.agent.maxToolRoundsDesc')}
+              </div>
+              <div className="mono text-[11px] text-[var(--rh-text-muted)]">agent.maxToolRounds</div>
+              {maxToolRoundsError && (
+                <div
+                  className="text-[11px] text-[var(--rh-danger)]"
+                  data-testid="agent-max-tool-rounds-error"
+                >
+                  {maxToolRoundsError}
+                </div>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <Input
+                type="number"
+                min={0}
+                max={500}
+                step={1}
+                aria-label={t('core.agent.maxToolRounds')}
+                data-testid="agent-max-tool-rounds-input"
+                data-risk-tier="low"
+                value={maxToolRoundsInput}
+                onChange={(e) => {
+                  setMaxToolRoundsInput(e.target.value);
+                  if (maxToolRoundsError) setMaxToolRoundsError('');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSaveMaxToolRounds();
+                  }
+                }}
+                className="mono w-[96px]"
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={savingMaxToolRounds}
+                aria-label={t('core.agent.maxToolRoundsSave')}
+                data-testid="agent-max-tool-rounds-save-btn"
+                onClick={() => void handleSaveMaxToolRounds()}
+              >
+                {savingMaxToolRounds && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {t('core.agent.maxToolRoundsSave')}
+              </Button>
+            </div>
           </div>
         </CardContent>
       </Card>

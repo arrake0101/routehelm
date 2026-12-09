@@ -273,12 +273,23 @@ type CapabilityMeta struct {
 	ManualOnly  bool   `json:"manualOnly"`
 }
 
+const (
+	StopReasonStop                = "stop"
+	StopReasonLength              = "length"
+	StopReasonMaxToolRounds       = "max_tool_rounds"
+	StopReasonToolLoop            = "tool_loop"
+	StopReasonWaitingHITL         = "waiting_hitl"
+	StopReasonAwaitingSecretInput = "awaiting_secret_input"
+	StopReasonAborted             = "aborted"
+	StopReasonError               = "error"
+)
+
 type StreamEvent struct {
 	SessionID  string         `json:"sessionId"`
 	RunID      string         `json:"runId"`
 	MessageID  string         `json:"messageId"`
 	EventType  string         `json:"eventType"` // "start" | "part" | "finish" | "error" | "aborted"
-	StopReason string         `json:"stopReason,omitempty"` // "stop" | "length" | "max_tool_rounds" | "waiting_hitl" | "awaiting_secret_input" | "aborted" | "error"
+	StopReason string         `json:"stopReason,omitempty"` // "stop" | "length" | "max_tool_rounds" | "tool_loop" | "waiting_hitl" | "awaiting_secret_input" | "aborted" | "error"
 	Truncated  bool           `json:"truncated,omitempty"`
 	Part       *UIMessagePart `json:"part,omitempty"`
 	ProviderID string         `json:"providerId,omitempty"`

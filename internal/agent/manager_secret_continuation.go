@@ -787,13 +787,25 @@ func (m *Manager) runContinuationToolLoop(
 	var lastStopReason string
 	truncated := false
 	exhaustedToolRounds := false
+	toolLoopBroken := false
+	loopGuard := NewToolLoopGuard()
+	var roundToolMsgIndices [][]int
 
-	for round := 0; round < maxContinuationRounds; round++ {
+	for round := 0; maxContinuationRounds <= 0 || round < maxContinuationRounds; round++ {
 		if ctx.Err() != nil {
 			llmErr = ctx.Err()
 			break
 		}
-		curCfg := m.cfg.Get()
+		if round >= longTurnCompactMinRound {
+			compactOlderInTurnToolOutputs(
+				llmMsgs,
+				roundToolMsgIndices,
+				longTurnCompactMinRound,
+				longTurnKeepRecentRounds,
+				longTurnOlderToolBudgetBytes,
+			)
+		}
+		curCfg := m.currentSettings()
 		tools := m.caps.ToolDefinitions(curCfg)
 		textPartIdx := -1
 		reasoningPartIdx := -1
@@ -890,7 +902,9 @@ func (m *Manager) runContinuationToolLoop(
 			ToolCalls: sanitizedToolCalls,
 		})
 
-		for _, tc := range turnRes.ToolCalls {
+		roundRecords := make([]ToolRoundRecord, 0, len(turnRes.ToolCalls))
+		msgIndices := make([]int, 0, len(turnRes.ToolCalls))
+		for i, tc := range turnRes.ToolCalls {
 			var argsMap map[string]any
 			_ = json.Unmarshal([]byte(tc.Arguments), &argsMap)
 			argsMap = sanitizeToolCallArgs(m.vault, tc.Name, argsMap)
@@ -982,6 +996,13 @@ func (m *Manager) runContinuationToolLoop(
 				ToolCallID: tc.ID,
 				Content:    toolResultContent,
 			})
+			msgIndices = append(msgIndices, len(llmMsgs)-1)
+			roundRecords = append(roundRecords, ToolRoundRecord{
+				ToolName:   tc.Name,
+				ArgsJSON:   sanitizedToolCalls[i].Arguments,
+				ResultText: toolResultContent,
+				IsError:    toolErr != nil,
+			})
 		}
 
 		persistCtx, persistCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -990,19 +1011,45 @@ func (m *Manager) runContinuationToolLoop(
 		if pausedForHITL || pausedForSecret {
 			break
 		}
-		if round == maxContinuationRounds-1 {
+		roundToolMsgIndices = append(roundToolMsgIndices, msgIndices)
+		decision := loopGuard.RecordRound(roundRecords)
+		if decision.Action == LoopGuardHardBreak {
+			toolLoopBroken = true
+			m.logEvent("warn", "agent.loop_guard", fmt.Sprintf("Continuation tool loop guard tripped (%s) at round %d; pausing with wrap-up", decision.Reason, round+1), nil)
+			break
+		}
+		if maxContinuationRounds > 0 && round == maxContinuationRounds-1 {
 			exhaustedToolRounds = true
+			break
+		}
+		if decision.Action == LoopGuardSoftNudge && decision.Hint != "" && len(msgIndices) > 0 {
+			lastIdx := msgIndices[len(msgIndices)-1]
+			llmMsgs[lastIdx].Content = llmMsgs[lastIdx].Content + "\n\n" + decision.Hint
+			m.logEvent("warn", "agent.loop_guard", fmt.Sprintf("Continuation tool loop guard soft nudge (%s) at round %d", decision.Reason, round+1), nil)
 		}
 	}
 
-	if llmErr == nil && !pausedForHITL && !pausedForSecret && exhaustedToolRounds {
+	if llmErr == nil && !pausedForHITL && !pausedForSecret && (exhaustedToolRounds || toolLoopBroken) {
 		if ctx.Err() != nil {
 			llmErr = ctx.Err()
 		} else {
-			curCfg := m.cfg.Get()
+			curCfg := m.currentSettings()
+			if len(roundToolMsgIndices) >= longTurnCompactMinRound {
+				compactOlderInTurnToolOutputs(
+					llmMsgs,
+					roundToolMsgIndices,
+					longTurnCompactMinRound,
+					longTurnKeepRecentRounds,
+					longTurnOlderToolBudgetBytes,
+				)
+			}
+			wrapPrompt := maxToolRoundsWrapUpPrompt
+			if toolLoopBroken {
+				wrapPrompt = toolLoopWrapUpPrompt
+			}
 			wrapUpMsgs := append(append([]LLMMessage(nil), llmMsgs...), LLMMessage{
 				Role:    "user",
-				Content: maxToolRoundsWrapUpPrompt,
+				Content: wrapPrompt,
 			})
 			textPartIdx := -1
 			reasoningPartIdx := -1
@@ -1066,7 +1113,9 @@ func (m *Manager) runContinuationToolLoop(
 				llmErr = wrapErr
 			} else {
 				truncated = true
-				if wrapRes.StopReason == "length" {
+				if toolLoopBroken {
+					lastStopReason = StopReasonToolLoop
+				} else if wrapRes.StopReason == "length" {
 					lastStopReason = "length"
 				} else {
 					lastStopReason = "max_tool_rounds"
@@ -1159,6 +1208,9 @@ func (m *Manager) runContinuationToolLoop(
 		finalStopReason = "waiting_hitl"
 	case pausedForSecret:
 		finalStopReason = "awaiting_secret_input"
+	case toolLoopBroken:
+		finalStopReason = StopReasonToolLoop
+		truncated = true
 	case truncated && lastStopReason == "length":
 		finalStopReason = "length"
 	case exhaustedToolRounds:

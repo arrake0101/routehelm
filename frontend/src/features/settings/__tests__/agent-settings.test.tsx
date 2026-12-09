@@ -209,4 +209,58 @@ describe('Wave 3 S_SETTINGS_AGENT (Magpie, models.dev, Providers w/ Vault & 11 C
       expect(hasCjk(el.textContent || '')).toBe(false);
     }
   });
+
+  it('exposes RiskLow agent.maxToolRounds input with DSH unlimited helper text and range validation', async () => {
+    const onHighRisk = vi.fn();
+    const onLowRisk = vi.fn();
+
+    const { container, rerender } = render(
+      <AgentSettingsTab
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onProposeHighRiskPatch={onHighRisk}
+        onLowRiskPatch={onLowRisk}
+      />,
+    );
+
+    expect(container.textContent).toContain('0 = 不限轮数（DSH 模式，仅由智能死循环检测熔断）');
+    expect(screen.getByTestId('agent-max-tool-rounds-badge')).toBeInTheDocument();
+    const input = screen.getByTestId('agent-max-tool-rounds-input') as HTMLInputElement;
+    expect(input.value).toBe('0');
+    expect(input).toHaveAttribute('data-risk-tier', 'low');
+
+    // Out-of-range value shows localized error without calling patch
+    fireEvent.change(input, { target: { value: '501' } });
+    fireEvent.click(screen.getByTestId('agent-max-tool-rounds-save-btn'));
+    expect(screen.getByTestId('agent-max-tool-rounds-error').textContent).toContain('0 到 500');
+    expect(onLowRisk).not.toHaveBeenCalled();
+    expect(onHighRisk).not.toHaveBeenCalled();
+
+    // Valid value dispatches low-risk patch directly (zero HITL)
+    fireEvent.change(input, { target: { value: '40' } });
+    fireEvent.click(screen.getByTestId('agent-max-tool-rounds-save-btn'));
+    await waitFor(() => {
+      expect(onLowRisk).toHaveBeenCalledWith([{ path: 'agent.maxToolRounds', value: 40 }]);
+    });
+    expect(onHighRisk).not.toHaveBeenCalled();
+
+    for (const el of container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+
+    // en-US parity check
+    rerender(
+      <AgentSettingsTab
+        settings={defaultSettings()}
+        locale="en-US"
+        onProposeHighRiskPatch={onHighRisk}
+        onLowRiskPatch={onLowRisk}
+      />,
+    );
+    expect(container.textContent).toContain('0 = Unlimited (DSH mode, guarded by smart loop detection)');
+    expect(hasCjk(screen.getByTestId('agent-max-tool-rounds-badge').textContent || '')).toBe(false);
+    for (const el of container.querySelectorAll('.mono')) {
+      expect(hasCjk(el.textContent || '')).toBe(false);
+    }
+  });
 });

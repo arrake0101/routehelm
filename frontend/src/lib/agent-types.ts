@@ -371,6 +371,7 @@ export type AgentStreamStopReason =
   | 'stop'
   | 'length'
   | 'max_tool_rounds'
+  | 'tool_loop'
   | 'waiting_hitl'
   | 'awaiting_secret_input'
   | 'aborted'

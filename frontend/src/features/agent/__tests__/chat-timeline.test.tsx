@@ -2725,4 +2725,108 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
     expect(hasCjk(enHint.textContent || '')).toBe(false);
     assertStrictAsciiMono(container);
   });
+
+  it('DSH ToolLoopGuard: renders distinct localized tool_loop pause banner in zh-CN and en-US with Continue button', async () => {
+    let streamHandler: ((ev: string, data: unknown) => void) | null = null;
+    vi.spyOn(LogsApi, 'subscribe').mockImplementation((cb) => {
+      streamHandler = cb;
+      return () => {};
+    });
+    const sendSpy = vi
+      .spyOn(AgentApi, 'sendMessage')
+      .mockResolvedValueOnce({
+        sessionId: 'sess-loop-1',
+        messageId: 'msg-loop-u1',
+        runId: 'run-loop-1',
+      })
+      .mockResolvedValueOnce({
+        sessionId: 'sess-loop-1',
+        messageId: 'msg-loop-u2',
+        runId: 'run-loop-2',
+      });
+    vi.spyOn(AgentApi, 'getSession').mockResolvedValue({
+      session: {
+        id: 'sess-loop-1',
+        title: 'Loop Guard Session',
+        category: 'manual',
+        pinned: false,
+        archived: false,
+        unread: false,
+        hostIds: [],
+        createdAt: '2026-12-09T06:00:00Z',
+        updatedAt: '2026-12-09T06:00:00Z',
+        messageCount: 2,
+      },
+      messages: [
+        {
+          id: 'msg-loop-u1',
+          sessionId: 'sess-loop-1',
+          seq: 1,
+          role: 'user',
+          parts: [{ type: 'text', text: 'Diagnose service' }],
+          plainText: 'Diagnose service',
+          createdAt: '2026-12-09T06:00:00Z',
+        },
+        {
+          id: 'msg-loop-a1',
+          sessionId: 'sess-loop-1',
+          seq: 2,
+          role: 'assistant',
+          parts: [{ type: 'text', text: 'Paused after repeating the same check.' }],
+          plainText: 'Paused after repeating the same check.',
+          createdAt: '2026-12-09T06:00:05Z',
+        },
+      ],
+    });
+
+    const { container, rerender } = render(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="zh-CN"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+
+    const textarea = screen.getByTestId('agent-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'Diagnose service' } });
+    fireEvent.click(screen.getByTestId('agent-composer-send-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      streamHandler?.('agent:stream', {
+        sessionId: 'sess-loop-1',
+        runId: 'run-loop-1',
+        eventType: 'finish',
+        stopReason: 'tool_loop',
+        truncated: true,
+      });
+    });
+
+    const zhBanner = await screen.findByTestId('agent-truncated-banner');
+    expect(zhBanner.textContent).toContain('检测到重复空转或连续报错，已自动暂停以防死循环');
+    expect(zhBanner.textContent).not.toContain('agent.truncated.');
+    assertStrictAsciiMono(container);
+
+    rerender(
+      <AgentDrawer
+        open={true}
+        settings={defaultSettings()}
+        locale="en-US"
+        onClose={vi.fn()}
+        onOpenAgentSettings={vi.fn()}
+      />,
+    );
+    const enBanner = await screen.findByTestId('agent-truncated-banner');
+    expect(enBanner.textContent).toContain(
+      'Paused after detecting a repetitive tool loop — refine instructions or click Continue',
+    );
+    expect(hasCjk(enBanner.textContent || '')).toBe(false);
+    assertStrictAsciiMono(container);
+
+    fireEvent.click(screen.getByTestId('agent-continue-truncated-btn'));
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId('agent-truncated-banner')).not.toBeInTheDocument();
+  });
 });

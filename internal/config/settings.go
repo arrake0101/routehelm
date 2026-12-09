@@ -304,6 +304,7 @@ type AgentRouting struct {
 type AgentSettings struct {
 	Autonomy      string                    `json:"autonomy"`
 	ReplyLanguage string                    `json:"replyLanguage"`
+	MaxToolRounds int                       `json:"maxToolRounds"`
 	Capabilities  AgentCapabilities         `json:"capabilities"`
 	Providers     map[string]ProviderConfig `json:"providers"`
 	Routing       AgentRouting              `json:"routing"`
@@ -373,6 +374,7 @@ func DefaultSettings() Settings {
 		Agent: AgentSettings{
 			Autonomy:      "smart",
 			ReplyLanguage: "follow-prompt",
+			MaxToolRounds: 0,
 			Capabilities: AgentCapabilities{
 				UINav:              true,
 				SettingsPatch:      true,

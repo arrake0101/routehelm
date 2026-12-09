@@ -298,6 +298,7 @@ export function normalizeAgentAutonomy(raw?: string | null): AgentAutonomyMode {
 export interface AgentSettings {
   autonomy: AgentAutonomyValue;
   replyLanguage: string;
+  maxToolRounds?: number;
   capabilities: AgentCapabilities;
   providers: Record<string, ProviderConfig>;
   routing: AgentRouting;
@@ -499,6 +500,7 @@ export function defaultSettings(): Settings {
     agent: {
       autonomy: 'smart',
       replyLanguage: 'follow-prompt',
+      maxToolRounds: 0,
       capabilities: {
         uiNav: true,
         settingsPatch: true,
@@ -570,6 +572,7 @@ export function classifyPath(path: string): RiskTier {
     p === 'export' ||
     p.startsWith('export.') ||
     p === 'agent.replyLanguage' ||
+    p === 'agent.maxToolRounds' ||
     p === 'probeHub.dashboardLayout' ||
     p === 'probeHub.dashboardTheme' ||
     p === 'probeHub.localThemeUrl'
@@ -834,6 +837,16 @@ export function validateSettingsClient(raw: unknown): {
     }
     if (typeof s.agent.replyLanguage !== 'string' || s.agent.replyLanguage.trim() === '') {
       errors.push('agent.replyLanguage is required');
+    }
+    if (s.agent.maxToolRounds !== undefined) {
+      if (
+        typeof s.agent.maxToolRounds !== 'number' ||
+        !Number.isInteger(s.agent.maxToolRounds) ||
+        s.agent.maxToolRounds < 0 ||
+        s.agent.maxToolRounds > 500
+      ) {
+        errors.push('agent.maxToolRounds must be an integer between 0 (unlimited) and 500');
+      }
     }
     if (s.agent.providers !== undefined && s.agent.providers !== null) {
       if (!isPlainObject(s.agent.providers)) {

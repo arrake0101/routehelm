@@ -81,11 +81,11 @@ func collectStreamEvents(emitted *[]map[string]any, evMu *sync.Mutex) []StreamEv
 }
 
 func TestWave28DefaultsAndTimeoutConstants(t *testing.T) {
-	if defaultMaxToolRounds != 20 {
-		t.Fatalf("expected defaultMaxToolRounds=20, got %d", defaultMaxToolRounds)
+	if defaultMaxToolRounds != 0 {
+		t.Fatalf("expected defaultMaxToolRounds=0 (unlimited DSH mode), got %d", defaultMaxToolRounds)
 	}
-	if defaultMaxContinuationRounds != 20 {
-		t.Fatalf("expected defaultMaxContinuationRounds=20, got %d", defaultMaxContinuationRounds)
+	if defaultMaxContinuationRounds != 0 {
+		t.Fatalf("expected defaultMaxContinuationRounds=0 (unlimited DSH mode), got %d", defaultMaxContinuationRounds)
 	}
 	if defaultContinuationTimeout != 5*time.Minute {
 		t.Fatalf("expected defaultContinuationTimeout=5m, got %s", defaultContinuationTimeout)
@@ -290,7 +290,7 @@ func TestWave28OpenAIStopReasonLengthAndProxyEOFWithoutDone(t *testing.T) {
 }
 
 func TestWave28MaxToolRoundsTwentyAndFinalWrapUpCall(t *testing.T) {
-	t.Run("TenToolRoundsCompleteCleanlyPastOldCapSix", func(t *testing.T) {
+	t.Run("Progressing25ToolRoundsCompleteCleanlyInUnlimitedDSHMode", func(t *testing.T) {
 		mgr, st, _, cfg, _, _, _, _, emitted, evMu := newWave21TestHarness(t)
 		seedWave26AutoTagHosts(t, st)
 		ctx := context.Background()
@@ -299,12 +299,12 @@ func TestWave28MaxToolRoundsTwentyAndFinalWrapUpCall(t *testing.T) {
 		oaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			n := reqCount.Add(1)
 			w.Header().Set("Content-Type", "text/event-stream")
-			if n <= 8 {
-				fmt.Fprintf(w, "data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_%d\",\"function\":{\"name\":\"vps_facts_read\",\"arguments\":\"{\\\"hostId\\\":\\\"jp-01\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n", n)
+			if n <= 25 {
+				fmt.Fprintf(w, "data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_%d\",\"function\":{\"name\":\"logs_search\",\"arguments\":\"{\\\"query\\\":\\\"step-%d\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n", n, n)
 				_, _ = w.Write([]byte("data: [DONE]\n\n"))
 				return
 			}
-			_, _ = w.Write([]byte("data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"Completed all 8 tool inspections cleanly.\"},\"finish_reason\":\"stop\"}]}\n\n"))
+			_, _ = w.Write([]byte("data: {\"model\":\"gpt-4o\",\"choices\":[{\"delta\":{\"content\":\"Completed all 25 progressing tool inspections cleanly.\"},\"finish_reason\":\"stop\"}]}\n\n"))
 			_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		}))
 		defer oaiSrv.Close()
@@ -313,7 +313,7 @@ func TestWave28MaxToolRoundsTwentyAndFinalWrapUpCall(t *testing.T) {
 			Kind: "openai-compat", Endpoint: oaiSrv.URL + "/v1", Enabled: true, Priority: 1, Models: []string{"gpt-4o"},
 		})
 
-		ack, err := mgr.SendMessage(ctx, SendMessageInput{Prompt: "Run 8 inspections"})
+		ack, err := mgr.SendMessage(ctx, SendMessageInput{Prompt: "Run 25 progressing inspections"})
 		if err != nil {
 			t.Fatalf("SendMessage: %v", err)
 		}
@@ -321,8 +321,8 @@ func TestWave28MaxToolRoundsTwentyAndFinalWrapUpCall(t *testing.T) {
 			t.Fatalf("WaitRun: %v", err)
 		}
 
-		if got := reqCount.Load(); got != 9 {
-			t.Fatalf("expected 9 LLM turns (8 tool rounds + 1 final answer), got %d", got)
+		if got := reqCount.Load(); got != 26 {
+			t.Fatalf("expected 26 LLM turns (25 progressing tool rounds + 1 final answer), got %d", got)
 		}
 		var finishEv *StreamEvent
 		for _, se := range collectStreamEvents(emitted, evMu) {
@@ -332,7 +332,7 @@ func TestWave28MaxToolRoundsTwentyAndFinalWrapUpCall(t *testing.T) {
 			}
 		}
 		if finishEv == nil || finishEv.StopReason != "stop" || finishEv.Truncated {
-			t.Fatalf("expected clean StopReason=stop Truncated=false after 8 tool rounds, got %+v", finishEv)
+			t.Fatalf("expected clean StopReason=stop Truncated=false after 25 progressing tool rounds, got %+v", finishEv)
 		}
 	})
 

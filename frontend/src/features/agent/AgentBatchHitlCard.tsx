@@ -367,9 +367,11 @@ export function AgentBatchHitlCard({
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
               <AlertTriangleIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-warning)]" />
               <span className="min-w-0 flex-1 leading-snug">
-                {truncatedNotice.stopReason === 'max_tool_rounds'
-                  ? t('agent.truncated.maxRoundsTitle')
-                  : t('agent.truncated.lengthTitle')}
+                {truncatedNotice.stopReason === 'tool_loop'
+                  ? t('agent.truncated.toolLoopTitle')
+                  : truncatedNotice.stopReason === 'max_tool_rounds'
+                    ? t('agent.truncated.maxRoundsTitle')
+                    : t('agent.truncated.lengthTitle')}
               </span>
             </div>
             <div className="flex shrink-0 items-center gap-1">

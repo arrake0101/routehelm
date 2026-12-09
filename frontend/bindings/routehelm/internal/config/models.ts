@@ -26,6 +26,7 @@ export interface AgentRouting {
 export interface AgentSettings {
     "autonomy": string;
     "replyLanguage": string;
+    "maxToolRounds": number;
     "capabilities": AgentCapabilities;
     "providers": { [_ in string]?: ProviderConfig } | null;
     "routing": AgentRouting;

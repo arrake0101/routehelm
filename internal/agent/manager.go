@@ -27,11 +27,12 @@ const (
 	agedHistoryToolRunes       = 240
 	recentHistoryMessageWindow = 4 // last 2 turns keep full 900-rune tool summaries
 	maxToolRoundsWrapUpPrompt  = "The tool call limit for this turn has been reached. Do not call any more tools. Concisely summarize your findings, completed steps, and what remains to be done so the user can continue if needed."
+	toolLoopWrapUpPrompt       = "Automatic loop protection paused this turn after detecting repeated identical tool calls or consecutive tool failures with no progress. Do not call any more tools. Concisely explain what was attempted, the blocker or failure encountered, and what remains so the user can guide the next step."
 )
 
 var (
-	defaultMaxToolRounds         = 20
-	defaultMaxContinuationRounds = 20
+	defaultMaxToolRounds         = 0
+	defaultMaxContinuationRounds = 0
 	defaultContinuationTimeout   = 5 * time.Minute
 	defaultInterruptWaitTimeout  = 5 * time.Second
 )
@@ -203,6 +204,13 @@ func (m *Manager) SetMaxContinuationRounds(n int) {
 	m.mu.Unlock()
 }
 
+func (m *Manager) currentSettings() config.Settings {
+	if m != nil && m.cfg != nil {
+		return m.cfg.Get()
+	}
+	return config.DefaultSettings()
+}
+
 func (m *Manager) effectiveMaxToolRounds() int {
 	m.mu.Lock()
 	n := m.maxToolRounds
@@ -210,10 +218,13 @@ func (m *Manager) effectiveMaxToolRounds() int {
 	if n > 0 {
 		return n
 	}
+	if cfgMax := m.currentSettings().Agent.MaxToolRounds; cfgMax > 0 {
+		return cfgMax
+	}
 	if defaultMaxToolRounds > 0 {
 		return defaultMaxToolRounds
 	}
-	return 20
+	return 0
 }
 
 func (m *Manager) effectiveMaxContinuationRounds() int {
@@ -223,10 +234,13 @@ func (m *Manager) effectiveMaxContinuationRounds() int {
 	if n > 0 {
 		return n
 	}
+	if cfgMax := m.currentSettings().Agent.MaxToolRounds; cfgMax > 0 {
+		return cfgMax
+	}
 	if defaultMaxContinuationRounds > 0 {
 		return defaultMaxContinuationRounds
 	}
-	return 20
+	return 0
 }
 
 func hasMalformedToolCallArgs(calls []LLMToolCall) bool {

@@ -974,6 +974,9 @@ export function SettingsWorkspace({
                       agent: {
                         ...committedSettings.agent,
                         replyLanguage: res.settings.agent.replyLanguage,
+                        ...(res.settings.agent.maxToolRounds !== undefined
+                          ? { maxToolRounds: res.settings.agent.maxToolRounds }
+                          : {}),
                       },
                     };
                     const { ops: lowRiskDiffs } = diffSettings(committedSettings, lowRiskPreview);
@@ -1043,6 +1046,7 @@ export function SettingsWorkspace({
                   settings={settings}
                   locale={effectiveLocale}
                   onProposeHighRiskPatch={(ops, options) => handleProposeHighRisk(ops, options)}
+                  onLowRiskPatch={(ops) => handleLowRiskImmediate(ops)}
                 />
               )}
               {activeTab === 'connectors' && (

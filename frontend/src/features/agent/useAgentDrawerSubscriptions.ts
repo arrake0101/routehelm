@@ -307,7 +307,10 @@ export function useAgentDrawerSubscriptions({
               se.stopReason || (se.eventType === 'aborted' ? 'aborted' : 'stop')
             ).toLowerCase();
             const isTruncated = Boolean(
-              se.truncated || stopReason === 'length' || stopReason === 'max_tool_rounds',
+              se.truncated ||
+                stopReason === 'length' ||
+                stopReason === 'max_tool_rounds' ||
+                stopReason === 'tool_loop',
             );
             const isAwaitingUserAction =
               stopReason === 'waiting_hitl' || stopReason === 'awaiting_secret_input';

@@ -82,7 +82,7 @@ func ClassifyPath(path string) RiskTier {
 		return RiskLow
 	case p == "ui" || strings.HasPrefix(p, "ui."):
 		return RiskLow
-	case p == "agent.replyLanguage":
+	case p == "agent.replyLanguage" || p == "agent.maxToolRounds":
 		return RiskLow
 	case p == "export" || strings.HasPrefix(p, "export."):
 		return RiskLow

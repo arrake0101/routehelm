@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { SettingsApi } from '@/lib/bridge';
 import {
   applyOpsToSettings,
+  classifyPath,
   defaultSettings,
   diffSettings,
   validatePatchPath,
@@ -284,5 +285,24 @@ describe('Settings Schema Validation, Diffing & Prototype Pollution Guard', () =
     expect(connRes.errors.join(' ')).toContain('vault://connector/');
     expect(connRes.errors.join(' ')).toContain('duplicate connector id');
     expect(connRes.errors.join(' ')).toContain('allowedHosts');
+  });
+
+  it('classifies agent.maxToolRounds as low risk and validates integer range 0..500', () => {
+    expect(classifyPath('agent.maxToolRounds')).toBe('low');
+    expect(defaultSettings().agent.maxToolRounds).toBe(0);
+
+    for (const validVal of [0, 30, 500]) {
+      const s = defaultSettings();
+      s.agent.maxToolRounds = validVal;
+      expect(validateSettingsClient(s).valid).toBe(true);
+    }
+
+    for (const invalidVal of [-1, 501, 12.5, '20']) {
+      const s = defaultSettings();
+      (s.agent as unknown as Record<string, unknown>).maxToolRounds = invalidVal;
+      const res = validateSettingsClient(s);
+      expect(res.valid).toBe(false);
+      expect(res.errors.join(' ')).toContain('agent.maxToolRounds');
+    }
   });
 });

@@ -505,15 +505,27 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 	var lastStopReason string
 	truncated := false
 	exhaustedToolRounds := false
+	toolLoopBroken := false
 
 	maxToolRounds := m.effectiveMaxToolRounds()
-	for round := 0; round < maxToolRounds; round++ {
+	loopGuard := NewToolLoopGuard()
+	var roundToolMsgIndices [][]int
+	for round := 0; maxToolRounds <= 0 || round < maxToolRounds; round++ {
 		if ctx.Err() != nil {
 			runErr = ctx.Err()
 			break
 		}
+		if round >= longTurnCompactMinRound {
+			compactOlderInTurnToolOutputs(
+				llmMsgs,
+				roundToolMsgIndices,
+				longTurnCompactMinRound,
+				longTurnKeepRecentRounds,
+				longTurnOlderToolBudgetBytes,
+			)
+		}
 		// Refresh settings & advertised tools before every turn (live capability revocation!)
-		curCfg := m.cfg.Get()
+		curCfg := m.currentSettings()
 		tools := m.caps.ToolDefinitions(curCfg)
 
 		var reasoningPartIdx = -1
@@ -610,7 +622,9 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 
 		pausedForHITL := false
 		pausedForSecret := false
-		for _, tc := range turnRes.ToolCalls {
+		roundRecords := make([]ToolRoundRecord, 0, len(turnRes.ToolCalls))
+		msgIndices := make([]int, 0, len(turnRes.ToolCalls))
+		for i, tc := range turnRes.ToolCalls {
 			var argsMap map[string]any
 			_ = json.Unmarshal([]byte(tc.Arguments), &argsMap)
 			argsMap = sanitizeToolCallArgs(m.vault, tc.Name, argsMap)
@@ -722,6 +736,13 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 				ToolCallID: tc.ID,
 				Content:    toolResultContent,
 			})
+			msgIndices = append(msgIndices, len(llmMsgs)-1)
+			roundRecords = append(roundRecords, ToolRoundRecord{
+				ToolName:   tc.Name,
+				ArgsJSON:   sanitizedToolCalls[i].Arguments,
+				ResultText: toolResultContent,
+				IsError:    toolErr != nil,
+			})
 		}
 
 		persistParts(finalProvider, finalModel)
@@ -755,19 +776,45 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 			})
 			return
 		}
-		if round == maxToolRounds-1 {
+		roundToolMsgIndices = append(roundToolMsgIndices, msgIndices)
+		decision := loopGuard.RecordRound(roundRecords)
+		if decision.Action == LoopGuardHardBreak {
+			toolLoopBroken = true
+			m.logEvent("warn", "agent.loop_guard", fmt.Sprintf("Tool loop guard tripped (%s) at round %d; pausing with wrap-up", decision.Reason, round+1), nil)
+			break
+		}
+		if maxToolRounds > 0 && round == maxToolRounds-1 {
 			exhaustedToolRounds = true
+			break
+		}
+		if decision.Action == LoopGuardSoftNudge && decision.Hint != "" && len(msgIndices) > 0 {
+			lastIdx := msgIndices[len(msgIndices)-1]
+			llmMsgs[lastIdx].Content = llmMsgs[lastIdx].Content + "\n\n" + decision.Hint
+			m.logEvent("warn", "agent.loop_guard", fmt.Sprintf("Tool loop guard soft nudge (%s) at round %d", decision.Reason, round+1), nil)
 		}
 	}
 
-	if runErr == nil && exhaustedToolRounds {
+	if runErr == nil && (exhaustedToolRounds || toolLoopBroken) {
 		if ctx.Err() != nil {
 			runErr = ctx.Err()
 		} else {
-			curCfg := m.cfg.Get()
+			curCfg := m.currentSettings()
+			if len(roundToolMsgIndices) >= longTurnCompactMinRound {
+				compactOlderInTurnToolOutputs(
+					llmMsgs,
+					roundToolMsgIndices,
+					longTurnCompactMinRound,
+					longTurnKeepRecentRounds,
+					longTurnOlderToolBudgetBytes,
+				)
+			}
+			wrapPrompt := maxToolRoundsWrapUpPrompt
+			if toolLoopBroken {
+				wrapPrompt = toolLoopWrapUpPrompt
+			}
 			wrapUpMsgs := append(append([]LLMMessage(nil), llmMsgs...), LLMMessage{
 				Role:    "user",
-				Content: maxToolRoundsWrapUpPrompt,
+				Content: wrapPrompt,
 			})
 			var reasoningPartIdx = -1
 			var textPartIdx = -1
@@ -826,7 +873,9 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 				runErr = wrapErr
 			} else {
 				truncated = true
-				if wrapRes.StopReason == "length" {
+				if toolLoopBroken {
+					lastStopReason = StopReasonToolLoop
+				} else if wrapRes.StopReason == "length" {
 					lastStopReason = "length"
 				} else {
 					lastStopReason = "max_tool_rounds"
@@ -879,6 +928,9 @@ func (m *Manager) executeRun(ctx context.Context, ar *activeRun, sessionID, user
 	persistParts(finalProvider, finalModel)
 	finalStopReason := "stop"
 	switch {
+	case toolLoopBroken:
+		finalStopReason = StopReasonToolLoop
+		truncated = true
 	case truncated && lastStopReason == "length":
 		finalStopReason = "length"
 	case exhaustedToolRounds:

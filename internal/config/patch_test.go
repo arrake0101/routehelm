@@ -173,3 +173,40 @@ func TestProbeHubDisplayPrefsLowRiskAndValidation(t *testing.T) {
 		t.Fatalf("expected probeHub.endpoint to require HITL: out=%+v err=%v", highOut, highErr)
 	}
 }
+
+func TestAgentMaxToolRoundsLowRiskAndValidation(t *testing.T) {
+	if ClassifyPath("agent.maxToolRounds") != RiskLow {
+		t.Fatalf("expected agent.maxToolRounds to be RiskLow")
+	}
+	if def := DefaultSettings().Agent.MaxToolRounds; def != 0 {
+		t.Fatalf("expected default Agent.MaxToolRounds=0, got %d", def)
+	}
+
+	paths, _ := ResolveHomePathsAt(t.TempDir())
+	mgr, err := NewManager(paths.SettingsPath)
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+
+	for _, validVal := range []int{0, 25, 500} {
+		out, err := mgr.Patch(PatchRequest{
+			Caller: "user",
+			Ops:    []PatchOp{{Path: "agent.maxToolRounds", Value: validVal}},
+		})
+		if err != nil || !out.Applied || out.HITLCard != nil {
+			t.Fatalf("expected RiskLow patch agent.maxToolRounds=%d to apply without HITL: out=%+v err=%v", validVal, out, err)
+		}
+		if out.Settings.Agent.MaxToolRounds != validVal {
+			t.Fatalf("expected persisted MaxToolRounds=%d, got %d", validVal, out.Settings.Agent.MaxToolRounds)
+		}
+	}
+
+	for _, invalidVal := range []int{-1, 501} {
+		if _, err := mgr.Patch(PatchRequest{
+			Caller: "user",
+			Ops:    []PatchOp{{Path: "agent.maxToolRounds", Value: invalidVal}},
+		}); err == nil {
+			t.Fatalf("expected agent.maxToolRounds=%d to fail validation", invalidVal)
+		}
+	}
+}

@@ -159,6 +159,9 @@ func ValidateSettings(s Settings) error {
 	if strings.TrimSpace(s.Agent.ReplyLanguage) == "" {
 		return &ValidationError{Path: "agent.replyLanguage", Code: "required", Message: "replyLanguage cannot be empty"}
 	}
+	if s.Agent.MaxToolRounds < 0 || s.Agent.MaxToolRounds > 500 {
+		return &ValidationError{Path: "agent.maxToolRounds", Code: "out_of_range", Message: "must be between 0 (unlimited) and 500"}
+	}
 	for id, p := range s.Agent.Providers {
 		if strings.TrimSpace(id) == "" {
 			return &ValidationError{Path: "agent.providers", Code: "invalid_key", Message: "provider id cannot be empty"}
