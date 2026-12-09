@@ -2,9 +2,12 @@
 ; Maintained outside wails_tools.nsh so `wails3 update build-assets` never overwrites it.
 ;
 ; Behavior guarantees:
-;  1. Checks both HKLM (machine) and HKCU (per-user) WebView2 Evergreen registry keys
-;     (non-empty and != "0.0.0.0"). When WebView2 is already installed, returns immediately
-;     with zero network access or prompts (identical first-run behavior).
+;  1. Checks HKLM (machine) WebView2 Evergreen registry key (non-empty and != "0.0.0.0").
+;     On per-user installs (WAILS_INSTALL_SCOPE=user or REQUEST_EXECUTION_LEVEL=user),
+;     also falls back to HKCU; machine-wide admin installs check HKLM only so another
+;     user on the machine is not left without WebView2 due to an admin's per-user copy.
+;     When WebView2 is already installed, returns immediately with zero network access
+;     or prompts (identical first-run behavior).
 ;  2. Only when WebView2 is missing, downloads the official Microsoft bootstrapper via
 ;     Windows PowerShell Invoke-WebRequest (honors WinINET/PAC system proxy, 15s timeout),
 ;     with a bounded curl.exe fallback (--retry 0 --connect-timeout 5 --max-time 8).
@@ -19,12 +22,23 @@
     ${If} ${outVar} == "0.0.0.0"
         StrCpy ${outVar} ""
     ${EndIf}
-    ${If} ${outVar} == ""
-        ReadRegStr ${outVar} HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-        ${If} ${outVar} == "0.0.0.0"
-            StrCpy ${outVar} ""
+    ; Skip HKCU on machine/all-users (admin) installs so a per-user WebView2 copy
+    ; under the installing admin's profile cannot mask a missing system-wide runtime.
+    !if "${WAILS_INSTALL_SCOPE}" == "user"
+        ${If} ${outVar} == ""
+            ReadRegStr ${outVar} HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+            ${If} ${outVar} == "0.0.0.0"
+                StrCpy ${outVar} ""
+            ${EndIf}
         ${EndIf}
-    ${EndIf}
+    !else if "${REQUEST_EXECUTION_LEVEL}" == "user"
+        ${If} ${outVar} == ""
+            ReadRegStr ${outVar} HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+            ${If} ${outVar} == "0.0.0.0"
+                StrCpy ${outVar} ""
+            ${EndIf}
+        ${EndIf}
+    !endif
 !macroend
 
 !macro routehelm.webview2runtime
