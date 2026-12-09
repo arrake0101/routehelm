@@ -793,7 +793,7 @@ func (s *Store) InsertFlowRunStep(ctx context.Context, v *vault.Vault, rec FlowR
 	if strings.TrimSpace(rec.StartedAt) == "" {
 		rec.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	wasScrubbed := scrubFlowRunStep(v, &rec)
+	_ = scrubFlowRunStep(v, &rec)
 
 	res, err := db.ExecContext(ctx, `
 INSERT INTO flow_run_steps (
@@ -811,9 +811,7 @@ INSERT INTO flow_run_steps (
 	if id, ierr := res.LastInsertId(); ierr == nil {
 		rec.ID = id
 	}
-	if wasScrubbed {
-		_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
-	}
+	// Pure INSERT of already-scrubbed data: plaintext never touched SQLite/WAL.
 	return rec, nil
 }
 

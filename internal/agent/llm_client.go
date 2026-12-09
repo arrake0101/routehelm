@@ -115,22 +115,42 @@ type idleTimeoutReadCloser struct {
 	rc       io.ReadCloser
 	timeout  time.Duration
 	timedOut atomic.Bool
+	mu       sync.Mutex
+	timer    *time.Timer
+	closed   bool
 }
 
 func newIdleTimeoutReadCloser(rc io.ReadCloser, timeout time.Duration) *idleTimeoutReadCloser {
 	return &idleTimeoutReadCloser{rc: rc, timeout: timeout}
 }
 
+func (r *idleTimeoutReadCloser) onTimeout() {
+	r.timedOut.Store(true)
+	_ = r.rc.Close()
+}
+
 func (r *idleTimeoutReadCloser) Read(p []byte) (int, error) {
 	if r.timeout <= 0 {
 		return r.rc.Read(p)
 	}
-	timer := time.AfterFunc(r.timeout, func() {
-		r.timedOut.Store(true)
-		_ = r.rc.Close()
-	})
+	r.mu.Lock()
+	if !r.closed {
+		if r.timer == nil {
+			r.timer = time.AfterFunc(r.timeout, r.onTimeout)
+		} else {
+			r.timer.Reset(r.timeout)
+		}
+	}
+	r.mu.Unlock()
+
 	n, err := r.rc.Read(p)
-	timer.Stop()
+
+	r.mu.Lock()
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.mu.Unlock()
+
 	if err != nil && r.timedOut.Load() {
 		return n, fmt.Errorf("LLM stream read idle timeout (%s): %w", r.timeout, context.DeadlineExceeded)
 	}
@@ -138,6 +158,12 @@ func (r *idleTimeoutReadCloser) Read(p []byte) (int, error) {
 }
 
 func (r *idleTimeoutReadCloser) Close() error {
+	r.mu.Lock()
+	r.closed = true
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.mu.Unlock()
 	return r.rc.Close()
 }
 

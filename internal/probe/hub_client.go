@@ -857,13 +857,9 @@ func enrichPanelServersWithLocalStore(ctx context.Context, st *store.Store, serv
 		return out
 	}
 	hosts, _ := st.ListHosts(ctx)
-	nodeCountByHost := map[string]int{}
-	if nodes, nerr := st.ListProxyNodes(ctx); nerr == nil {
-		for _, n := range nodes {
-			if hid := strings.TrimSpace(n.HostID); hid != "" {
-				nodeCountByHost[hid]++
-			}
-		}
+	nodeCountByHost, err := st.CountProxyNodesByHost(ctx)
+	if err != nil || nodeCountByHost == nil {
+		nodeCountByHost = map[string]int{}
 	}
 	for i := range out {
 		out[i].BoundHostID = ""

@@ -680,8 +680,8 @@ func (d *Deps) cachedHostCount(ctx context.Context) int {
 		ctx = context.Background()
 	}
 	n := 0
-	if hosts, err := d.Store.ListHosts(ctx); err == nil {
-		n = len(hosts)
+	if count, err := d.Store.CountHosts(ctx); err == nil {
+		n = count
 	}
 	d.hostCountMu.Lock()
 	d.cachedHostCountVal = n

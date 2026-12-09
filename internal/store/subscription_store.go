@@ -35,6 +35,66 @@ func (s *Store) getDB() (*sql.DB, error) {
 	return s.db, nil
 }
 
+// CountProxyNodesByHost returns the node count per non-empty host_id without
+// fetching config_json or health_json blobs.
+func (s *Store) CountProxyNodesByHost(ctx context.Context) (map[string]int, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT host_id, COUNT(*) FROM proxy_nodes WHERE host_id != '' GROUP BY host_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int)
+	for rows.Next() {
+		var hid string
+		var cnt int
+		if err := rows.Scan(&hid, &cnt); err != nil {
+			return nil, err
+		}
+		if trimmed := strings.TrimSpace(hid); trimmed != "" {
+			out[trimmed] += cnt
+		}
+	}
+	return out, rows.Err()
+}
+
+// CountProxyNodesBySubscription returns the node count per non-empty subscription_id
+// without fetching config_json or health_json blobs.
+func (s *Store) CountProxyNodesBySubscription(ctx context.Context) (map[string]int, error) {
+	if s == nil {
+		return nil, errStoreClosed
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, errStoreClosed
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT subscription_id, COUNT(*) FROM proxy_nodes WHERE subscription_id != '' GROUP BY subscription_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int)
+	for rows.Next() {
+		var sid string
+		var cnt int
+		if err := rows.Scan(&sid, &cnt); err != nil {
+			return nil, err
+		}
+		if sid != "" {
+			out[sid] += cnt
+		}
+	}
+	return out, rows.Err()
+}
+
 type SubscriptionSourceRecord struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`

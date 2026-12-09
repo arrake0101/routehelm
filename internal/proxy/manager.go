@@ -153,6 +153,7 @@ type Manager struct {
 	opMu            sync.Mutex
 	windowHidden    atomic.Bool
 	wakePollCh      chan struct{}
+	wakeLogPollCh   chan struct{}
 
 	mu                    sync.RWMutex
 	status                ProxyRuntimeStatus
@@ -214,6 +215,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		emitThrottle:    emitThrottle,
 		sysProxy:        NewSysProxyController(cfg.CacheDir, cfg.SysProxyBackend, cfg.GuardSpawner),
 		wakePollCh:      make(chan struct{}, 1),
+		wakeLogPollCh:   make(chan struct{}, 1),
 		antiLoopCIDRs:   make(map[string]struct{}),
 		antiLoopDomains: make(map[string]struct{}),
 		lastLogBuf:      newLogRingBuffer(defaultLogBufferCap),
@@ -1219,6 +1221,10 @@ func (m *Manager) SetWindowHidden(hidden bool) {
 		case m.wakePollCh <- struct{}{}:
 		default:
 		}
+		select {
+		case m.wakeLogPollCh <- struct{}{}:
+		default:
+		}
 		if running && clash != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1556,26 +1562,36 @@ func (m *Manager) pollServiceLogs(ctx context.Context, clash *ClashClient, since
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
 	seq := since
+	pollOnce := func() {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		resp, err := m.coreService.Logs(reqCtx, seq)
+		cancel()
+		if err != nil {
+			return
+		}
+		for _, item := range resp.Entries {
+			entry := clash.AppendLog(item.Level, item.Payload)
+			if !m.windowHidden.Load() {
+				m.emit(EventProxyLog, entry)
+			}
+		}
+		if resp.LastSeq > seq {
+			seq = resp.LastSeq
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.wakeLogPollCh:
+			if !m.windowHidden.Load() {
+				pollOnce()
+			}
 		case <-ticker.C:
-			reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			resp, err := m.coreService.Logs(reqCtx, seq)
-			cancel()
-			if err != nil {
+			if m.windowHidden.Load() {
 				continue
 			}
-			for _, item := range resp.Entries {
-				entry := clash.AppendLog(item.Level, item.Payload)
-				if !m.windowHidden.Load() {
-					m.emit(EventProxyLog, entry)
-				}
-			}
-			if resp.LastSeq > seq {
-				seq = resp.LastSeq
-			}
+			pollOnce()
 		}
 	}
 }

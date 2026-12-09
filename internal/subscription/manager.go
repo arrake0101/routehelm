@@ -141,12 +141,9 @@ func (m *Manager) ListSources(ctx context.Context) ([]SubscriptionSource, error)
 	if err != nil {
 		return nil, err
 	}
-	nodes, _ := m.store.ListProxyNodes(ctx)
-	counts := make(map[string]int)
-	for _, n := range nodes {
-		if n.SubscriptionID != "" {
-			counts[n.SubscriptionID]++
-		}
+	counts, err := m.store.CountProxyNodesBySubscription(ctx)
+	if err != nil || counts == nil {
+		counts = make(map[string]int)
 	}
 	out := make([]SubscriptionSource, 0, len(recs))
 	for _, r := range recs {

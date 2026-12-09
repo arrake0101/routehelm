@@ -558,11 +558,9 @@ func (s *Store) AppendChatMessage(ctx context.Context, v *vault.Vault, msg ChatM
 		msg.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
-	origParts, origPlain, origCtx := msg.PartsJSON, msg.PlainText, msg.ContextRefsJSON
 	msg.PartsJSON = scrubJSONStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
 	msg.ContextRefsJSON = scrubJSONStr(v, msg.ContextRefsJSON)
-	wasScrubbed := msg.PartsJSON != origParts || msg.PlainText != origPlain || msg.ContextRefsJSON != origCtx
 
 	if s == nil {
 		return ChatMessageRecord{}, errStoreClosed
@@ -623,9 +621,7 @@ INSERT INTO chat_messages (
 	if err := tx.Commit(); err != nil {
 		return ChatMessageRecord{}, err
 	}
-	if wasScrubbed {
-		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
-	}
+	// Pure INSERT of already-scrubbed data: plaintext never touched SQLite/WAL.
 	return msg, nil
 }
 
