@@ -1,6 +1,6 @@
 import { FolderOpenIcon, Loader2, XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -57,6 +57,7 @@ import {
 } from '@/features/agent/agentSessionStore';
 import {
   applyMonitorSnapshot,
+  applyProxyTrafficSample,
   applyTelemetryEventsBatch,
   pushLogEntries,
   pushProxyTrafficSample,
@@ -65,6 +66,8 @@ import {
   setInitialLogs,
   setInitialTelemetry,
   setProbeHubStatus,
+  setProxyStatus,
+  useHasProxyActive,
   useProbeHubStatus,
   type HostProbeStage,
 } from '@/lib/runtime-stores';
@@ -210,15 +213,22 @@ function TitlebarWithAgentStatus(
 }
 
 function NavRailWithMonitorAlert(
-  props: Omit<NavRailProps, 'hasMonitorOfflineAlert'>,
+  props: Omit<NavRailProps, 'hasMonitorOfflineAlert' | 'hasProxyActive'>,
 ): React.ReactElement {
   const probeHubStatus = useProbeHubStatus();
+  const hasProxyActive = useHasProxyActive();
   const hasMonitorOfflineAlert = Boolean(
     probeHubStatus &&
       probeHubStatus.totalHosts > 0 &&
       probeHubStatus.onlineHosts < probeHubStatus.totalHosts,
   );
-  return <NavRail {...props} hasMonitorOfflineAlert={hasMonitorOfflineAlert} />;
+  return (
+    <NavRail
+      {...props}
+      hasMonitorOfflineAlert={hasMonitorOfflineAlert}
+      hasProxyActive={hasProxyActive}
+    />
+  );
 }
 
 function SettingsWorkspaceWithProbeStatus(
@@ -355,13 +365,28 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   pendingHitlCardRef.current = pendingHitlCard;
   const hitlRejectCleanupRef = useRef<Map<string, () => Promise<void>>>(new Map());
   const [hitlError, setHitlError] = useState('');
-  const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute);
+  const [activeRoute, setActiveRouteRaw] = useState<ActiveRoute>(initialRoute);
+  const setActiveRoute = useCallback((next: React.SetStateAction<ActiveRoute>) => {
+    startTransition(() => {
+      setActiveRouteRaw(next);
+    });
+  }, []);
   const activeRouteRef = useRef<ActiveRoute>(activeRoute);
   activeRouteRef.current = activeRoute;
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
+  const [settingsTab, setSettingsTabRaw] = useState<SettingsTabId>('appearance');
+  const setSettingsTab = useCallback((next: React.SetStateAction<SettingsTabId>) => {
+    startTransition(() => {
+      setSettingsTabRaw(next);
+    });
+  }, []);
   const [selectedHostId, setSelectedHostId] = useState('');
   const [checkedHostIds, setCheckedHostIds] = useState<Set<string>>(() => new Set());
-  const [hostTab, setHostTab] = useState<HostTabId>('overview');
+  const [hostTab, setHostTabRaw] = useState<HostTabId>('overview');
+  const setHostTab = useCallback((next: React.SetStateAction<HostTabId>) => {
+    startTransition(() => {
+      setHostTabRaw(next);
+    });
+  }, []);
   const [addHostTick, setAddHostTick] = useState(0);
   const [hostsRefreshTick, setHostsRefreshTick] = useState(0);
   const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
@@ -371,7 +396,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [speedtestNodeId, setSpeedtestNodeId] = useState<string>('');
   const [routeTraceView, setRouteTraceView] = useState<RouteTraceViewMode>('dual');
   const [routeTraceTargetId, setRouteTraceTargetId] = useState<string>('');
-  const [proxyStatus, setProxyStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [proxyView, setProxyView] = useState<ProxySubViewId>('overview');
   const [proxyViewNonce, setProxyViewNonce] = useState(0);
   const [proxyTunPrompt, setProxyTunPrompt] = useState<{ nonce: number; startProxy: boolean }>({
@@ -1149,17 +1173,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     let pausedWhileHidden = false;
 
     const applyTrafficToStatus = (sample: ProxyTrafficSample) => {
-      setProxyStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              upRateBps: sample.upRateBps,
-              downRateBps: sample.downRateBps,
-              upTotalBytes: sample.upTotalBytes ?? prev.upTotalBytes,
-              downTotalBytes: sample.downTotalBytes ?? prev.downTotalBytes,
-            }
-          : prev,
-      );
+      applyProxyTrafficSample(sample);
     };
 
     const syncStatus = () => {
@@ -2189,7 +2203,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       <div className="rh-app" data-testid="rh-app">
         <TitlebarWithAgentStatus
           breadcrumb={breadcrumb}
-          proxyStatus={proxyStatus}
           setupInboxSlot={
             <SetupInboxBar
               status={setupInbox}
@@ -2223,7 +2236,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             activeRoute={activeRoute}
             agentDrawerOpen={activeRoute !== 'agent' && agentOpen}
             locale={effectiveLocale}
-            hasProxyActive={Boolean(proxyStatus?.running)}
             hasAgentUnread={unreadCronCount > 0}
             hasUpdateNotice={Boolean(updaterStatus.updateAvailable && !updaterStatus.skipped)}
             activeSessions={navActiveSessions}

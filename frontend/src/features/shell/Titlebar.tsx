@@ -23,6 +23,7 @@ import {
 import { detectRuntimeMode } from '@/lib/bridge/shared';
 import { stripCjkInMono, translate, type LocaleInfo } from '@/lib/i18n';
 import type { ProxyRuntimeStatus } from '@/lib/proxy-types';
+import { useProxyStatus } from '@/lib/runtime-stores';
 import { TitlebarProxyChip } from '@/features/proxy/TitlebarProxyChip';
 
 const FALLBACK_LOCALES: LocaleInfo[] = [
@@ -51,9 +52,23 @@ export interface TitlebarProps {
   onPrefetchAgent?: () => void;
 }
 
+const TitlebarProxyChipSlot = memo(function TitlebarProxyChipSlot({
+  proxyStatus,
+  locale,
+  onOpenProxy,
+}: {
+  proxyStatus?: ProxyRuntimeStatus | null;
+  locale: string;
+  onOpenProxy?: () => void;
+}): React.ReactElement | null {
+  const status = useProxyStatus(proxyStatus);
+  if (!status) return null;
+  return <TitlebarProxyChip status={status} locale={locale} onClick={onOpenProxy} />;
+});
+
 function TitlebarImpl({
   breadcrumb,
-  proxyStatus = null,
+  proxyStatus,
   setupInboxSlot = null,
   effectiveMode,
   locale,
@@ -135,9 +150,11 @@ function TitlebarImpl({
 
       <div className="rh-titlebar-actions">
         {setupInboxSlot}
-        {proxyStatus && (
-          <TitlebarProxyChip status={proxyStatus} locale={locale} onClick={onOpenProxy} />
-        )}
+        <TitlebarProxyChipSlot
+          proxyStatus={proxyStatus}
+          locale={locale}
+          onOpenProxy={onOpenProxy}
+        />
         <button
           type="button"
           disabled={isAgentWorkspace}

@@ -1,5 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { HostRecord, LogEntry } from './bridge';
+import type { ProxyRuntimeStatus, ProxyTrafficSample } from './proxy-types';
 import type {
   CFPanelServerDTO,
   HostTelemetryFrame,
@@ -31,6 +32,8 @@ let telemetryAllDirtyWhileHidden = false;
 const telemetryHostsDirtyWhileHidden = new Set<string>();
 let hubStatusDirtyWhileHidden = false;
 let proxyTrafficDirtyWhileHidden = false;
+let proxyStatusDirtyWhileHidden = false;
+let proxyActiveDirtyWhileHidden = false;
 let hostsDirtyWhileHidden = false;
 let panelServersDirtyWhileHidden = false;
 let monitorMetaDirtyWhileHidden = false;
@@ -1018,6 +1021,107 @@ export function useHostProbeStage(hostId: string): HostProbeStageState | null {
   return useSyncExternalStore(subscribe, getSnap, getSnap);
 }
 
+// --- 8. Local Proxy Runtime Status External Store (eliminates 1 Hz root App re-renders) ---
+let proxyStatusSnapshot: ProxyRuntimeStatus | null = null;
+let proxyActiveSnapshot = false;
+const proxyStatusListeners = new Set<Listener>();
+const proxyActiveListeners = new Set<Listener>();
+
+function emitProxyStatus(activeChanged: boolean): void {
+  if (isDocumentHidden()) {
+    proxyStatusDirtyWhileHidden = true;
+    if (activeChanged) {
+      proxyActiveDirtyWhileHidden = true;
+    }
+    return;
+  }
+  proxyStatusDirtyWhileHidden = false;
+  for (const fn of proxyStatusListeners) {
+    fn();
+  }
+  if (activeChanged) {
+    proxyActiveDirtyWhileHidden = false;
+    for (const fn of proxyActiveListeners) {
+      fn();
+    }
+  }
+}
+
+export function getProxyStatusSnapshot(): ProxyRuntimeStatus | null {
+  return proxyStatusSnapshot;
+}
+
+export function getHasProxyActiveSnapshot(): boolean {
+  return proxyActiveSnapshot;
+}
+
+export function subscribeProxyStatus(listener: Listener): () => void {
+  ensureVisibilityListener();
+  proxyStatusListeners.add(listener);
+  return () => {
+    proxyStatusListeners.delete(listener);
+  };
+}
+
+export function subscribeHasProxyActive(listener: Listener): () => void {
+  ensureVisibilityListener();
+  proxyActiveListeners.add(listener);
+  return () => {
+    proxyActiveListeners.delete(listener);
+  };
+}
+
+export function setProxyStatus(next: ProxyRuntimeStatus | null): void {
+  if (next === proxyStatusSnapshot) return;
+  const nextActive = Boolean(next?.running);
+  const activeChanged = nextActive !== proxyActiveSnapshot;
+  proxyStatusSnapshot = next;
+  proxyActiveSnapshot = nextActive;
+  emitProxyStatus(activeChanged);
+}
+
+export function applyProxyTrafficSample(sample: ProxyTrafficSample): void {
+  if (!proxyStatusSnapshot) return;
+  const nextUpTotal = sample.upTotalBytes ?? proxyStatusSnapshot.upTotalBytes;
+  const nextDownTotal = sample.downTotalBytes ?? proxyStatusSnapshot.downTotalBytes;
+  if (
+    proxyStatusSnapshot.upRateBps === sample.upRateBps &&
+    proxyStatusSnapshot.downRateBps === sample.downRateBps &&
+    proxyStatusSnapshot.upTotalBytes === nextUpTotal &&
+    proxyStatusSnapshot.downTotalBytes === nextDownTotal
+  ) {
+    return;
+  }
+  proxyStatusSnapshot = {
+    ...proxyStatusSnapshot,
+    upRateBps: sample.upRateBps,
+    downRateBps: sample.downRateBps,
+    upTotalBytes: nextUpTotal,
+    downTotalBytes: nextDownTotal,
+  };
+  emitProxyStatus(false);
+}
+
+export function useProxyStatus(
+  override?: ProxyRuntimeStatus | null,
+): ProxyRuntimeStatus | null {
+  const subscribed = useSyncExternalStore(
+    override !== undefined ? noopSubscribe : subscribeProxyStatus,
+    getProxyStatusSnapshot,
+    getProxyStatusSnapshot,
+  );
+  return override !== undefined ? override : subscribed;
+}
+
+export function useHasProxyActive(override?: boolean): boolean {
+  const subscribed = useSyncExternalStore(
+    override !== undefined ? noopSubscribe : subscribeHasProxyActive,
+    getHasProxyActiveSnapshot,
+    getHasProxyActiveSnapshot,
+  );
+  return override !== undefined ? override : subscribed;
+}
+
 /** Flush any updates coalesced while document.hidden === true. */
 export function flushHiddenRuntimeStores(): void {
   if (logsDirtyWhileHidden) {
@@ -1035,6 +1139,18 @@ export function flushHiddenRuntimeStores(): void {
   if (proxyTrafficDirtyWhileHidden) {
     proxyTrafficDirtyWhileHidden = false;
     for (const fn of proxyTrafficListeners) {
+      fn();
+    }
+  }
+  if (proxyStatusDirtyWhileHidden) {
+    proxyStatusDirtyWhileHidden = false;
+    for (const fn of proxyStatusListeners) {
+      fn();
+    }
+  }
+  if (proxyActiveDirtyWhileHidden) {
+    proxyActiveDirtyWhileHidden = false;
+    for (const fn of proxyActiveListeners) {
       fn();
     }
   }
@@ -1093,6 +1209,8 @@ export function resetRuntimeStores(): void {
   lastTrackedHubEndpoint = '';
   proxyTrafficSnapshot = INITIAL_PROXY_TRAFFIC_HISTORY;
   lastProxyTrafficTimestampMs = null;
+  proxyStatusSnapshot = null;
+  proxyActiveSnapshot = false;
   hostsSnapshot = EMPTY_HOSTS;
   hostsLoaded = false;
   panelServersSnapshot = EMPTY_PANEL_SERVERS;
@@ -1103,6 +1221,8 @@ export function resetRuntimeStores(): void {
   telemetryHostsDirtyWhileHidden.clear();
   hubStatusDirtyWhileHidden = false;
   proxyTrafficDirtyWhileHidden = false;
+  proxyStatusDirtyWhileHidden = false;
+  proxyActiveDirtyWhileHidden = false;
   hostsDirtyWhileHidden = false;
   panelServersDirtyWhileHidden = false;
   monitorMetaDirtyWhileHidden = false;
