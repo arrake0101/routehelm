@@ -48,10 +48,16 @@ type StreamChunk struct {
 	Seq       uint64 `json:"seq,omitempty"`
 }
 
+// utf8RingBuffer keeps the most recent max bytes of PTY output.
+// Until it first fills, buf grows by append; afterwards it is a fixed-size
+// circular buffer (start marks the oldest byte), so steady-state writes do not
+// allocate. String() trims a leading partial rune once data has been dropped.
 type utf8RingBuffer struct {
-	mu  sync.Mutex
-	buf []byte
-	max int
+	mu      sync.Mutex
+	buf     []byte
+	max     int
+	start   int
+	wrapped bool
 }
 
 func newUTF8RingBuffer(max int) *utf8RingBuffer {
@@ -69,29 +75,49 @@ func (r *utf8RingBuffer) Write(p []byte) {
 	defer r.mu.Unlock()
 
 	if len(p) >= r.max {
-		slice := p[len(p)-r.max:]
-		r.buf = append([]byte(nil), trimIncompleteLeadingUTF8(slice)...)
+		if cap(r.buf) < r.max {
+			r.buf = make([]byte, r.max)
+		}
+		r.buf = r.buf[:r.max]
+		copy(r.buf, p[len(p)-r.max:])
+		r.start = 0
+		r.wrapped = true
 		return
 	}
-	r.buf = append(r.buf, p...)
-	if len(r.buf) > r.max {
-		excess := len(r.buf) - r.max
-		trimmed := trimIncompleteLeadingUTF8(r.buf[excess:])
-		r.buf = append([]byte(nil), trimmed...)
+	if !r.wrapped {
+		if len(r.buf)+len(p) <= r.max {
+			r.buf = append(r.buf, p...)
+			return
+		}
+		// First overflow: switch to a fixed max-sized circular buffer.
+		full := make([]byte, r.max)
+		excess := len(r.buf) + len(p) - r.max
+		n := copy(full, r.buf[excess:])
+		copy(full[n:], p)
+		r.buf = full
+		r.start = 0
+		r.wrapped = true
+		return
 	}
+	// Circular overwrite of the oldest len(p) bytes.
+	n := copy(r.buf[r.start:], p)
+	if n < len(p) {
+		copy(r.buf, p[n:])
+	}
+	r.start = (r.start + len(p)) % r.max
 }
 
 func (r *utf8RingBuffer) String() string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return strings.ToValidUTF8(string(r.buf), "")
-}
-
-func trimIncompleteLeadingUTF8(b []byte) []byte {
-	for len(b) > 0 && !utf8.RuneStart(b[0]) {
-		b = b[1:]
+	if !r.wrapped {
+		return strings.ToValidUTF8(string(r.buf), "")
 	}
-	return b
+	ordered := string(r.buf[r.start:]) + string(r.buf[:r.start])
+	for len(ordered) > 0 && !utf8.RuneStart(ordered[0]) {
+		ordered = ordered[1:]
+	}
+	return strings.ToValidUTF8(ordered, "")
 }
 
 type PTYSession struct {

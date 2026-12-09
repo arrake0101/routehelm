@@ -55,9 +55,12 @@ type managedChild struct {
 	ioWG       sync.WaitGroup
 }
 
+// logRing is a fixed-capacity circular buffer of the most recent log entries.
+// entries grows by append until it reaches cap, then head marks the oldest slot.
 type logRing struct {
 	mu      sync.Mutex
 	entries []LogEntry
+	head    int
 	cap     int
 	nextSeq uint64
 }
@@ -80,9 +83,11 @@ func (r *logRing) Append(level, payload string) LogEntry {
 		Level:     normalizeLogLevel(level),
 		Payload:   clean,
 	}
-	r.entries = append(r.entries, entry)
-	if len(r.entries) > r.cap {
-		r.entries = append([]LogEntry(nil), r.entries[len(r.entries)-r.cap:]...)
+	if len(r.entries) < r.cap {
+		r.entries = append(r.entries, entry)
+	} else {
+		r.entries[r.head] = entry
+		r.head = (r.head + 1) % r.cap
 	}
 	return entry
 }
@@ -91,7 +96,8 @@ func (r *logRing) Since(since uint64) ([]LogEntry, uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]LogEntry, 0, len(r.entries))
-	for _, e := range r.entries {
+	for i := range r.entries {
+		e := r.entries[(r.head+i)%len(r.entries)]
 		if e.Seq > since {
 			out = append(out, e)
 		}
