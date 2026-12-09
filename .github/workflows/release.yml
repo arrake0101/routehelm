@@ -293,8 +293,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "wails3 generate syso failed!" }
           Pop-Location
 
+          $gcflags = @(node scripts/go-size-gcflags.mjs | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($LASTEXITCODE -ne 0 -or $gcflags.Count -eq 0) { throw "scripts/go-size-gcflags.mjs failed!" }
+
           try {
-            go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false -ldflags="-w -s -H windowsgui -extldflags '-static' ${env:EXTRA_LDFLAGS}" -o bin/routehelm.exe ./cmd/routehelm
+            go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false @gcflags -ldflags="-w -s -H windowsgui -extldflags '-static' ${env:EXTRA_LDFLAGS}" -o bin/routehelm.exe ./cmd/routehelm
             if ($LASTEXITCODE -ne 0) { throw "go build routehelm.exe failed!" }
           } finally {
             Remove-Item -Force -ErrorAction SilentlyContinue cmd/routehelm/*.syso
@@ -383,6 +386,16 @@ jobs:
           sudo mdutil -a -i off >/dev/null 2>&1 || true
           UPLOADS=()
 
+          GCFLAGS=()
+          while IFS= read -r flag; do
+            flag="${flag%$'\r'}"
+            [ -n "$flag" ] && GCFLAGS+=("$flag")
+          done < <(node scripts/go-size-gcflags.mjs)
+          if [ ${#GCFLAGS[@]} -eq 0 ]; then
+            echo "scripts/go-size-gcflags.mjs produced no flags!" >&2
+            exit 1
+          fi
+
           for TARGET in "arm64:aarch64:arm64" "amd64:x64:x86_64"; do
             IFS=":" read -r TARGET_GOARCH ARCH_LABEL CLANG_ARCH <<<"$TARGET"
             OUT_DIR="bin/darwin-${ARCH_LABEL}"
@@ -395,6 +408,7 @@ jobs:
             export CGO_LDFLAGS="-arch ${CLANG_ARCH} -mmacosx-version-min=12.0"
 
             go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false \
+              "${GCFLAGS[@]}" \
               -ldflags="-w -s ${EXTRA_LDFLAGS}" \
               -o "${OUT_DIR}/routehelm" ./cmd/routehelm
 
@@ -492,7 +506,18 @@ jobs:
           REPO_ROOT="${PWD}"
           mkdir -p bin bin/bin
 
+          GCFLAGS=()
+          while IFS= read -r flag; do
+            flag="${flag%$'\r'}"
+            [ -n "$flag" ] && GCFLAGS+=("$flag")
+          done < <(node scripts/go-size-gcflags.mjs)
+          if [ ${#GCFLAGS[@]} -eq 0 ]; then
+            echo "scripts/go-size-gcflags.mjs produced no flags!" >&2
+            exit 1
+          fi
+
           go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false \
+            "${GCFLAGS[@]}" \
             -ldflags="-w -s ${EXTRA_LDFLAGS}" \
             -o bin/routehelm ./cmd/routehelm
 
