@@ -19,6 +19,7 @@ import (
 	"routehelm/internal/i18n"
 	"routehelm/internal/probe"
 	"routehelm/internal/proxy"
+	"routehelm/internal/proxyservice"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
@@ -220,6 +221,7 @@ type Deps struct {
 	FlowRunner   *flow.Runner
 	FlowSched    *flow.Scheduler
 	Subscription *subscription.Manager
+	CoreService  *proxyservice.Client
 	Proxy        *proxy.Manager
 	Updater      *updater.Manager
 
@@ -492,6 +494,11 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.AgentSvc = NewAgentService(d)
 	d.FlowSvc = NewFlowService(d)
 	d.SubscriptionSvc = NewSubscriptionService(d)
+	coreDataDir := strings.TrimSpace(paths.DataDir)
+	if coreDataDir == "" {
+		coreDataDir = paths.HomeDir
+	}
+	d.CoreService = proxyservice.NewClient(coreDataDir)
 	d.Proxy = newAppProxyManager(d)
 	d.ProxySvc = NewProxyService(d)
 	v.AddRefScanner(d.ProxySvc.vaultRefScanner())

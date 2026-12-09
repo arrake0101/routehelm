@@ -1,13 +1,19 @@
 package subscription
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 	"unsafe"
+
+	"routehelm/internal/probe"
 )
 
 // ValidateSingBox112Config enforces sing-box 1.12+ / 1.14+ structural compliance:
@@ -1338,4 +1344,75 @@ func checkNoDirectDetour(v any) error {
 		}
 	}
 	return nil
+}
+
+const maxSingBoxValidationCacheEntries = 32
+
+var (
+	singBoxCheckCacheMu    sync.RWMutex
+	singBoxCheckCache      = make(map[[32]byte]struct{}, maxSingBoxValidationCacheEntries)
+	singBoxCheckCacheOrder [][32]byte
+)
+
+func computeSingBoxCheckCacheKey(binPath string, size, modTimeNano int64, rawJSON []byte) [32]byte {
+	h := sha256.New()
+	_, _ = h.Write([]byte(binPath))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(size, 10)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(strconv.FormatInt(modTimeNano, 10)))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write(rawJSON)
+	var sum [32]byte
+	h.Sum(sum[:0])
+	return sum
+}
+
+func runCachedSingBoxValidationGate(
+	ctx context.Context,
+	rawJSON []byte,
+	expectMobileMTU bool,
+	homeDir string,
+	customSingBoxPath string,
+	scrubFn func(string, ...string) string,
+	extraSecrets []string,
+) (mode string, ok bool, message string) {
+	if err := ValidateSingBox112Config(rawJSON, expectMobileMTU); err != nil {
+		return "builtin", false, err.Error()
+	}
+	bin, src := probe.ResolveSingBoxBinary(homeDir, customSingBoxPath)
+	if strings.TrimSpace(bin) == "" {
+		return "builtin", true, "Validated with built-in sing-box 1.12+ compliance checker (local sing-box binary not found)"
+	}
+
+	var (
+		cacheKey   [32]byte
+		hasStatKey bool
+	)
+	if st, err := os.Stat(bin); err == nil && !st.IsDir() {
+		cacheKey = computeSingBoxCheckCacheKey(bin, st.Size(), st.ModTime().UnixNano(), rawJSON)
+		hasStatKey = true
+		singBoxCheckCacheMu.RLock()
+		_, hit := singBoxCheckCache[cacheKey]
+		singBoxCheckCacheMu.RUnlock()
+		if hit {
+			return "sing-box", true, fmt.Sprintf("Verified by cached `sing-box check -c` (%s)", src)
+		}
+	}
+
+	mode, ok, message = runSingBoxValidationGate(ctx, rawJSON, expectMobileMTU, homeDir, customSingBoxPath, scrubFn, extraSecrets)
+	if ok && mode == "sing-box" && hasStatKey {
+		singBoxCheckCacheMu.Lock()
+		if _, exists := singBoxCheckCache[cacheKey]; !exists {
+			if len(singBoxCheckCacheOrder) >= maxSingBoxValidationCacheEntries {
+				evict := singBoxCheckCacheOrder[0]
+				singBoxCheckCacheOrder = singBoxCheckCacheOrder[1:]
+				delete(singBoxCheckCache, evict)
+			}
+			singBoxCheckCache[cacheKey] = struct{}{}
+			singBoxCheckCacheOrder = append(singBoxCheckCacheOrder, cacheKey)
+		}
+		singBoxCheckCacheMu.Unlock()
+	}
+	return mode, ok, message
 }

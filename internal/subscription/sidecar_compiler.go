@@ -11,9 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 
+	"routehelm/internal/proxy"
 	"routehelm/internal/vault"
 )
 
@@ -21,7 +24,13 @@ const (
 	defaultSidecarMixedHost = "127.0.0.1"
 	defaultSidecarMixedPort = 7897
 	maxSidecarExternalBytes = 4 << 20 // 4 MiB
+	defaultSidecarTunStack  = "mixed"
+	defaultSidecarTunMTU    = 9000
+	defaultSidecarTunAddr   = "172.19.0.1/30"
+	defaultSidecarTunAddrV6 = "fdfe:dcba:9876::1/126"
 )
+
+var reDarwinUtunInterface = regexp.MustCompile(`^utun[0-9]+$`)
 
 // SidecarCompileOptions configures compilation of a sing-box Sidecar runtime config
 // from either a managed RouteHelm SubscriptionProfile or a user-imported external JSON/JSONC file.
@@ -38,10 +47,21 @@ type SidecarCompileOptions struct {
 	ClashAPISecret      string   `json:"clashApiSecret,omitempty"`
 	DefaultMode         string   `json:"defaultMode,omitempty"` // "Rule" | "Global" | "Direct" or custom clash_mode
 	CacheFilePath       string   `json:"cacheFilePath,omitempty"`
+	RuleSetCacheDir     string   `json:"ruleSetCacheDir,omitempty"`
 	MirrorURL           string   `json:"mirrorUrl,omitempty"` // optional GitHub mirror proxy for remote .srs rule-sets
 	DirectBypassIPs     []string `json:"directBypassIps,omitempty"`
 	DirectBypassDomains []string `json:"directBypassDomains,omitempty"`
 	CustomSingBoxPath   string   `json:"customSingBoxPath,omitempty"`
+	TunEnabled          bool     `json:"tunEnabled,omitempty"`
+	TunStack            string   `json:"tunStack,omitempty"`
+	TunMTU              int      `json:"tunMtu,omitempty"`
+	TunStrictRoute      bool     `json:"tunStrictRoute,omitempty"`
+	TunAutoRoute        bool     `json:"tunAutoRoute,omitempty"`
+	TunInterfaceName    string   `json:"tunInterfaceName,omitempty"`
+	TunAddress          string   `json:"tunAddress,omitempty"`
+	TunEnableIPv6       bool     `json:"tunEnableIpv6,omitempty"`
+	TunExcludeProcesses []string `json:"tunExcludeProcesses,omitempty"`
+	TargetOS            string   `json:"targetOs,omitempty"`
 }
 
 // SidecarCompileResult holds the sanitized, anti-loop-hardened Sidecar sing-box JSON strictly in memory.
@@ -53,6 +73,9 @@ type SidecarCompileResult struct {
 	DirectDomainCount int      `json:"directDomainCount"`
 	NodeCount         int      `json:"nodeCount"`
 	ProfileName       string   `json:"profileName"`
+	RemoteRuleSetURLs []string `json:"remoteRuleSetUrls,omitempty"`
+	TunInterface      string   `json:"tunInterface,omitempty"`
+	TunStack          string   `json:"tunStack,omitempty"`
 }
 
 // CompileForSidecar builds a safe, unprivileged sing-box 1.12+/1.14+ Sidecar configuration
@@ -225,22 +248,22 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		doc = map[string]any{}
 	}
 
-	// 1. Strip ALL existing listener inbounds and enforce ONLY the single managed mixed-in inbound.
-	sanitizeSidecarInbounds(doc, mixedHost, mixedPort)
+	bypassCIDRs, bypassDomains := normalizeAntiLoopTargets(opts.DirectBypassIPs, opts.DirectBypassDomains)
 
-	// 2. Ensure a direct outbound exists (reusing existing direct tag if present) and strip any legacy direct detours.
+	tunInterface, tunStack := sanitizeSidecarInbounds(doc, mixedHost, mixedPort, opts, bypassCIDRs)
+
 	directTag := ensureDirectOutbound(doc)
 	stripDirectDetours(doc, directTag)
 
-	// 3. Strip deprecated/deadlocking download_detour from remote rule-sets and optionally apply MirrorURL.
-	sanitizeSidecarRuleSets(doc, mirrorURL)
+	remoteRuleSetURLs := sanitizeSidecarRuleSets(doc, mirrorURL, strings.TrimSpace(opts.RuleSetCacheDir))
 
-	// 4. For external configs, migrate simple legacy dns.servers[].address ("local" or plain IP) to sing-box 1.14 typed format.
 	if sourceKind == "external_file" {
 		migrateSimpleLegacyDNSServers(doc)
 	}
+	if opts.TunEnabled {
+		ensureTunDNSSection(doc)
+	}
 
-	// 5. Inject experimental.clash_api (stripping external_ui*) and merge experimental.cache_file.
 	if err := injectSidecarExperimental(doc, sourceKind, clashAPIAddr, opts.ClashAPISecret, rawDefaultMode, strings.TrimSpace(opts.CacheFilePath)); err != nil {
 		wipeSecrets(extraSecrets)
 		return SidecarCompileResult{}, err
@@ -249,10 +272,7 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		extraSecrets = append(extraSecrets, sec)
 	}
 
-	// 6. Canonicalize and prepend RouteHelm Anti-Loop Direct rules at the top of route.rules and dns.rules,
-	//    and ensure route.default_domain_resolver is set when a dns section exists (required by sing-box 1.14+).
-	bypassCIDRs, bypassDomains := normalizeAntiLoopTargets(opts.DirectBypassIPs, opts.DirectBypassDomains)
-	injectAntiLoopRouteRules(doc, directTag, bypassCIDRs, bypassDomains)
+	injectAntiLoopRouteRules(doc, directTag, bypassCIDRs, bypassDomains, opts)
 	injectAntiLoopDNSRules(doc, bypassDomains)
 	ensureSidecarDefaultDomainResolver(doc)
 
@@ -263,7 +283,6 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 	}
 	finalBytes = append(finalBytes, '\n')
 
-	// Final hard invariant gate: built-in sing-box 1.12+/1.14+ compliance + `sing-box check -c` when installed.
 	scrubFn := func(s string, extras ...string) string {
 		if m != nil {
 			return m.scrubWithExtras(s, extras)
@@ -276,7 +295,7 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		}
 		return out
 	}
-	if _, validOK, validMsg := runSingBoxValidationGate(
+	if _, validOK, validMsg := runCachedSingBoxValidationGate(
 		ctx,
 		finalBytes,
 		false,
@@ -298,6 +317,9 @@ func (m *Manager) CompileForSidecar(ctx context.Context, opts SidecarCompileOpti
 		DirectDomainCount: len(bypassDomains),
 		NodeCount:         nodeCount,
 		ProfileName:       profileName,
+		RemoteRuleSetURLs: remoteRuleSetURLs,
+		TunInterface:      tunInterface,
+		TunStack:          tunStack,
 	}, nil
 }
 
@@ -509,17 +531,145 @@ func readBoundedRegularFile(absPath string, maxBytes int64) ([]byte, error) {
 	return data, nil
 }
 
-func sanitizeSidecarInbounds(doc map[string]any, mixedHost string, mixedPort int) {
-	// Strip ALL existing listener inbounds (tun, redirect, tproxy, mixed, http, socks, direct, etc.)
-	// and emit ONLY the single managed mixed-in inbound to avoid unexpected port conflicts.
-	doc["inbounds"] = []any{
-		map[string]any{
-			"type":        "mixed",
-			"tag":         "mixed-in",
-			"listen":      mixedHost,
-			"listen_port": mixedPort,
-		},
+func resolveTunInterfaceName(targetOS, configured string) string {
+	goos := strings.ToLower(strings.TrimSpace(targetOS))
+	if goos == "" {
+		goos = runtime.GOOS
 	}
+	name := strings.TrimSpace(configured)
+	switch goos {
+	case "windows":
+		if name == "" {
+			return "RouteHelmTun"
+		}
+		return name
+	case "linux":
+		if name == "" {
+			return "rhtun0"
+		}
+		return name
+	case "darwin":
+		if reDarwinUtunInterface.MatchString(name) {
+			return name
+		}
+		return ""
+	default:
+		return name
+	}
+}
+
+func resolveTunStack(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "system", "gvisor", "mixed":
+		return strings.ToLower(strings.TrimSpace(raw))
+	default:
+		return defaultSidecarTunStack
+	}
+}
+
+func buildTunExcludeAddresses(enableIPv6 bool, bypassCIDRs []string) []string {
+	base := []string{
+		"127.0.0.0/8",
+		"169.254.0.0/16",
+		"224.0.0.0/4",
+		"255.255.255.255/32",
+	}
+	if enableIPv6 {
+		base = append(base, "::1/128", "fe80::/10", "ff00::/8")
+	}
+	seen := make(map[string]struct{}, len(base)+len(bypassCIDRs))
+	out := make([]string, 0, len(base)+len(bypassCIDRs))
+	add := func(c string) {
+		trimmed := strings.TrimSpace(c)
+		if trimmed == "" {
+			return
+		}
+		if _, dup := seen[trimmed]; dup {
+			return
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	for _, c := range base {
+		add(c)
+	}
+	for _, c := range bypassCIDRs {
+		add(c)
+	}
+	return out
+}
+
+func buildTunExcludeProcesses(userProcesses []string) []string {
+	defaults := []string{
+		"routehelm.exe",
+		"routehelm",
+		"routehelm-service.exe",
+		"routehelm-service",
+	}
+	seen := make(map[string]struct{}, len(defaults)+len(userProcesses))
+	out := make([]string, 0, len(defaults)+len(userProcesses))
+	add := func(p string) {
+		trimmed := strings.TrimSpace(p)
+		if trimmed == "" {
+			return
+		}
+		key := strings.ToLower(trimmed)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, trimmed)
+	}
+	for _, p := range defaults {
+		add(p)
+	}
+	for _, p := range userProcesses {
+		add(p)
+	}
+	return out
+}
+
+func sanitizeSidecarInbounds(doc map[string]any, mixedHost string, mixedPort int, opts SidecarCompileOptions, bypassCIDRs []string) (string, string) {
+	mixedIn := map[string]any{
+		"type":        "mixed",
+		"tag":         "mixed-in",
+		"listen":      mixedHost,
+		"listen_port": mixedPort,
+	}
+	if !opts.TunEnabled {
+		doc["inbounds"] = []any{mixedIn}
+		return "", ""
+	}
+
+	tunStack := resolveTunStack(opts.TunStack)
+	tunMTU := opts.TunMTU
+	if tunMTU <= 0 {
+		tunMTU = defaultSidecarTunMTU
+	}
+	tunAddr := strings.TrimSpace(opts.TunAddress)
+	if tunAddr == "" {
+		tunAddr = defaultSidecarTunAddr
+	}
+	addresses := []string{tunAddr}
+	if opts.TunEnableIPv6 {
+		addresses = append(addresses, defaultSidecarTunAddrV6)
+	}
+	tunIface := resolveTunInterfaceName(opts.TargetOS, opts.TunInterfaceName)
+	tunIn := map[string]any{
+		"type":                  "tun",
+		"tag":                   "tun-in",
+		"address":               addresses,
+		"mtu":                   tunMTU,
+		"auto_route":            opts.TunAutoRoute,
+		"strict_route":          opts.TunStrictRoute,
+		"stack":                 tunStack,
+		"route_exclude_address": buildTunExcludeAddresses(opts.TunEnableIPv6, bypassCIDRs),
+	}
+	if tunIface != "" {
+		tunIn["interface_name"] = tunIface
+	}
+	doc["inbounds"] = []any{mixedIn, tunIn}
+	return tunIface, tunStack
 }
 
 func ensureDirectOutbound(doc map[string]any) string {
@@ -567,41 +717,75 @@ func stripDirectDetours(v any, directTag string) {
 	}
 }
 
-func sanitizeSidecarRuleSets(doc map[string]any, mirrorURL string) {
+func sanitizeSidecarRuleSets(doc map[string]any, mirrorURL, ruleSetCacheDir string) []string {
 	routeObj, ok := doc["route"].(map[string]any)
 	if !ok || routeObj == nil {
-		return
+		return nil
 	}
 	ruleSets, ok := routeObj["rule_set"].([]any)
 	if !ok {
-		return
+		return nil
 	}
 	hasRemote := false
+	seenURLs := make(map[string]struct{})
+	var remoteURLs []string
 	for _, item := range ruleSets {
 		rs, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		// Strip legacy download_detour in Sidecar configs: eliminates sing-box 1.14 deprecation warning
-		// and prevents cold-start bootstrap deadlock when an untested/dead proxy node blocks router init.
 		delete(rs, "download_detour")
 		if strings.EqualFold(strings.TrimSpace(strFromAny(rs["type"])), "remote") {
-			hasRemote = true
-			// Clear any per-ruleset proxy http_client override so remote .srs fetches use route.default_http_client directly.
 			delete(rs, "http_client")
-			if mirrorURL != "" {
-				if rawURL := strings.TrimSpace(strFromAny(rs["url"])); rawURL != "" {
-					rs["url"] = rewriteSidecarRuleSetMirrorURL(rawURL, mirrorURL)
+			origURL := strings.TrimSpace(strFromAny(rs["url"]))
+			if origURL != "" {
+				if _, dup := seenURLs[origURL]; !dup {
+					seenURLs[origURL] = struct{}{}
+					remoteURLs = append(remoteURLs, origURL)
 				}
+				if ruleSetCacheDir != "" {
+					if localPath, _, cached := proxy.LookupCachedRuleSet(ruleSetCacheDir, origURL); cached {
+						format := strings.TrimSpace(strFromAny(rs["format"]))
+						if format == "" {
+							format = "binary"
+						}
+						rs["type"] = "local"
+						rs["format"] = format
+						rs["path"] = localPath
+						delete(rs, "url")
+						delete(rs, "update_interval")
+						continue
+					}
+				}
+			}
+			hasRemote = true
+			if mirrorURL != "" && origURL != "" {
+				rs["url"] = rewriteSidecarRuleSetMirrorURL(origURL, mirrorURL)
 			}
 		}
 	}
 	if hasRemote {
-		// sing-box 1.14+ requires an explicit direct http_client + route.default_http_client;
-		// otherwise it falls back to an implicit HTTP client using route.final (proxy outbound),
-		// emitting a deprecation warning and deadlocking cold start if the default node is unreachable.
 		routeObj["default_http_client"] = ensureDirectHTTPClient(doc)
 		doc["route"] = routeObj
+	}
+	return remoteURLs
+}
+
+func ensureTunDNSSection(doc map[string]any) {
+	dnsObj, _ := doc["dns"].(map[string]any)
+	if dnsObj != nil {
+		if servers, ok := dnsObj["servers"].([]any); ok && len(servers) > 0 {
+			return
+		}
+	}
+	doc["dns"] = map[string]any{
+		"servers": []any{
+			map[string]any{
+				"type": "local",
+				"tag":  "dns_direct",
+			},
+		},
+		"final": "dns_direct",
 	}
 }
 
@@ -917,33 +1101,59 @@ func normalizeAntiLoopTargets(rawIPs, rawDomains []string) (cidrs []string, doma
 	return cidrs, domains
 }
 
-func injectAntiLoopRouteRules(doc map[string]any, directTag string, bypassCIDRs, bypassDomains []string) {
+func injectAntiLoopRouteRules(doc map[string]any, directTag string, bypassCIDRs, bypassDomains []string, opts SidecarCompileOptions) {
 	routeObj, _ := doc["route"].(map[string]any)
 	if routeObj == nil {
 		routeObj = map[string]any{
 			"final": directTag,
 		}
 	}
-	// Sidecar is strictly Mixed-only (TUN inbounds are stripped). Keeping auto_detect_interface:true
-	// binds sockets off the OS routing table on hosts with active TUN/VPN/Tailscale interfaces and hangs DNS.
-	delete(routeObj, "auto_detect_interface")
+	if opts.TunEnabled {
+		routeObj["auto_detect_interface"] = true
+	} else {
+		delete(routeObj, "auto_detect_interface")
+	}
 
 	existingRules, _ := routeObj["rules"].([]any)
 	prefixEnd := 0
+	hasSniff := false
+	hasHijackDNS := false
 	for prefixEnd < len(existingRules) {
 		rule, ok := existingRules[prefixEnd].(map[string]any)
 		if !ok {
 			break
 		}
 		act := strings.ToLower(strings.TrimSpace(strFromAny(rule["action"])))
-		if act == "sniff" || act == "hijack-dns" {
+		if act == "sniff" {
+			hasSniff = true
+			prefixEnd++
+			continue
+		}
+		if act == "hijack-dns" {
+			hasHijackDNS = true
 			prefixEnd++
 			continue
 		}
 		break
 	}
 
-	antiLoopRules := make([]any, 0, 3)
+	var tunPrefix []any
+	if opts.TunEnabled {
+		if !hasSniff {
+			tunPrefix = append(tunPrefix, map[string]any{"action": "sniff"})
+		}
+		if !hasHijackDNS {
+			tunPrefix = append(tunPrefix, map[string]any{"protocol": "dns", "action": "hijack-dns"})
+		}
+	}
+
+	antiLoopRules := make([]any, 0, 4)
+	if opts.TunEnabled {
+		antiLoopRules = append(antiLoopRules, map[string]any{
+			"process_name": buildTunExcludeProcesses(opts.TunExcludeProcesses),
+			"outbound":     directTag,
+		})
+	}
 	if len(bypassCIDRs) > 0 {
 		antiLoopRules = append(antiLoopRules, map[string]any{
 			"ip_cidr":  bypassCIDRs,
@@ -961,8 +1171,9 @@ func injectAntiLoopRouteRules(doc map[string]any, directTag string, bypassCIDRs,
 		"outbound":      directTag,
 	})
 
-	merged := make([]any, 0, len(existingRules)+len(antiLoopRules))
+	merged := make([]any, 0, len(existingRules)+len(tunPrefix)+len(antiLoopRules))
 	merged = append(merged, existingRules[:prefixEnd]...)
+	merged = append(merged, tunPrefix...)
 	merged = append(merged, antiLoopRules...)
 	for _, item := range existingRules[prefixEnd:] {
 		if isPurePrivateDirectRule(item, directTag) {

@@ -25,7 +25,7 @@ func configureSidecarCmd(cmd *exec.Cmd) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.HideWindow = true
-	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NO_WINDOW | windows.CREATE_NEW_PROCESS_GROUP
 }
 
 // attachSidecarLifecycle creates a Windows Job Object with
@@ -71,7 +71,21 @@ func attachSidecarLifecycle(pid int) (procPlatformHandle, error) {
 }
 
 func stopSidecarPlatform(cmd *exec.Cmd, handle procPlatformHandle, doneCh <-chan struct{}, grace time.Duration) error {
-	// Closing/terminating the Job Object kills the child process tree immediately and cleanly.
+	if grace <= 0 {
+		grace = 2 * time.Second
+	}
+	if cmd != nil && cmd.Process != nil && cmd.Process.Pid > 0 {
+		if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(cmd.Process.Pid)); err == nil {
+			select {
+			case <-doneCh:
+				if handle.job != 0 {
+					_ = windows.CloseHandle(handle.job)
+				}
+				return nil
+			case <-time.After(grace):
+			}
+		}
+	}
 	if handle.job != 0 {
 		_ = windows.TerminateJobObject(handle.job, 0)
 		_ = windows.CloseHandle(handle.job)

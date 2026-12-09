@@ -84,6 +84,20 @@ func ParseAndValidateJSON(raw []byte) (Settings, error) {
 	if s.ProbeHub.MonthlyQuotaWarnPct == 0 {
 		s.ProbeHub.MonthlyQuotaWarnPct = 95
 	}
+	s.LocalProxy.TunMode = strings.ToLower(strings.TrimSpace(s.LocalProxy.TunMode))
+	if s.LocalProxy.TunMode == "" || s.LocalProxy.TunMode == "reserved" {
+		s.LocalProxy.TunMode = "disabled"
+	}
+	s.LocalProxy.TunStack = strings.ToLower(strings.TrimSpace(s.LocalProxy.TunStack))
+	if s.LocalProxy.TunStack == "" {
+		s.LocalProxy.TunStack = DefaultTunStack
+	}
+	s.LocalProxy.TunInterfaceName = strings.TrimSpace(s.LocalProxy.TunInterfaceName)
+	s.LocalProxy.TunAddress = strings.TrimSpace(s.LocalProxy.TunAddress)
+	if s.LocalProxy.TunAddress == "" {
+		s.LocalProxy.TunAddress = DefaultTunAddress
+	}
+	s.LocalProxy.TunExcludeProcesses = normalizeStringList(s.LocalProxy.TunExcludeProcesses)
 	if err := ValidateSettings(s); err != nil {
 		return Settings{}, err
 	}
@@ -407,9 +421,33 @@ func validateLocalProxySettings(lp LocalProxySettings) error {
 		return &ValidationError{Path: "localProxy.lastMode", Code: "invalid_enum", Message: "lastMode must be rule, global, or direct"}
 	}
 	switch strings.ToLower(strings.TrimSpace(lp.TunMode)) {
-	case "disabled", "reserved":
+	case "disabled", "enabled":
 	default:
-		return &ValidationError{Path: "localProxy.tunMode", Code: "invalid_enum", Message: "tunMode must be disabled or reserved"}
+		return &ValidationError{Path: "localProxy.tunMode", Code: "invalid_enum", Message: "tunMode must be disabled or enabled"}
+	}
+	switch strings.ToLower(strings.TrimSpace(lp.TunStack)) {
+	case "", "mixed", "system", "gvisor":
+	default:
+		return &ValidationError{Path: "localProxy.tunStack", Code: "invalid_enum", Message: "tunStack must be mixed, system, or gvisor"}
+	}
+	if lp.TunMTU != 0 && (lp.TunMTU < 1280 || lp.TunMTU > 65535) {
+		return &ValidationError{Path: "localProxy.tunMtu", Code: "out_of_range", Message: "tunMtu must be 0 or between 1280 and 65535"}
+	}
+	if iface := strings.TrimSpace(lp.TunInterfaceName); iface != "" {
+		if len(iface) > 64 || strings.ContainsAny(iface, " \t\r\n\x00/\\") {
+			return &ValidationError{Path: "localProxy.tunInterfaceName", Code: "invalid_value", Message: "tunInterfaceName must be <= 64 chars without whitespace or path separators"}
+		}
+	}
+	if addr := strings.TrimSpace(lp.TunAddress); addr != "" {
+		if _, err := netip.ParsePrefix(addr); err != nil {
+			return &ValidationError{Path: "localProxy.tunAddress", Code: "invalid_cidr", Message: "tunAddress must be a valid CIDR prefix (e.g. 172.19.0.1/30)"}
+		}
+	}
+	for i, proc := range lp.TunExcludeProcesses {
+		p := strings.TrimSpace(proc)
+		if p == "" || len(p) > 256 || strings.ContainsAny(p, "\r\n\x00") {
+			return &ValidationError{Path: fmt.Sprintf("localProxy.tunExcludeProcesses[%d]", i), Code: "invalid_value", Message: "tunExcludeProcesses entries must be non-empty strings <= 256 chars without control characters"}
+		}
 	}
 	switch strings.ToLower(strings.TrimSpace(lp.ActiveSourceKind)) {
 	case "subscription_profile", "external_file":

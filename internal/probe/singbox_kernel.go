@@ -287,10 +287,20 @@ func ResolveSingBoxBinary(dataDir, customPath string) (binPath, source string) {
 	managedSingBoxReleaseMu.RUnlock()
 	if exeFn != nil {
 		if exePath, err := exeFn(); err == nil && strings.TrimSpace(exePath) != "" {
-			bundled := filepath.Join(filepath.Dir(exePath), "bin", singBoxBinaryName())
-			if isSafeExistingLocalBinary(bundled) {
-				return bundled, "bundled"
+			exeDir := filepath.Dir(exePath)
+			for _, bundled := range []string{
+				filepath.Join(exeDir, "bin", singBoxBinaryName()),
+				filepath.Join(exeDir, "..", "lib", "routehelm", "bin", singBoxBinaryName()),
+			} {
+				if isSafeExistingLocalBinary(bundled) {
+					return bundled, "bundled"
+				}
 			}
+		}
+	}
+	if runtime.GOOS == "linux" {
+		if sysBundled := "/usr/local/lib/routehelm/bin/sing-box"; isSafeExistingLocalBinary(sysBundled) {
+			return sysBundled, "bundled"
 		}
 	}
 	if p, err := exec.LookPath("sing-box"); err == nil && strings.TrimSpace(p) != "" {
@@ -575,6 +585,9 @@ func DownloadManagedSingBoxWithOptions(ctx context.Context, opts DownloadManaged
 	}
 	keepTmp = true
 	storeSingBoxBinaryMetadataCache(dstPath, ver, binSHA)
+	if runtime.GOOS == "windows" && (baseURL == "" || hasWintunOverrideForTest()) {
+		_ = EnsureWintunDLL(ctx, filepath.Dir(dstPath), opts.MirrorURL)
+	}
 
 	return ManagedSingBoxInfo{
 		Installed:    true,

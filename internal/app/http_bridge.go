@@ -27,6 +27,7 @@ import (
 	"routehelm/internal/netsec"
 	"routehelm/internal/probe"
 	"routehelm/internal/proxy"
+	"routehelm/internal/proxyservice"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
@@ -808,6 +809,15 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
 		}
 		res, rev, err := deps.ProxySvc.setSystemProxyWithRev(in.Enabled)
+		return wrapWithRev(res, rev, err)
+	case "ProxyService.SetTunMode":
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+			return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+		}
+		res, rev, err := deps.ProxySvc.setTunModeWithRev(in.Enabled)
 		return wrapWithRev(res, rev, err)
 	case "ProxyService.SelectProfile":
 		var in struct {
@@ -2360,6 +2370,21 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 	case "ProxyService.ClearKernelCache":
 		err := deps.ProxySvc.ClearKernelCache()
 		return wrapRes(map[string]bool{"ok": err == nil}, err)
+	case "ProxyService.GetCoreServiceStatus":
+		res, err := deps.ProxySvc.GetCoreServiceStatus()
+		return wrapRes(res, err)
+	case "ProxyService.InstallCoreService":
+		res, err := deps.ProxySvc.InstallCoreService()
+		return wrapRes(res, err)
+	case "ProxyService.UninstallCoreService":
+		res, err := deps.ProxySvc.UninstallCoreService()
+		return wrapRes(res, err)
+	case "ProxyService.RestartCoreService":
+		res, err := deps.ProxySvc.RestartCoreService()
+		return wrapRes(res, err)
+	case "ProxyService.WarmupRuleSetCache":
+		res, err := deps.ProxySvc.WarmupRuleSetCache()
+		return wrapRes(res, err)
 	case "ProxyService.PickLocalFile":
 		var in struct {
 			Title string `json:"title"`
@@ -2520,6 +2545,18 @@ func wrapRes(deps *Deps, res any, err error) (any, int, *rpcError) {
 	}
 	if errors.Is(err, proxy.ErrInvalidProfilePath) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_profile_path", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxy.ErrTunPrivilegeRequired) {
+		return nil, http.StatusForbidden, &rpcError{Code: "tun_privilege_required", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxyservice.ErrElevationCanceled) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "elevation_canceled", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxyservice.ErrServiceBinaryNotFound) {
+		return nil, http.StatusNotFound, &rpcError{Code: "service_binary_not_found", Message: scrub(err.Error())}
+	}
+	if errors.Is(err, proxyservice.ErrUnsupportedPlatform) {
+		return nil, http.StatusBadRequest, &rpcError{Code: "unsupported_platform", Message: scrub(err.Error())}
 	}
 	if errors.Is(err, proxy.ErrInvalidSTUNServer) {
 		return nil, http.StatusBadRequest, &rpcError{Code: "invalid_request", Message: scrub(err.Error())}

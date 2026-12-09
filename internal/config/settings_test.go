@@ -534,7 +534,12 @@ func TestLocalProxyLegacyUpgradeAndValidation(t *testing.T) {
 		{"port_zero", func(c *LocalProxySettings) { c.MixedPort = 0 }},
 		{"port_high", func(c *LocalProxySettings) { c.MixedPort = 70000 }},
 		{"bad_mode", func(c *LocalProxySettings) { c.LastMode = "turbo" }},
-		{"bad_tun", func(c *LocalProxySettings) { c.TunMode = "enabled" }},
+		{"bad_tun", func(c *LocalProxySettings) { c.TunMode = "turbo" }},
+		{"bad_tun_stack", func(c *LocalProxySettings) { c.TunStack = "kernel" }},
+		{"bad_tun_mtu_low", func(c *LocalProxySettings) { c.TunMTU = 500 }},
+		{"bad_tun_mtu_high", func(c *LocalProxySettings) { c.TunMTU = 70000 }},
+		{"bad_tun_addr", func(c *LocalProxySettings) { c.TunAddress = "not-a-cidr" }},
+		{"bad_tun_iface", func(c *LocalProxySettings) { c.TunInterfaceName = "bad iface" }},
 		{"bad_source", func(c *LocalProxySettings) { c.ActiveSourceKind = "magic" }},
 		{"unc_bin", func(c *LocalProxySettings) { c.CustomBinPath = `\\server\share\sing-box.exe` }},
 		{"cred_mirror", func(c *LocalProxySettings) { c.MirrorURL = "https://user:pass@mirror.example.com" }},
@@ -549,5 +554,58 @@ func TestLocalProxyLegacyUpgradeAndValidation(t *testing.T) {
 				t.Fatalf("expected ValidateSettings to fail for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestLocalProxyTunSettingsCompatAndDefaults(t *testing.T) {
+	s := DefaultSettings()
+	rawMap, err := structToMap(s)
+	if err != nil {
+		t.Fatalf("structToMap: %v", err)
+	}
+	lpMap := rawMap["localProxy"].(map[string]any)
+	lpMap["tunMode"] = "reserved"
+	delete(lpMap, "tunStack")
+	delete(lpMap, "tunMtu")
+	delete(lpMap, "tunStrictRoute")
+	delete(lpMap, "tunAutoRoute")
+	delete(lpMap, "tunAddress")
+	delete(lpMap, "tunServiceMode")
+
+	rawBytes, err := json.Marshal(rawMap)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	parsed, err := ParseAndValidateJSON(rawBytes)
+	if err != nil {
+		t.Fatalf("ParseAndValidateJSON legacy reserved tunMode: %v", err)
+	}
+	lp := parsed.LocalProxy
+	if lp.TunMode != "disabled" {
+		t.Fatalf("expected legacy reserved tunMode to normalize to disabled, got %q", lp.TunMode)
+	}
+	if lp.TunStack != "mixed" || lp.TunMTU != 9000 || lp.TunStrictRoute || !lp.TunAutoRoute || lp.TunAddress != "172.19.0.1/30" || !lp.TunServiceMode {
+		t.Fatalf("unexpected TUN defaults: %+v", lp)
+	}
+
+	mgr, err := NewManager(filepath.Join(t.TempDir(), "settings.json"))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	nextLP := mgr.Get().LocalProxy
+	nextLP.TunMode = "enabled"
+	nextLP.TunStack = "gvisor"
+	nextLP.TunMTU = 1500
+	nextLP.TunStrictRoute = true
+	nextLP.TunInterfaceName = "RouteHelmTun"
+	nextLP.TunAddress = "172.19.0.1/30"
+	nextLP.TunEnableIPv6 = true
+	nextLP.TunExcludeProcesses = []string{"  steam.exe ", "steam.exe", "discord.exe"}
+	updated, _, err := mgr.UpdateLocalProxyWithRev(nextLP)
+	if err != nil {
+		t.Fatalf("UpdateLocalProxyWithRev valid TUN: %v", err)
+	}
+	if updated.LocalProxy.TunMode != "enabled" || updated.LocalProxy.TunStack != "gvisor" || len(updated.LocalProxy.TunExcludeProcesses) != 2 {
+		t.Fatalf("unexpected updated TUN settings: %+v", updated.LocalProxy)
 	}
 }

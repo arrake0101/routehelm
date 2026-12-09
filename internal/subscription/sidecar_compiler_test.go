@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"routehelm/internal/probe"
+	"routehelm/internal/proxy"
 	"routehelm/internal/subscription"
 )
 
@@ -1214,4 +1215,210 @@ func TestCompileForSidecarClashModeAlignment(t *testing.T) {
 			t.Fatalf("expected default_mode omitted when unmatched and empty, got %v", v)
 		}
 	})
+}
+
+func TestCompileForSidecarTunAndRuleSetCacheAndValidationCache(t *testing.T) {
+	h := newSubHarness(t)
+	ctx := context.Background()
+
+	countFile := filepath.Join(t.TempDir(), "check-count.txt")
+	counterSrcDir := t.TempDir()
+	counterSrc := fmt.Sprintf(`package main
+import (
+	"fmt"
+	"os"
+)
+func main() {
+	if len(os.Args) >= 4 && os.Args[1] == "check" && os.Args[2] == "-c" {
+		f, _ := os.OpenFile(%q, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if f != nil {
+			_, _ = f.WriteString("1\n")
+			_ = f.Close()
+		}
+		return
+	}
+	if len(os.Args) >= 2 && os.Args[1] == "version" {
+		fmt.Println("sing-box version 1.14.3")
+	}
+}
+`, countFile)
+	counterGo := filepath.Join(counterSrcDir, "main.go")
+	_ = os.WriteFile(counterGo, []byte(counterSrc), 0o600)
+	binName := "sing-box"
+	if runtime.GOOS == "windows" {
+		binName = "sing-box.exe"
+	}
+	counterBin := filepath.Join(counterSrcDir, binName)
+	if out, berr := exec.Command("go", "build", "-o", counterBin, counterGo).CombinedOutput(); berr != nil {
+		t.Fatalf("build counter sing-box: %v\n%s", berr, string(out))
+	}
+
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", "")
+	t.Setenv("PATH", t.TempDir())
+
+	extPath := filepath.Join(t.TempDir(), "minimal-tun-ext.json")
+	extCfg := `{
+  "outbounds": [
+    {"type": "direct", "tag": "Direct"}
+  ],
+  "route": {
+    "rule_set": [
+      {"type": "remote", "tag": "geoip-cn", "format": "binary", "url": "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs"},
+      {"type": "remote", "tag": "geosite-cn", "format": "binary", "url": "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geosite@rule-set/geosite-cn.srs"}
+    ],
+    "rules": [
+      {"rule_set": ["geoip-cn"], "outbound": "Direct"}
+    ],
+    "final": "Direct"
+  }
+}`
+	if err := os.WriteFile(extPath, []byte(extCfg), 0o600); err != nil {
+		t.Fatalf("write ext: %v", err)
+	}
+
+	cacheDir := t.TempDir()
+	cachedURL := "https://testingcf.jsdelivr.net/gh/SagerNet/sing-geoip@rule-set/geoip-cn.srs"
+	rsDir := proxy.RuleSetCacheDir(cacheDir)
+	if err := os.MkdirAll(rsDir, 0o700); err != nil {
+		t.Fatalf("mkdir rulesets: %v", err)
+	}
+	cachedFile := filepath.Join(rsDir, proxy.RuleSetCacheKey(cachedURL)+".srs")
+	if err := os.WriteFile(cachedFile, []byte("SRS-DATA"), 0o600); err != nil {
+		t.Fatalf("write cached srs: %v", err)
+	}
+
+	resWin, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:          "external_file",
+		ExternalFilePath:    extPath,
+		MixedPort:           7897,
+		ClashAPIAddr:        "127.0.0.1:19190",
+		RuleSetCacheDir:     cacheDir,
+		DirectBypassIPs:     []string{"203.0.113.42"},
+		TunEnabled:          true,
+		TunStack:            "mixed",
+		TunMTU:              9000,
+		TunStrictRoute:      false,
+		TunAutoRoute:        true,
+		TunAddress:          "172.19.0.1/30",
+		TunExcludeProcesses: []string{"steam.exe"},
+		TargetOS:            "windows",
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar TUN windows: %v", err)
+	}
+	if resWin.TunInterface != "RouteHelmTun" || resWin.TunStack != "mixed" {
+		t.Fatalf("unexpected TUN metadata: iface=%q stack=%q", resWin.TunInterface, resWin.TunStack)
+	}
+	if len(resWin.RemoteRuleSetURLs) != 2 {
+		t.Fatalf("expected 2 RemoteRuleSetURLs, got %v", resWin.RemoteRuleSetURLs)
+	}
+
+	var doc map[string]any
+	if err := json.Unmarshal(resWin.ConfigJSON, &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	inbs := doc["inbounds"].([]any)
+	if len(inbs) != 2 {
+		t.Fatalf("expected mixed-in + tun-in (2 inbounds), got %d", len(inbs))
+	}
+	tunIn := inbs[1].(map[string]any)
+	if tunIn["type"] != "tun" || tunIn["tag"] != "tun-in" || tunIn["interface_name"] != "RouteHelmTun" || tunIn["strict_route"] != false {
+		t.Fatalf("unexpected tun-in: %+v", tunIn)
+	}
+	exclRaw, _ := json.Marshal(tunIn["route_exclude_address"])
+	for _, want := range []string{"127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32", "203.0.113.42/32"} {
+		if !strings.Contains(string(exclRaw), want) {
+			t.Fatalf("expected %s in route_exclude_address: %s", want, string(exclRaw))
+		}
+	}
+
+	routeObj := doc["route"].(map[string]any)
+	if routeObj["auto_detect_interface"] != true {
+		t.Fatalf("expected route.auto_detect_interface=true for TUN")
+	}
+	rules := routeObj["rules"].([]any)
+	if len(rules) < 4 {
+		t.Fatalf("expected sniff + hijack-dns + process_name + antiloop rules, got %d", len(rules))
+	}
+	if rules[0].(map[string]any)["action"] != "sniff" || rules[1].(map[string]any)["action"] != "hijack-dns" {
+		t.Fatalf("expected sniff & hijack-dns prepended, got %+v %+v", rules[0], rules[1])
+	}
+	procRuleRaw, _ := json.Marshal(rules[2])
+	for _, procName := range []string{"routehelm.exe", "routehelm-service.exe", "steam.exe"} {
+		if !strings.Contains(string(procRuleRaw), procName) {
+			t.Fatalf("expected %s in process_name bypass rule: %s", procName, string(procRuleRaw))
+		}
+	}
+
+	dnsObj, ok := doc["dns"].(map[string]any)
+	if !ok || len(dnsObj["servers"].([]any)) == 0 {
+		t.Fatalf("expected synthesized sing-box 1.14 typed dns section when omitted")
+	}
+	if routeObj["default_domain_resolver"] == nil {
+		t.Fatalf("expected route.default_domain_resolver to be populated")
+	}
+
+	rsList := routeObj["rule_set"].([]any)
+	rs0 := rsList[0].(map[string]any)
+	rs1 := rsList[1].(map[string]any)
+	if rs0["type"] != "local" || rs0["path"] != cachedFile {
+		t.Fatalf("expected cached geoip-cn rewritten to local path %q, got %+v", cachedFile, rs0)
+	}
+	if rs1["type"] != "remote" {
+		t.Fatalf("expected uncached geosite-cn to remain remote, got %+v", rs1)
+	}
+
+	resDarwinAuto, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:       "external_file",
+		ExternalFilePath: extPath,
+		TunEnabled:       true,
+		TunAutoRoute:     true,
+		TunInterfaceName: "RouteHelmTun",
+		TargetOS:         "darwin",
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar darwin: %v", err)
+	}
+	var docDarwin map[string]any
+	_ = json.Unmarshal(resDarwinAuto.ConfigJSON, &docDarwin)
+	darwinTun := docDarwin["inbounds"].([]any)[1].(map[string]any)
+	if _, hasIface := darwinTun["interface_name"]; hasIface {
+		t.Fatalf("darwin must omit non-utun interface_name, got %v", darwinTun["interface_name"])
+	}
+
+	resLinux, err := h.mgr.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+		SourceKind:       "external_file",
+		ExternalFilePath: extPath,
+		TunEnabled:       true,
+		TunAutoRoute:     true,
+		TargetOS:         "linux",
+	})
+	if err != nil {
+		t.Fatalf("CompileForSidecar linux: %v", err)
+	}
+	if resLinux.TunInterface != "rhtun0" {
+		t.Fatalf("expected linux default TunInterface=rhtun0, got %q", resLinux.TunInterface)
+	}
+
+	optsCache := subscription.SidecarCompileOptions{
+		SourceKind:        "external_file",
+		ExternalFilePath:  extPath,
+		MixedPort:         7897,
+		ClashAPIAddr:      "127.0.0.1:19191",
+		CustomSingBoxPath: counterBin,
+	}
+	if _, err := h.mgr.CompileForSidecar(ctx, optsCache); err != nil {
+		t.Fatalf("first CompileForSidecar with checker: %v", err)
+	}
+	if _, err := h.mgr.CompileForSidecar(ctx, optsCache); err != nil {
+		t.Fatalf("second CompileForSidecar with checker: %v", err)
+	}
+	rawCounts, err := os.ReadFile(countFile)
+	if err != nil {
+		t.Fatalf("read count file: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawCounts)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected validation gate cache to skip second sing-box check subprocess (want 1 invocation, got %d)", len(lines))
+	}
 }

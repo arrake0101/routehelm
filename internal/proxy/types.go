@@ -39,9 +39,10 @@ const (
 	MinAutoUpdateIntervalMinutes     = 15
 )
 
-// TUN mode values (Phase 2 reserved).
+// TUN mode values.
 const (
 	TunModeDisabled = "disabled"
+	TunModeEnabled  = "enabled"
 	TunModeReserved = "reserved"
 )
 
@@ -66,8 +67,9 @@ var (
 	ErrKernelMissing      = errors.New("sing-box kernel binary is not installed")
 	ErrNotRunning         = errors.New("proxy sidecar is not running")
 	ErrAlreadyRunning     = errors.New("proxy sidecar is already running")
-	ErrInvalidMode        = errors.New("invalid proxy routing mode")
-	ErrInvalidProfilePath = errors.New("invalid external proxy profile path")
+	ErrInvalidMode          = errors.New("invalid proxy routing mode")
+	ErrInvalidProfilePath   = errors.New("invalid external proxy profile path")
+	ErrTunPrivilegeRequired = errors.New("administrator privileges or RouteHelm Core Service required for TUN mode")
 )
 
 // PortInUseError reports a pre-flight TCP bind conflict before spawning sing-box.
@@ -109,9 +111,18 @@ type ProxyRuntimeStatus struct {
 	MixedListen         string   `json:"mixedListen"`
 	MixedPort           int      `json:"mixedPort"`
 	AllowLAN            bool     `json:"allowLan"`
-	SystemProxyEnabled  bool     `json:"systemProxyEnabled"`
-	SysProxyGuardActive bool     `json:"sysProxyGuardActive"`
-	TunMode             string   `json:"tunMode"`
+	SystemProxyEnabled              bool     `json:"systemProxyEnabled"`
+	SysProxyGuardActive             bool     `json:"sysProxyGuardActive"`
+	TunEnabled                      bool     `json:"tunEnabled"`
+	TunMode                         string   `json:"tunMode"`
+	TunStack                        string   `json:"tunStack,omitempty"`
+	TunInterface                    string   `json:"tunInterface,omitempty"`
+	ServiceInstalled                bool     `json:"serviceInstalled"`
+	ServiceRunning                  bool     `json:"serviceRunning"`
+	ServiceVersion                  string   `json:"serviceVersion,omitempty"`
+	RunningViaService               bool     `json:"runningViaService"`
+	StartupMs                       int64    `json:"startupMs,omitempty"`
+	CachedRuleSets                  int      `json:"cachedRuleSets"`
 	ActiveSourceKind                string   `json:"activeSourceKind"`
 	ActiveProfileID                 string   `json:"activeProfileId"`
 	ActiveProfileName               string   `json:"activeProfileName"`

@@ -46,22 +46,36 @@ type Settings struct {
 	LocalProxy LocalProxySettings `json:"localProxy"`
 }
 
-const DefaultLocalProxyBypassList = "localhost;127.*;10.*;172.16.*;192.168.*;[::1];<local>"
+const (
+	DefaultLocalProxyBypassList = "localhost;127.*;10.*;172.16.*;192.168.*;[::1];<local>"
+	DefaultTunStack             = "mixed"
+	DefaultTunMTU               = 9000
+	DefaultTunAddress           = "172.19.0.1/30"
+)
 
 type LocalProxySettings struct {
-	MixedHost        string `json:"mixedHost"`
-	MixedPort        int    `json:"mixedPort"`
-	AllowLAN         bool   `json:"allowLan"`
-	AutoRestore      bool   `json:"autoRestore"`
-	LastRunning      bool   `json:"lastRunning"`
-	LastSystemProxy  bool   `json:"lastSystemProxy"`
-	LastMode         string `json:"lastMode"`
-	BypassList       string `json:"bypassList"`
-	CustomBinPath    string `json:"customBinPath"`
-	MirrorURL        string `json:"mirrorUrl"`
-	TunMode          string `json:"tunMode"`
-	ActiveSourceKind string `json:"activeSourceKind"`
-	ActiveProfileID  string `json:"activeProfileId"`
+	MixedHost           string   `json:"mixedHost"`
+	MixedPort           int      `json:"mixedPort"`
+	AllowLAN            bool     `json:"allowLan"`
+	AutoRestore         bool     `json:"autoRestore"`
+	LastRunning         bool     `json:"lastRunning"`
+	LastSystemProxy     bool     `json:"lastSystemProxy"`
+	LastMode            string   `json:"lastMode"`
+	BypassList          string   `json:"bypassList"`
+	CustomBinPath       string   `json:"customBinPath"`
+	MirrorURL           string   `json:"mirrorUrl"`
+	TunMode             string   `json:"tunMode"`
+	TunStack            string   `json:"tunStack"`
+	TunMTU              int      `json:"tunMtu"`
+	TunStrictRoute      bool     `json:"tunStrictRoute"`
+	TunAutoRoute        bool     `json:"tunAutoRoute"`
+	TunInterfaceName    string   `json:"tunInterfaceName"`
+	TunAddress          string   `json:"tunAddress"`
+	TunEnableIPv6       bool     `json:"tunEnableIpv6"`
+	TunServiceMode      bool     `json:"tunServiceMode"`
+	TunExcludeProcesses []string `json:"tunExcludeProcesses,omitempty"`
+	ActiveSourceKind    string   `json:"activeSourceKind"`
+	ActiveProfileID     string   `json:"activeProfileId"`
 }
 
 func DefaultLocalProxySettings() LocalProxySettings {
@@ -77,6 +91,14 @@ func DefaultLocalProxySettings() LocalProxySettings {
 		CustomBinPath:    "",
 		MirrorURL:        "",
 		TunMode:          "disabled",
+		TunStack:         DefaultTunStack,
+		TunMTU:           DefaultTunMTU,
+		TunStrictRoute:   false,
+		TunAutoRoute:     true,
+		TunInterfaceName: "",
+		TunAddress:       DefaultTunAddress,
+		TunEnableIPv6:    false,
+		TunServiceMode:   true,
 		ActiveSourceKind: "subscription_profile",
 		ActiveProfileID:  "",
 	}
@@ -758,9 +780,19 @@ func (m *Manager) UpdateLocalProxyWithRev(cfg LocalProxySettings) (Settings, uin
 	cfg.CustomBinPath = strings.TrimSpace(cfg.CustomBinPath)
 	cfg.MirrorURL = strings.TrimSpace(cfg.MirrorURL)
 	cfg.TunMode = strings.ToLower(strings.TrimSpace(cfg.TunMode))
-	if cfg.TunMode == "" {
+	if cfg.TunMode == "" || cfg.TunMode == "reserved" {
 		cfg.TunMode = "disabled"
 	}
+	cfg.TunStack = strings.ToLower(strings.TrimSpace(cfg.TunStack))
+	if cfg.TunStack == "" {
+		cfg.TunStack = DefaultTunStack
+	}
+	cfg.TunInterfaceName = strings.TrimSpace(cfg.TunInterfaceName)
+	cfg.TunAddress = strings.TrimSpace(cfg.TunAddress)
+	if cfg.TunAddress == "" {
+		cfg.TunAddress = DefaultTunAddress
+	}
+	cfg.TunExcludeProcesses = normalizeStringList(cfg.TunExcludeProcesses)
 	cfg.ActiveSourceKind = strings.ToLower(strings.TrimSpace(cfg.ActiveSourceKind))
 	if cfg.ActiveSourceKind == "" {
 		cfg.ActiveSourceKind = "subscription_profile"

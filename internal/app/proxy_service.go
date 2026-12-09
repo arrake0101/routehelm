@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"routehelm/internal/config"
 	"routehelm/internal/probe"
 	"routehelm/internal/proxy"
+	"routehelm/internal/proxyservice"
 	"routehelm/internal/store"
 	"routehelm/internal/subscription"
 	"routehelm/internal/vault"
@@ -33,6 +35,7 @@ const (
 
 	antiLoopReloadDebounce = 1500 * time.Millisecond
 	antiLoopCacheTTL       = 2 * time.Second
+	coreServiceStatusTTL   = 3 * time.Second
 	proxyStartRPCTimeout   = 35 * time.Second
 	remoteProfileTimeout   = 35 * time.Second
 )
@@ -63,6 +66,7 @@ type ProxyStartRequest struct {
 	ProfileID   string `json:"profileId,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	SystemProxy *bool  `json:"systemProxy,omitempty"`
+	TunEnabled  *bool  `json:"tunEnabled,omitempty"`
 }
 
 // ProxyImportExternalRequest matches ProxyImportExternalInput in proxy-types.ts.
@@ -126,6 +130,11 @@ type ProxyService struct {
 	cachedAntiLoop      antiLoopSnapshot
 	cachedAntiLoopAt    time.Time
 	cachedAntiLoopValid bool
+
+	svcStatusMu          sync.Mutex
+	cachedSvcStatus      proxyservice.ServiceStatus
+	cachedSvcStatusAt    time.Time
+	cachedSvcStatusValid bool
 }
 
 func NewProxyService(deps *Deps) *ProxyService {
@@ -202,8 +211,10 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 	}
 
 	return proxy.NewManager(proxy.ManagerConfig{
-		DataDir:  dataDir,
-		CacheDir: cacheDir,
+		DataDir:           dataDir,
+		CacheDir:          cacheDir,
+		CoreServiceClient: d.CoreService,
+		EnsureWintunFunc:  probe.EnsureWintunDLL,
 		ResolveKernelFunc: func(customPath string) proxy.KernelInfo {
 			cp := strings.TrimSpace(customPath)
 			if cp == "" && d.Config != nil {
@@ -260,6 +271,11 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 				}
 			}
 
+			ruleSetCacheDir := strings.TrimSpace(req.RuleSetCacheDir)
+			if ruleSetCacheDir == "" {
+				ruleSetCacheDir = cacheDir
+			}
+
 			compiled, err := d.Subscription.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
 				SourceKind:          req.SourceKind,
 				ProfileID:           req.ProfileID,
@@ -273,10 +289,20 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 				ClashAPISecret:      req.ClashAPISecret,
 				DefaultMode:         req.DefaultMode,
 				CacheFilePath:       cacheFilePath,
+				RuleSetCacheDir:     ruleSetCacheDir,
 				MirrorURL:           mirrorURL,
 				DirectBypassIPs:     anti.RawIPs,
 				DirectBypassDomains: anti.RawDomains,
 				CustomSingBoxPath:   customBin,
+				TunEnabled:          req.TunEnabled,
+				TunStack:            req.TunStack,
+				TunMTU:              req.TunMTU,
+				TunStrictRoute:      req.TunStrictRoute,
+				TunAutoRoute:        req.TunAutoRoute,
+				TunInterfaceName:    req.TunInterfaceName,
+				TunAddress:          req.TunAddress,
+				TunEnableIPv6:       req.TunEnableIPv6,
+				TunExcludeProcesses: req.TunExcludeProcesses,
 			})
 			if err != nil {
 				return proxy.CompileResult{}, err
@@ -293,6 +319,9 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 				AntiLoopDomains:     anti.Domains,
 				DirectTag:           compiled.DirectTag,
 				ProfileName:         compiled.ProfileName,
+				RemoteRuleSetURLs:   compiled.RemoteRuleSetURLs,
+				TunInterface:        compiled.TunInterface,
+				TunStack:            compiled.TunStack,
 			}, nil
 		},
 		ScrubFunc: func(s string) string {
@@ -539,6 +568,56 @@ func (s *ProxyService) effectiveDataDir() string {
 	return strings.TrimSpace(s.deps.Paths.HomeDir)
 }
 
+func (s *ProxyService) effectiveCacheDir() string {
+	if s == nil || s.deps == nil {
+		return ""
+	}
+	if c := strings.TrimSpace(s.deps.Paths.CacheDir); c != "" {
+		return c
+	}
+	if h := strings.TrimSpace(s.deps.Paths.HomeDir); h != "" {
+		return filepath.Join(h, "cache")
+	}
+	return ""
+}
+
+func (s *ProxyService) coreServiceClient() *proxyservice.Client {
+	if s != nil && s.deps != nil && s.deps.CoreService != nil {
+		return s.deps.CoreService
+	}
+	return proxyservice.NewClient(s.effectiveDataDir())
+}
+
+func (s *ProxyService) invalidateCoreServiceStatusCache() {
+	if s == nil {
+		return
+	}
+	s.svcStatusMu.Lock()
+	s.cachedSvcStatusValid = false
+	s.svcStatusMu.Unlock()
+}
+
+func (s *ProxyService) getCachedCoreServiceStatus(ctx context.Context) proxyservice.ServiceStatus {
+	if s == nil {
+		return proxyservice.ServiceStatus{}
+	}
+	s.svcStatusMu.Lock()
+	if s.cachedSvcStatusValid && time.Since(s.cachedSvcStatusAt) < coreServiceStatusTTL {
+		st := s.cachedSvcStatus
+		s.svcStatusMu.Unlock()
+		return st
+	}
+	s.svcStatusMu.Unlock()
+
+	st := s.coreServiceClient().Status(ctx)
+	s.svcStatusMu.Lock()
+	s.cachedSvcStatus = st
+	s.cachedSvcStatusAt = time.Now()
+	s.cachedSvcStatusValid = true
+	s.svcStatusMu.Unlock()
+	return st
+}
+
 func enforceLocalProxyMixedHost(mixedHost string, allowLAN bool) string {
 	host := strings.TrimSpace(mixedHost)
 	if !allowLAN {
@@ -622,14 +701,27 @@ func (s *ProxyService) enrichStatus(ctx context.Context, base proxy.ProxyRuntime
 			base.Mode = lp.LastMode
 		}
 		if lp.TunMode != "" {
-			base.TunMode = lp.TunMode
+			if strings.EqualFold(lp.TunMode, proxy.TunModeReserved) {
+				base.TunMode = proxy.TunModeDisabled
+			} else {
+				base.TunMode = lp.TunMode
+			}
 		}
+		base.TunEnabled = false
+		base.TunStack = lp.TunStack
+		base.TunInterface = lp.TunInterfaceName
 		if lp.ActiveSourceKind != "" {
 			base.ActiveSourceKind = lp.ActiveSourceKind
 		}
 		base.ActiveProfileID = lp.ActiveProfileID
 		base.ActiveProfileName = s.resolveProfileDisplayName(ctx, lp.ActiveSourceKind, lp.ActiveProfileID)
 	}
+
+	base.CachedRuleSets = proxy.CountCachedRuleSets(s.effectiveCacheDir())
+	svcSt := s.getCachedCoreServiceStatus(ctx)
+	base.ServiceInstalled = svcSt.Installed
+	base.ServiceRunning = svcSt.Running
+	base.ServiceVersion = svcSt.Version
 
 	// Enrich built-in SubscriptionProfile snapshot version & auto-update metadata (SFW-style decoupled status).
 	effSourceKind := strings.ToLower(strings.TrimSpace(base.ActiveSourceKind))
@@ -823,17 +915,32 @@ func (s *ProxyService) buildStartOptions(ctx context.Context, req ProxyStartRequ
 	if mixedPort <= 0 {
 		mixedPort = proxy.DefaultMixedPort
 	}
+	tunEnabled := strings.EqualFold(strings.TrimSpace(lp.TunMode), proxy.TunModeEnabled)
+	if req.TunEnabled != nil {
+		tunEnabled = *req.TunEnabled
+	}
 	return proxy.StartOptions{
-		SourceKind:        sourceKind,
-		ProfileID:         profileID,
-		ExternalFilePath:  extPath,
-		MixedListenHost:   mixedHost,
-		MixedPort:         mixedPort,
-		AllowLAN:          lp.AllowLAN,
-		Mode:              normMode,
-		EnableSystemProxy: enableSysProxy,
-		SystemProxyBypass: lp.BypassList,
-		CustomBinPath:     lp.CustomBinPath,
+		SourceKind:          sourceKind,
+		ProfileID:           profileID,
+		ExternalFilePath:    extPath,
+		MixedListenHost:     mixedHost,
+		MixedPort:           mixedPort,
+		AllowLAN:            lp.AllowLAN,
+		Mode:                normMode,
+		EnableSystemProxy:   enableSysProxy,
+		SystemProxyBypass:   lp.BypassList,
+		CustomBinPath:       lp.CustomBinPath,
+		MirrorURL:           lp.MirrorURL,
+		TunEnabled:          tunEnabled,
+		TunStack:            lp.TunStack,
+		TunMTU:              lp.TunMTU,
+		TunStrictRoute:      lp.TunStrictRoute,
+		TunAutoRoute:        lp.TunAutoRoute,
+		TunInterfaceName:    lp.TunInterfaceName,
+		TunAddress:          lp.TunAddress,
+		TunEnableIPv6:       lp.TunEnableIPv6,
+		TunServiceMode:      lp.TunServiceMode,
+		TunExcludeProcesses: append([]string(nil), lp.TunExcludeProcesses...),
 	}, lp, nil
 }
 
@@ -884,6 +991,13 @@ func (s *ProxyService) startWithContext(ctx context.Context, req ProxyStartReque
 		lp.LastRunning = true
 		lp.LastMode = persistableConfigMode(st.Mode, lp.LastMode)
 		lp.LastSystemProxy = st.SystemProxyEnabled
+		if req.TunEnabled != nil {
+			if *req.TunEnabled {
+				lp.TunMode = proxy.TunModeEnabled
+			} else {
+				lp.TunMode = proxy.TunModeDisabled
+			}
+		}
 	})
 
 	enriched := s.enrichStatus(ctx, st)
@@ -1008,6 +1122,13 @@ func (s *ProxyService) reloadWithRequest(ctx context.Context, overrideReq ProxyS
 		lp.LastRunning = st.Running
 		lp.LastMode = persistableConfigMode(st.Mode, lp.LastMode)
 		lp.LastSystemProxy = st.SystemProxyEnabled
+		if overrideReq.TunEnabled != nil {
+			if *overrideReq.TunEnabled {
+				lp.TunMode = proxy.TunModeEnabled
+			} else {
+				lp.TunMode = proxy.TunModeDisabled
+			}
+		}
 	})
 
 	return s.enrichStatus(ctx, st), rev, nil
@@ -1127,6 +1248,148 @@ func (s *ProxyService) setSystemProxyWithRev(enabled bool) (ProxyRuntimeStatusDT
 		cur.LastSystemProxy = enabled
 	})
 	return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), rev, nil
+}
+
+// SetTunMode enables or disables TUN mode, hot-reloading the active sidecar when running.
+func (s *ProxyService) SetTunMode(enabled bool) (ProxyRuntimeStatusDTO, error) {
+	st, _, err := s.setTunModeWithRev(enabled)
+	return st, err
+}
+
+func (s *ProxyService) setTunModeWithRev(enabled bool) (ProxyRuntimeStatusDTO, uint64, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
+	}
+	targetMode := proxy.TunModeDisabled
+	if enabled {
+		targetMode = proxy.TunModeEnabled
+	}
+
+	if s.deps.Proxy.IsRunning() {
+		ctx, cancel := s.opContext(proxyStartRPCTimeout)
+		defer cancel()
+		return s.reloadWithRequest(ctx, ProxyStartRequest{TunEnabled: &enabled}, false)
+	}
+
+	_, rev, err := s.patchLocalProxyLocked(func(cur *config.LocalProxySettings) {
+		cur.TunMode = targetMode
+	})
+	if err != nil {
+		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), rev, s.deps.scrubErr(err)
+	}
+	enriched := s.enrichStatus(context.Background(), s.deps.Proxy.Status())
+	s.deps.Emit(proxy.EventProxyStatus, enriched)
+	return enriched, rev, nil
+}
+
+// GetCoreServiceStatus inspects OS registration and IPC health of routehelm-service.
+func (s *ProxyService) GetCoreServiceStatus() (proxyservice.ServiceStatus, error) {
+	ctx, cancel := s.opContext(5 * time.Second)
+	defer cancel()
+	st := s.coreServiceClient().Status(ctx)
+	s.svcStatusMu.Lock()
+	s.cachedSvcStatus = st
+	s.cachedSvcStatusAt = time.Now()
+	s.cachedSvcStatusValid = true
+	s.svcStatusMu.Unlock()
+	return st, nil
+}
+
+// InstallCoreService installs and starts routehelm-service using OS privilege elevation.
+func (s *ProxyService) InstallCoreService() (proxyservice.ServiceStatus, error) {
+	ctx, cancel := s.opContext(60 * time.Second)
+	defer cancel()
+	st, err := s.coreServiceClient().Install(ctx)
+	s.invalidateCoreServiceStatusCache()
+	if s.deps != nil && s.deps.Proxy != nil {
+		s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(ctx, s.deps.Proxy.Status()))
+	}
+	if err == nil && s.deps != nil && s.deps.Logs != nil {
+		s.deps.Logs.Publish(CategorySystem, "info", "proxy.service", "Installed and started RouteHelm Core Service", map[string]any{
+			"version": st.Version,
+		})
+	}
+	return st, s.deps.scrubErr(err)
+}
+
+// UninstallCoreService stops any service-managed proxy and uninstalls routehelm-service.
+func (s *ProxyService) UninstallCoreService() (proxyservice.ServiceStatus, error) {
+	ctx, cancel := s.opContext(60 * time.Second)
+	defer cancel()
+	if s.deps != nil && s.deps.Proxy != nil && s.deps.Proxy.Status().RunningViaService {
+		_, _ = s.deps.Proxy.Stop(ctx)
+	}
+	st, err := s.coreServiceClient().Uninstall(ctx)
+	s.invalidateCoreServiceStatusCache()
+	if s.deps != nil && s.deps.Proxy != nil {
+		s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(ctx, s.deps.Proxy.Status()))
+	}
+	if err == nil && s.deps != nil && s.deps.Logs != nil {
+		s.deps.Logs.Publish(CategorySystem, "info", "proxy.service", "Uninstalled RouteHelm Core Service", nil)
+	}
+	return st, s.deps.scrubErr(err)
+}
+
+// RestartCoreService restarts the installed routehelm-service daemon.
+func (s *ProxyService) RestartCoreService() (proxyservice.ServiceStatus, error) {
+	ctx, cancel := s.opContext(60 * time.Second)
+	defer cancel()
+	st, err := s.coreServiceClient().Restart(ctx)
+	s.invalidateCoreServiceStatusCache()
+	if s.deps != nil && s.deps.Proxy != nil {
+		s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(ctx, s.deps.Proxy.Status()))
+	}
+	return st, s.deps.scrubErr(err)
+}
+
+// WarmupRuleSetCache pre-fetches uncached or stale remote .srs rule-sets for the active profile.
+func (s *ProxyService) WarmupRuleSetCache() (int, error) {
+	if s == nil || s.deps == nil || s.deps.Proxy == nil {
+		return 0, errors.New("proxy runtime unavailable")
+	}
+	ctx, cancel := s.opContext(60 * time.Second)
+	defer cancel()
+
+	lp := s.localProxySettings()
+	urls := s.deps.Proxy.LastRemoteRuleSetURLs()
+	if len(urls) == 0 && s.deps.Subscription != nil {
+		if opts, _, err := s.buildStartOptions(ctx, ProxyStartRequest{}); err == nil {
+			if compiled, cerr := s.deps.Subscription.CompileForSidecar(ctx, subscription.SidecarCompileOptions{
+				SourceKind:        opts.SourceKind,
+				ProfileID:         opts.ProfileID,
+				ExternalFilePath:  opts.ExternalFilePath,
+				MixedListenHost:   opts.MixedListenHost,
+				MixedPort:         opts.MixedPort,
+				AllowLAN:          opts.AllowLAN,
+				MirrorURL:         lp.MirrorURL,
+				CustomSingBoxPath: lp.CustomBinPath,
+			}); cerr == nil {
+				urls = compiled.RemoteRuleSetURLs
+			}
+		}
+	}
+	if len(urls) == 0 {
+		return 0, nil
+	}
+
+	proxyAddr := ""
+	st := s.deps.Proxy.Status()
+	if st.Running && st.MixedPort > 0 {
+		host := proxy.DefaultMixedHost
+		if h, _, err := net.SplitHostPort(st.MixedListen); err == nil && strings.TrimSpace(h) != "" {
+			host = h
+		}
+		if dialServer, _, _, err := proxy.NormalizeSysProxyServer(host, st.MixedPort); err == nil {
+			proxyAddr = dialServer
+		}
+	}
+
+	updated, errs := proxy.WarmupRuleSetCache(ctx, s.effectiveCacheDir(), urls, lp.MirrorURL, proxyAddr)
+	s.deps.Emit(proxy.EventProxyStatus, s.enrichStatus(ctx, s.deps.Proxy.Status()))
+	if len(errs) > 0 && updated == 0 {
+		return 0, s.deps.scrubErr(errs[0])
+	}
+	return updated, nil
 }
 
 func (s *ProxyService) validateProfileExists(ctx context.Context, kind, pid string) error {
@@ -2026,13 +2289,18 @@ func (s *ProxyService) saveSettingsWithRev(in config.LocalProxySettings) (config
 		if strings.TrimSpace(next.TunMode) == "" {
 			next.TunMode = cur.TunMode
 		}
+		if strings.TrimSpace(next.TunStack) == "" {
+			next.TunStack = cur.TunStack
+		}
+		if strings.TrimSpace(next.TunAddress) == "" {
+			next.TunAddress = cur.TunAddress
+		}
 		if strings.TrimSpace(next.ActiveSourceKind) == "" {
 			next.ActiveSourceKind = cur.ActiveSourceKind
 		}
 		if strings.TrimSpace(next.ActiveProfileID) == "" && strings.EqualFold(strings.TrimSpace(next.ActiveSourceKind), strings.TrimSpace(cur.ActiveSourceKind)) {
 			next.ActiveProfileID = cur.ActiveProfileID
 		}
-		// Enforce loopback listen host whenever AllowLAN is false.
 		if !next.AllowLAN {
 			next.MixedHost = enforceLocalProxyMixedHost(next.MixedHost, false)
 		}
@@ -2052,7 +2320,17 @@ func (s *ProxyService) saveSettingsWithRev(in config.LocalProxySettings) (config
 			prev.CustomBinPath != saved.CustomBinPath ||
 			prev.ActiveSourceKind != saved.ActiveSourceKind ||
 			prev.ActiveProfileID != saved.ActiveProfileID ||
-			prev.MirrorURL != saved.MirrorURL
+			prev.MirrorURL != saved.MirrorURL ||
+			prev.TunMode != saved.TunMode ||
+			prev.TunStack != saved.TunStack ||
+			prev.TunMTU != saved.TunMTU ||
+			prev.TunStrictRoute != saved.TunStrictRoute ||
+			prev.TunAutoRoute != saved.TunAutoRoute ||
+			prev.TunInterfaceName != saved.TunInterfaceName ||
+			prev.TunAddress != saved.TunAddress ||
+			prev.TunEnableIPv6 != saved.TunEnableIPv6 ||
+			prev.TunServiceMode != saved.TunServiceMode ||
+			!slices.Equal(prev.TunExcludeProcesses, saved.TunExcludeProcesses)
 
 		if s.deps.Proxy.IsRunning() {
 			if inboundChanged {
@@ -2083,7 +2361,7 @@ func (s *ProxyService) OnSettingsUpdated(prev, next config.Settings) {
 		s.invalidateAntiLoopCache()
 		s.scheduleAntiLoopReload()
 	}
-	if prev.LocalProxy == next.LocalProxy || s.deps.Proxy == nil {
+	if reflect.DeepEqual(prev.LocalProxy, next.LocalProxy) || s.deps.Proxy == nil {
 		return
 	}
 	if prev.LocalProxy.CustomBinPath != next.LocalProxy.CustomBinPath {
@@ -2099,7 +2377,17 @@ func (s *ProxyService) OnSettingsUpdated(prev, next config.Settings) {
 		prev.LocalProxy.CustomBinPath != next.LocalProxy.CustomBinPath ||
 		prev.LocalProxy.ActiveSourceKind != next.LocalProxy.ActiveSourceKind ||
 		prev.LocalProxy.ActiveProfileID != next.LocalProxy.ActiveProfileID ||
-		prev.LocalProxy.MirrorURL != next.LocalProxy.MirrorURL
+		prev.LocalProxy.MirrorURL != next.LocalProxy.MirrorURL ||
+		prev.LocalProxy.TunMode != next.LocalProxy.TunMode ||
+		prev.LocalProxy.TunStack != next.LocalProxy.TunStack ||
+		prev.LocalProxy.TunMTU != next.LocalProxy.TunMTU ||
+		prev.LocalProxy.TunStrictRoute != next.LocalProxy.TunStrictRoute ||
+		prev.LocalProxy.TunAutoRoute != next.LocalProxy.TunAutoRoute ||
+		prev.LocalProxy.TunInterfaceName != next.LocalProxy.TunInterfaceName ||
+		prev.LocalProxy.TunAddress != next.LocalProxy.TunAddress ||
+		prev.LocalProxy.TunEnableIPv6 != next.LocalProxy.TunEnableIPv6 ||
+		prev.LocalProxy.TunServiceMode != next.LocalProxy.TunServiceMode ||
+		!slices.Equal(prev.LocalProxy.TunExcludeProcesses, next.LocalProxy.TunExcludeProcesses)
 
 	if inboundChanged {
 		s.deps.goBackground(func(bgCtx context.Context) {
