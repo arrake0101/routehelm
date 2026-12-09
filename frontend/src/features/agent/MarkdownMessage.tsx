@@ -1,18 +1,3 @@
-import {
-  createHighlighterCore,
-  type HighlighterCore,
-  type LanguageRegistration,
-  type ThemedToken,
-} from '@shikijs/core';
-import { createJavaScriptRegexEngine } from '@shikijs/engine-javascript';
-import langDiff from '@shikijs/langs/diff';
-import langDocker from '@shikijs/langs/docker';
-import langIni from '@shikijs/langs/ini';
-import langJson from '@shikijs/langs/json';
-import langBash from '@shikijs/langs/shellscript';
-import langToml from '@shikijs/langs/toml';
-import langYaml from '@shikijs/langs/yaml';
-import themeGithubDarkDefault from '@shikijs/themes/github-dark-default';
 import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react';
 import type * as React from 'react';
 import {
@@ -36,6 +21,7 @@ import {
 import { Button, CodeBlock, CodeBlockCode, CodeBlockGroup } from '@/components/ui';
 import { openExternalURL } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import type { OpsThemedToken } from '@/lib/ops-highlighter';
 
 export interface MarkdownMessageProps {
   text: string;
@@ -43,7 +29,6 @@ export interface MarkdownMessageProps {
   isStreaming?: boolean;
 }
 
-const SHIKI_THEME_NAME = 'github-dark-default';
 const STREAM_HIGHLIGHT_THROTTLE_MS = 150;
 
 const OPS_LANG_ALIASES: Record<string, string> = {
@@ -82,101 +67,33 @@ const OPS_LANG_ALIASES: Record<string, string> = {
   cts: 'cts',
 };
 
-type LazyLangModule = { default: LanguageRegistration | LanguageRegistration[] };
-type LazyLangLoader = () => Promise<LazyLangModule>;
+type OpsTokenizerFn = (code: string, rawLang: string) => OpsThemedToken[][] | null;
 
-const LAZY_LANG_LOADERS: Record<string, LazyLangLoader> = {
-  nginx: () => import('@shikijs/langs/nginx') as Promise<LazyLangModule>,
-  go: () => import('@shikijs/langs/go') as Promise<LazyLangModule>,
-  python: () => import('@shikijs/langs/python') as Promise<LazyLangModule>,
-  sql: () => import('@shikijs/langs/sql') as Promise<LazyLangModule>,
-  markdown: () => import('@shikijs/langs/markdown') as Promise<LazyLangModule>,
-  javascript: () => import('@shikijs/langs/javascript') as Promise<LazyLangModule>,
-  typescript: () => import('@shikijs/langs/typescript') as Promise<LazyLangModule>,
-};
-
-const ALIAS_TO_LAZY_BUNDLE: Record<string, string> = {
-  nginx: 'nginx',
-  go: 'go',
-  python: 'python',
-  py: 'python',
-  sql: 'sql',
-  markdown: 'markdown',
-  md: 'markdown',
-  javascript: 'javascript',
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  typescript: 'typescript',
-  ts: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-};
-
-let cachedOpsHighlighter: HighlighterCore | null = null;
-let highlighterInitPromise: Promise<HighlighterCore | null> | null = null;
-let highlighterInitFailed = false;
+let cachedOpsTokenizer: OpsTokenizerFn | null = null;
+let opsTokenizerPromise: Promise<OpsTokenizerFn | null> | null = null;
+let opsTokenizerFailed = false;
 const loadedLazyBundles = new Set<string>();
-const pendingLazyBundleLoads = new Map<string, Promise<boolean>>();
 
-function getOrCreateOpsHighlighter(): Promise<HighlighterCore | null> {
-  if (cachedOpsHighlighter) return Promise.resolve(cachedOpsHighlighter);
-  if (highlighterInitFailed) return Promise.resolve(null);
-  if (!highlighterInitPromise) {
-    highlighterInitPromise = createHighlighterCore({
-      themes: [themeGithubDarkDefault],
-      // Only the 7 lightweight core Ops grammars (~72 KB total, zero transitive c/lua bloat) load eagerly
-      langs: [langBash, langJson, langYaml, langToml, langIni, langDocker, langDiff],
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
-    })
-      .then((hl) => {
-        cachedOpsHighlighter = hl;
-        return hl;
+function loadOpsHighlighter(): Promise<OpsTokenizerFn | null> {
+  if (cachedOpsTokenizer) return Promise.resolve(cachedOpsTokenizer);
+  if (opsTokenizerFailed) return Promise.resolve(null);
+  if (!opsTokenizerPromise) {
+    opsTokenizerPromise = import('@/lib/ops-highlighter')
+      .then((mod) => {
+        cachedOpsTokenizer = mod.tokenizeOpsCode;
+        loadedLazyBundles.add('ops-highlighter');
+        return cachedOpsTokenizer;
       })
       .catch(() => {
-        highlighterInitFailed = true;
-        highlighterInitPromise = null;
+        opsTokenizerFailed = true;
+        opsTokenizerPromise = null;
         return null;
       });
   }
-  return highlighterInitPromise;
+  return opsTokenizerPromise;
 }
 
-async function ensureOpsHighlighterForLang(lang: string): Promise<HighlighterCore | null> {
-  const hl = await getOrCreateOpsHighlighter();
-  if (!hl) return null;
-  const lazyBundle = ALIAS_TO_LAZY_BUNDLE[lang];
-  if (!lazyBundle || loadedLazyBundles.has(lazyBundle)) {
-    return hl;
-  }
-  const loader = LAZY_LANG_LOADERS[lazyBundle];
-  if (!loader) return hl;
-  let loadPromise = pendingLazyBundleLoads.get(lazyBundle);
-  if (!loadPromise) {
-    loadPromise = loader()
-      .then(async (mod) => {
-        const reg = mod.default;
-        await hl.loadLanguage(reg);
-        loadedLazyBundles.add(lazyBundle);
-        return true;
-      })
-      .catch(() => false)
-      .finally(() => {
-        pendingLazyBundleLoads.delete(lazyBundle);
-      });
-    pendingLazyBundleLoads.set(lazyBundle, loadPromise);
-  }
-  const ok = await loadPromise;
-  return ok ? hl : null;
-}
-
-function isLangReadySync(lang: string): boolean {
-  if (!cachedOpsHighlighter) return false;
-  const lazyBundle = ALIAS_TO_LAZY_BUNDLE[lang];
-  return !lazyBundle || loadedLazyBundles.has(lazyBundle);
-}
-
-export function resolveOpsShikiLang(rawLang: string): string | null {
+export function resolveOpsLang(rawLang: string): string | null {
   const normalized = rawLang.trim().toLowerCase();
   if (!normalized || normalized === 'text' || normalized === 'plaintext' || normalized === 'txt') {
     return null;
@@ -184,46 +101,50 @@ export function resolveOpsShikiLang(rawLang: string): string | null {
   return OPS_LANG_ALIASES[normalized] ?? null;
 }
 
-const SHIKI_CACHE_LIMIT = 64;
-const shikiTokenCache = new Map<string, ThemedToken[][]>();
+/** Backwards-compatible alias preserved for existing callers and regression tests. */
+export const resolveOpsShikiLang = resolveOpsLang;
+
+const HIGHLIGHT_CACHE_LIMIT = 64;
+const opsTokenCache = new Map<string, OpsThemedToken[][]>();
 
 /** Exposed for Wave 27 regression tests verifying streaming prefixes never pollute the LRU cache. */
-export function getShikiCacheStats(): { size: number; loadedLazyBundles: string[] } {
+export function getOpsHighlightCacheStats(): { size: number; loadedLazyBundles: string[] } {
   return {
-    size: shikiTokenCache.size,
+    size: opsTokenCache.size,
     loadedLazyBundles: Array.from(loadedLazyBundles),
   };
 }
 
+/** Backwards-compatible alias preserved for existing callers and regression tests. */
+export const getShikiCacheStats = getOpsHighlightCacheStats;
+
 function runCodeToTokens(
-  hl: HighlighterCore,
+  tokenizer: OpsTokenizerFn,
   code: string,
   lang: string,
   cacheResult: boolean,
-): ThemedToken[][] | null {
+): OpsThemedToken[][] | null {
   const cacheKey = `${lang}\0${code}`;
-  const cached = shikiTokenCache.get(cacheKey);
+  const cached = opsTokenCache.get(cacheKey);
   if (cached) {
     // Refresh LRU position
-    shikiTokenCache.delete(cacheKey);
-    shikiTokenCache.set(cacheKey, cached);
+    opsTokenCache.delete(cacheKey);
+    opsTokenCache.set(cacheKey, cached);
     return cached;
   }
   try {
-    const result = hl.codeToTokens(code, {
-      lang,
-      theme: SHIKI_THEME_NAME,
-    });
+    const tokens = tokenizer(code, lang);
+    if (!tokens) return null;
     if (cacheResult) {
-      if (shikiTokenCache.size >= SHIKI_CACHE_LIMIT) {
-        const oldestKey = shikiTokenCache.keys().next().value;
+      if (opsTokenCache.size >= HIGHLIGHT_CACHE_LIMIT) {
+        const oldestKey = opsTokenCache.keys().next().value;
         if (oldestKey !== undefined) {
-          shikiTokenCache.delete(oldestKey);
+          opsTokenCache.delete(oldestKey);
         }
       }
-      shikiTokenCache.set(cacheKey, result.tokens);
+      opsTokenCache.set(cacheKey, tokens);
     }
-    return result.tokens;
+    return tokens;
   } catch {
     return null;
   }
@@ -233,18 +154,18 @@ function tryHighlightOpsCodeSync(
   code: string,
   rawLang: string,
   cacheResult: boolean,
-): ThemedToken[][] | null {
-  const lang = resolveOpsShikiLang(rawLang);
+): OpsThemedToken[][] | null {
+  const lang = resolveOpsLang(rawLang);
   if (!lang || !code) return null;
   const cacheKey = `${lang}\0${code}`;
-  const cached = shikiTokenCache.get(cacheKey);
+  const cached = opsTokenCache.get(cacheKey);
   if (cached) {
-    shikiTokenCache.delete(cacheKey);
-    shikiTokenCache.set(cacheKey, cached);
+    opsTokenCache.delete(cacheKey);
+    opsTokenCache.set(cacheKey, cached);
     return cached;
   }
-  if (!cachedOpsHighlighter || !isLangReadySync(lang)) return null;
-  return runCodeToTokens(cachedOpsHighlighter, code, lang, cacheResult);
+  if (!cachedOpsTokenizer) return null;
+  return runCodeToTokens(cachedOpsTokenizer, code, lang, cacheResult);
 }
 
 /**
@@ -298,10 +219,10 @@ const MarkdownStreamingContext = createContext<boolean>(false);
 interface HighlightedTokenSnapshot {
   code: string;
   lang: string;
-  tokens: ThemedToken[][];
+  tokens: OpsThemedToken[][];
 }
 
-const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
+const CopyableOpsCodeBlock = memo(function CopyableOpsCodeBlock({
   lang,
   code,
   locale,
@@ -360,9 +281,9 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
         return;
       }
 
-      void ensureOpsHighlighterForLang(resolvedLang).then((hl) => {
-        if (cancelled || !hl) return;
-        const toks = runCodeToTokens(hl, normalizedCode, resolvedLang, cacheResult);
+      void loadOpsHighlighter().then((tokenizer) => {
+        if (cancelled || !tokenizer) return;
+        const toks = runCodeToTokens(tokenizer, normalizedCode, resolvedLang, cacheResult);
         if (!cancelled && toks) {
           lastHighlightAtRef.current = Date.now();
           setHighlighted({ code: normalizedCode, lang, tokens: toks });
@@ -458,7 +379,7 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
     <CodeBlock
       data-testid="agent-md-code-block"
       data-language={safeLang}
-      data-highlighted={activeTokens ? 'shiki' : 'plain'}
+      data-highlighted={activeTokens ? 'ops' : 'plain'}
     >
       <CodeBlockGroup>
         <span className="mono truncate text-[10.5px] text-[var(--rh-term-fg)]/75">
@@ -1033,7 +954,7 @@ function MarkdownMessageImpl({
       if (isBlock) {
         const langMatch = className?.match(/language-([A-Za-z0-9_+-]+)/);
         const lang = langMatch?.[1] || 'text';
-        return <CopyableShikiCodeBlock lang={lang} code={codeText} locale={locale} />;
+        return <CopyableOpsCodeBlock lang={lang} code={codeText} locale={locale} />;
       }
 
       // Inline code: strict ASCII-only monospace invariant

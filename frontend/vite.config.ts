@@ -1139,22 +1139,6 @@ export default defineConfig({
             return 'vendor-hast';
           }
           if (
-            norm.includes('/@shikijs/core/') ||
-            norm.includes('/@shikijs/engine-javascript/') ||
-            norm.includes('/@shikijs/themes/') ||
-            norm.includes('/@shikijs/vscode-textmate/') ||
-            norm.includes('/@shikijs/primitive/') ||
-            norm.includes('/oniguruma-to-es/') ||
-            norm.includes('/oniguruma-parser/') ||
-            norm.includes('/regex-recursion/') ||
-            norm.includes('/regex/') ||
-            norm.includes('/regex-utilities/') ||
-            /\/@shikijs\/langs\/dist\/(shellscript|json|yaml|toml|ini|diff|docker)\.mjs$/.test(norm)
-          ) {
-            return 'vendor-shiki';
-          }
-          if (norm.includes('/@shikijs/langs/')) return undefined;
-          if (
             norm.includes('/streamdown/') ||
             norm.includes('/remend/') ||
             norm.includes('/remark-') ||

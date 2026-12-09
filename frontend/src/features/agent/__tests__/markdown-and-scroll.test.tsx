@@ -17,6 +17,10 @@ import type { UIMessage } from '@/lib/agent-types';
 import { AgentApi, FlowApi, HostsApi, LogsApi, VaultApi } from '@/lib/bridge';
 import * as i18nModule from '@/lib/i18n';
 import { hasCjk } from '@/lib/i18n';
+import {
+  GITHUB_DARK_DEFAULT_COLORS,
+  tokenizeOpsCode,
+} from '@/lib/ops-highlighter';
 import { defaultSettings } from '@/lib/settings-schema';
 
 function makeAssistantMessage(id: string, text: string): UIMessage {
@@ -65,7 +69,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(codeBlock).toHaveAttribute('data-slot', 'code-block');
     expect(codeBlock).toHaveAttribute('data-language', 'bash');
     await waitFor(() => {
-      expect(codeBlock).toHaveAttribute('data-highlighted', 'shiki');
+      expect(codeBlock).toHaveAttribute('data-highlighted', 'ops');
     });
     expect(codeBlock.className).toContain('bg-[var(--rh-bg-terminal)]');
     expect(codeBlock.querySelector('[data-slot="code-block-group"]')).not.toBeNull();
@@ -131,7 +135,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(container.textContent).toContain('# 香港节点配置');
     expect(container.textContent).toContain('hk-edge-01');
     await waitFor(() => {
-      expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'shiki');
+      expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'ops');
     });
 
     // Pure ASCII inline code still renders as <code>
@@ -852,7 +856,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(codeBlocks).toHaveLength(1);
     expect(codeBlocks[0]).toHaveAttribute('data-language', 'markdown');
     await waitFor(() => {
-      expect(codeBlocks[0]).toHaveAttribute('data-highlighted', 'shiki');
+      expect(codeBlocks[0]).toHaveAttribute('data-highlighted', 'ops');
     });
     expect(codeBlocks[0].textContent).toContain('```bash');
     expect(codeBlocks[0].textContent).toContain('```json');
@@ -963,7 +967,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     ]);
     await waitFor(() => {
       for (const block of codeBlocks) {
-        expect(block).toHaveAttribute('data-highlighted', 'shiki');
+        expect(block).toHaveAttribute('data-highlighted', 'ops');
         expect(block.closest('pre')).toBeNull();
       }
     });
@@ -1070,7 +1074,7 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
       />,
     );
     await waitFor(() => {
-      expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'shiki');
+      expect(screen.getByTestId('agent-md-code-block')).toHaveAttribute('data-highlighted', 'ops');
     });
     expect(getShikiCacheStats().size).toBe(baseSize);
 
@@ -1337,5 +1341,38 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
         expect(attr.name.toLowerCase().startsWith('on')).toBe(false);
       }
     }
+  });
+
+  it('pure-JS ops highlighter covers all 13 language families with exact github-dark-default colors and lossless round-trip', () => {
+    const validColors = new Set<string>(Object.values(GITHUB_DARK_DEFAULT_COLORS));
+    const samples: Array<[string, string]> = [
+      ['bash', '# check\nexport PORT=443\nsing-box check -c "/etc/$PORT/config.json" && echo "ok"'],
+      ['json', '{\n  "host": "jp-tokyo-01",\n  "port": 443,\n  "tls": true\n}'],
+      ['yaml', '# 香港节点配置\nhost: hk-edge-01\nport: 443\nenabled: true\n- item'],
+      ['toml', '[server]\nhost = "127.0.0.1"\nport = 8080\ntls = true'],
+      ['ini', '; service\n[Unit]\nDescription=RouteHelm\nPort=443'],
+      ['dockerfile', 'FROM alpine:3.20\nRUN apk add --no-cache curl\nEXPOSE 443'],
+      ['diff', 'diff --git a/a b/a\n@@ -1,2 +1,2 @@\n-old line\n+new line\n ctx'],
+      ['ts', '/* block\ncomment */\nexport const maxRtt: number = 120;\nconsole.log(`ok`);'],
+      ['js', '// line\nfunction run(x) { return x === "ok" ? 1 : null; }'],
+      ['nginx', 'server {\n  listen 443 ssl;\n  proxy_pass http://$upstream_addr;\n}'],
+      ['python', '@cache\ndef probe(host):\n    """doc"""\n    return True if host else None'],
+      ['markdown', '# Heading\n> Quote\n- Item `code` [docs](https://example.com)\n```sh\necho 1\n```'],
+      ['go', 'package main\nfunc main() {\n\t/* comment */\n\tmsg := `raw`\n\t_ = len(msg)\n}'],
+      ['sql', '-- query\nSELECT id, count(*) FROM hosts WHERE active = TRUE LIMIT 10;'],
+    ];
+
+    for (const [lang, code] of samples) {
+      const lines = tokenizeOpsCode(code, lang);
+      expect(lines, `language ${lang}`).not.toBeNull();
+      const reconstructed = lines!.map((line) => line.map((t) => t.content).join('')).join('\n');
+      expect(reconstructed).toBe(code);
+      const colors = new Set(lines!.flat().map((t) => t.color).filter(Boolean));
+      expect(colors.size, `language ${lang} should emit multiple syntax colors`).toBeGreaterThanOrEqual(2);
+      for (const color of colors) {
+        expect(validColors.has(color!), `unexpected color ${color} in ${lang}`).toBe(true);
+      }
+    }
+    expect(tokenizeOpsCode('plain text', 'text')).toBeNull();
   });
 });
