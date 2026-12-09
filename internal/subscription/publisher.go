@@ -15,12 +15,13 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
@@ -66,7 +67,7 @@ func ValidateRemoteDir(raw string) (string, error) {
 	return clean, nil
 }
 
-var reValidPublicHostname = regexp.MustCompile(`^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
+var reValidPublicHostname = lazyre.Regexp{Pattern: `^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`}
 
 func validatePublicHostPort(rawHost string) error {
 	host := strings.TrimSpace(rawHost)

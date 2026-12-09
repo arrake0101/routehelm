@@ -3,7 +3,8 @@ package vault
 import (
 	"fmt"
 	"net"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,8 +48,8 @@ type AirlockHit struct {
 // AirlockResult holds dual views of an inbound user prompt:
 //   - DisplayText: secrets masked as "••••••••" for UI chat bubbles & SQLite persistence (zero plaintext on disk)
 //   - LLMText:     secrets replaced with deterministic session-scoped Option B semantic placeholders
-//                  ("{{SSH_PASSWORD_1}}", "{{SSH_PRIVATE_KEY_1}}", "{{SECRET_TOKEN_1}}") so the LLM can pass
-//                  them directly to whitelisted vps_create_host / vps_update_host without ever seeing plaintext
+//     ("{{SSH_PASSWORD_1}}", "{{SSH_PRIVATE_KEY_1}}", "{{SECRET_TOKEN_1}}") so the LLM can pass
+//     them directly to whitelisted vps_create_host / vps_update_host without ever seeing plaintext
 //   - Hits:        non-sensitive metadata for pre-send composer preview & suspicious-span confirmation
 type AirlockResult struct {
 	DisplayText   string       `json:"displayText"`
@@ -72,36 +73,32 @@ const (
 )
 
 var (
-	reAirlockFencedCode  = regexp.MustCompile("(?s)```.*?```")
-	reAirlockIPv4        = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`)
-	reAirlockIPv6Cand    = regexp.MustCompile(`(?i)\[?([0-9a-f:]{3,39})\]?`)
-	reAirlockTruncatedPEM = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*\r?\n[A-Za-z0-9+/=\s]{16,}`)
-	reAirlockSSHPassCLI  = regexp.MustCompile(`(?i)\bsshpass\s+-p\s*(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reAirlockKnownAPI   = regexp.MustCompile(`\b(?:sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}|[a-z]{2,4}_sk_[A-Za-z0-9_-]{16,}|ark-[A-Za-z0-9][A-Za-z0-9_-]{15,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|glpat-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{20,}|xox[abposr]-[0-9A-Za-z-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b`)
+	reAirlockFencedCode   = lazyre.Regexp{Pattern: "(?s)```.*?```"}
+	reAirlockIPv4         = lazyre.Regexp{Pattern: `\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`}
+	reAirlockIPv6Cand     = lazyre.Regexp{Pattern: `(?i)\[?([0-9a-f:]{3,39})\]?`}
+	reAirlockTruncatedPEM = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^\r\n]*\r?\n[A-Za-z0-9+/=\s]{16,}`}
+	reAirlockSSHPassCLI   = lazyre.Regexp{Pattern: `(?i)\bsshpass\s+-p\s*(?:"([^"]+)"|'([^']+)'|(\S+))`}
+	reAirlockKnownAPI     = lazyre.Regexp{Pattern: `\b(?:sk-(?:ant-|proj-|or-|svcacct-|admin-)?[A-Za-z0-9_-]{16,}|[a-z]{2,4}_sk_[A-Za-z0-9_-]{16,}|ark-[A-Za-z0-9][A-Za-z0-9_-]{15,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{24,}|glpat-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{20,}|xox[abposr]-[0-9A-Za-z-]{12,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b`}
 
 	// Adapted from yetone/magpie internal/redact (MIT): CJK & English password/key assignments in natural messages.
-	reAirlockCJKPass = regexp.MustCompile(
-		`(?i)(?:root[ \t]*|ssh[ \t]*|登录|初始|默认|服务器|主机|系统|面板|账号)?` +
-			`(?:密码|密碼|口令|私钥密码|密码短语|PIN[ \t]*码|PIN[ \t]*碼|安全码|安全碼)` +
-			`[ \t]*(?:[:：=][ \t]*|(?:(?:修?改|设|設|换|換)[成为為]|(?:更新|重置)[为為]|[为為是])[ \t]*[:：]?[ \t]*|[ \t]+)` +
-			`(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|「([^」\r\n]{4,128})」|“([^”\r\n]{4,128})”|(` + airlockSecretCh + `{4,96}))`,
-	)
-	reAirlockCJKKey = regexp.MustCompile(
-		`(?i)(?:密钥|密鑰|秘钥|秘鑰|私钥|私鑰|金钥|金鑰|访问令牌|令牌|授权码|授權碼)` +
-			`[ \t]*(?:[:：=][ \t]*|(?:(?:修?改|设|設|换|換)[成为為]|(?:更新|重置)[为為]|[为為是])[ \t]*[:：]?[ \t]*|[ \t]+)` +
-			`(?:"([^"\r\n]{6,128})"|'([^'\r\n]{6,128})'|「([^」\r\n]{6,128})」|“([^”\r\n]{6,128})”|(` + airlockSecretCh + `{6,128}))`,
-	)
-	reAirlockEngNamed = regexp.MustCompile(
-		`(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|priv[_-]?key|token)|pass)` +
-			`["']?[ \t]*(?:[:=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|：)[ \t]*` +
-			`(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|「([^」\r\n]{4,128})」|(` + airlockSecretCh + `{4,128}))`,
-	)
+	reAirlockCJKPass = lazyre.Regexp{Pattern: `(?i)(?:root[ \t]*|ssh[ \t]*|登录|初始|默认|服务器|主机|系统|面板|账号)?` +
+		`(?:密码|密碼|口令|私钥密码|密码短语|PIN[ \t]*码|PIN[ \t]*碼|安全码|安全碼)` +
+		`[ \t]*(?:[:：=][ \t]*|(?:(?:修?改|设|設|换|換)[成为為]|(?:更新|重置)[为為]|[为為是])[ \t]*[:：]?[ \t]*|[ \t]+)` +
+		`(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|「([^」\r\n]{4,128})」|“([^”\r\n]{4,128})”|(` + airlockSecretCh + `{4,96}))`}
+
+	reAirlockCJKKey = lazyre.Regexp{Pattern: `(?i)(?:密钥|密鑰|秘钥|秘鑰|私钥|私鑰|金钥|金鑰|访问令牌|令牌|授权码|授權碼)` +
+		`[ \t]*(?:[:：=][ \t]*|(?:(?:修?改|设|設|换|換)[成为為]|(?:更新|重置)[为為]|[为為是])[ \t]*[:：]?[ \t]*|[ \t]+)` +
+		`(?:"([^"\r\n]{6,128})"|'([^'\r\n]{6,128})'|「([^」\r\n]{6,128})」|“([^”\r\n]{6,128})”|(` + airlockSecretCh + `{6,128}))`}
+
+	reAirlockEngNamed = lazyre.Regexp{Pattern: `(?i)\b([A-Za-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|priv[_-]?key|token)|pass)` +
+		`["']?[ \t]*(?:[:=][ \t]*|[为為是][ \t]*[:：]?[ \t]*|：)[ \t]*` +
+		`(?:"([^"\r\n]{4,128})"|'([^'\r\n]{4,128})'|「([^」\r\n]{4,128})」|(` + airlockSecretCh + `{4,128}))`}
 
 	// Bare VPS tuple common in merchant/secondhand pastes:
 	// e.g. "103.214.16.9 22 root Hk9#mP2$vL8q", "2001:db8::1 22 root Hk9#mP2$vL8q", or "103.214.16.9:22:root:Hk9#mP2$vL8q"
-	reAirlockColonTuple     = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:/](\d{1,5}))?[:/](root|ubuntu|debian|alpine|centos|admin|ec2-user)[:/]([^\s:/，。；]{5,96})`)
-	reAirlockSpaceTuple     = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:\s]+(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+([^\s，。；]{5,96})`)
-	reAirlockIPv6SpaceTuple = regexp.MustCompile(`(?i)(?:^|[\s,;(])\[?([0-9a-f:]{3,39})\]?(?:(?::|\s+)(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+([^\s，。；]{5,96})`)
+	reAirlockColonTuple     = lazyre.Regexp{Pattern: `\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:/](\d{1,5}))?[:/](root|ubuntu|debian|alpine|centos|admin|ec2-user)[:/]([^\s:/，。；]{5,96})`}
+	reAirlockSpaceTuple     = lazyre.Regexp{Pattern: `\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:\s]+(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+([^\s，。；]{5,96})`}
+	reAirlockIPv6SpaceTuple = lazyre.Regexp{Pattern: `(?i)(?:^|[\s,;(])\[?([0-9a-f:]{3,39})\]?(?:(?::|\s+)(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+([^\s，。；]{5,96})`}
 
 	airlockShellVerbs = map[string]bool{
 		"systemctl": true, "docker": true, "podman": true, "journalctl": true, "service": true,
@@ -120,13 +117,13 @@ var (
 	}
 
 	// Anti-false-positive patterns adapted from yetone/magpie internal/redact/fieldvalue.go & model.go (MIT).
-	reAirlockVersion   = regexp.MustCompile(`^(?:[~^]|[<>=!~]=?|==)?[vV]?\d+(?:\.\d+)+(?:[-+._]?(?:(?i:alpha|beta|rc|pre|preview|post|dev|canary|next|nightly|snapshot|release|final|ga|stable|build)\d*|[abcmABCM]\d+|\d+))*$`)
-	reAirlockTimestamp = regexp.MustCompile(`^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[Tt ]\d{1,2}(?::\d{1,2}){0,2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?$`)
-	reAirlockLineRef   = regexp.MustCompile(`^L?\d+(?:[-–:]L?\d+)*[.,;:]?$`)
-	reAirlockIdent     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$`)
-	reAirlockNextField = regexp.MustCompile(`^(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_-]*|--?[A-Za-z][A-Za-z0-9_-]*)=[^=]`)
-	reAirlockUUID      = regexp.MustCompile(`^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	reAirlockCountUnit = regexp.MustCompile(`^[ \t]*(?:位|字节|毫秒|秒|分钟|小时|天|月|年|台|个|次|bit|bits|byte|bytes|ms|s|sec|mbps|gbps|gb|gib|tb|tib|mb|mib)\b`)
+	reAirlockVersion   = lazyre.Regexp{Pattern: `^(?:[~^]|[<>=!~]=?|==)?[vV]?\d+(?:\.\d+)+(?:[-+._]?(?:(?i:alpha|beta|rc|pre|preview|post|dev|canary|next|nightly|snapshot|release|final|ga|stable|build)\d*|[abcmABCM]\d+|\d+))*$`}
+	reAirlockTimestamp = lazyre.Regexp{Pattern: `^\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?:[Tt ]\d{1,2}(?::\d{1,2}){0,2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?$`}
+	reAirlockLineRef   = lazyre.Regexp{Pattern: `^L?\d+(?:[-–:]L?\d+)*[.,;:]?$`}
+	reAirlockIdent     = lazyre.Regexp{Pattern: `^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$`}
+	reAirlockNextField = lazyre.Regexp{Pattern: `^(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_-]*|--?[A-Za-z][A-Za-z0-9_-]*)=[^=]`}
+	reAirlockUUID      = lazyre.Regexp{Pattern: `^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`}
+	reAirlockCountUnit = lazyre.Regexp{Pattern: `^[ \t]*(?:位|字节|毫秒|秒|分钟|小时|天|月|年|台|个|次|bit|bits|byte|bytes|ms|s|sec|mbps|gbps|gb|gib|tb|tib|mb|mib)\b`}
 
 	airlockSourceExt = map[string]bool{
 		"go": true, "ts": true, "tsx": true, "js": true, "jsx": true, "py": true, "rs": true,

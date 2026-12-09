@@ -3,7 +3,8 @@ package vault
 import (
 	"bytes"
 	"fmt"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -656,19 +657,19 @@ func hasKnownTokenPrefixBytes(b []byte) bool {
 }
 
 var (
-	reVaultHandle        = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow|ephemeral)/[a-zA-Z0-9._-]+`)
-	reLegacyCred         = regexp.MustCompile(`cred_[a-z]+_[a-f0-9]+`)
-	rePEMBlock           = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reTruncatedPEM       = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`)
-	reSourcePEMBlock     = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reSourceTruncatedPEM = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[A-Za-z0-9+/=\r\n-]{8,}[\s\S]*`)
-	reURLCreds           = regexp.MustCompile(`(?i)((?:https?|socks5h?|ssh|postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?|amqps?|s?ftp)://)([^:/\s@]*)?:([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`)
-	reAuthHeader         = regexp.MustCompile(`(?i)((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic|Token|Digest|ApiKey)\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{6,})`)
-	reCookieHeader       = regexp.MustCompile(`(?i)(\b(?:Set-)?Cookie\s*:\s*)([^\r\n"'{}]+)`)
-	reKnownTokens        = regexp.MustCompile(`\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,}|cfat_[A-Za-z0-9_-]{12,}|xoxb-[A-Za-z0-9-]{12,}|km_(?:live|test)_[A-Za-z0-9_-]{4,})\b`)
-	reKVSecret           = regexp.MustCompile(`(?i)(?:(["'])([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|authorization|token|passphrase|set[_-]?cookie|cookie)|(?:[A-Za-z0-9_.-]*[_.-])?pass)["']|\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|authorization|token|passphrase|set[_-]?cookie|cookie)|(?:[A-Za-z0-9_.-]*[_.-])?pass)\b)(\s*[:=]\s*|\s+is\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;'"` + "`" + `}\]\\]+))`)
-	reEscapedKVSecret    = regexp.MustCompile(`(?i)(\\"([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|authorization|token|passphrase|set[_-]?cookie|cookie)|(?:[A-Za-z0-9_.-]*[_.-])?pass)\\"\s*:\s*\\")((?:[^"\\]|\\.)+)(\\")`)
-	reCJKPassword        = regexp.MustCompile(`(密码|口令|密钥|秘钥|令牌)(?:为|是|[:：=])\s*([^\s，。,；;"'\]}]+)`)
+	reVaultHandle        = lazyre.Regexp{Pattern: `vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow|ephemeral)/[a-zA-Z0-9._-]+`}
+	reLegacyCred         = lazyre.Regexp{Pattern: `cred_[a-z]+_[a-f0-9]+`}
+	rePEMBlock           = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`}
+	reTruncatedPEM       = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*`}
+	reSourcePEMBlock     = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`}
+	reSourceTruncatedPEM = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[A-Za-z0-9+/=\r\n-]{8,}[\s\S]*`}
+	reURLCreds           = lazyre.Regexp{Pattern: `(?i)((?:https?|socks5h?|ssh|postgres(?:ql)?|mysql|mariadb|rediss?|mongodb(?:\+srv)?|amqps?|s?ftp)://)([^:/\s@]*)?:([^\s/]+)@((?:\[[0-9a-fA-F:]+\]|[^\s/@?#:]+)(?::\d+)?)`}
+	reAuthHeader         = lazyre.Regexp{Pattern: `(?i)((?:Proxy-)?Authorization\s*:\s*(?:Bearer|Basic|Token|Digest|ApiKey)\s+|Bearer\s+)([A-Za-z0-9._~+/=-]{6,})`}
+	reCookieHeader       = lazyre.Regexp{Pattern: `(?i)(\b(?:Set-)?Cookie\s*:\s*)([^\r\n"'{}]+)`}
+	reKnownTokens        = lazyre.Regexp{Pattern: `\b(?:sk-ant-[A-Za-z0-9_-]{8,}|sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,}|AIza[0-9A-Za-z_-]{16,}|cfat_[A-Za-z0-9_-]{12,}|xoxb-[A-Za-z0-9-]{12,}|km_(?:live|test)_[A-Za-z0-9_-]{4,})\b`}
+	reKVSecret           = lazyre.Regexp{Pattern: `(?i)(?:(["'])([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|authorization|token|passphrase|set[_-]?cookie|cookie)|(?:[A-Za-z0-9_.-]*[_.-])?pass)["']|\b([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|authorization|token|passphrase|set[_-]?cookie|cookie)|(?:[A-Za-z0-9_.-]*[_.-])?pass)\b)(\s*[:=]\s*|\s+is\s+)(?:"([^"]+)"|'([^']+)'|([^\s,;'"` + "`" + `}\]\\]+))`}
+	reEscapedKVSecret    = lazyre.Regexp{Pattern: `(?i)(\\"([A-Za-z0-9_.-]*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|authorization|token|passphrase|set[_-]?cookie|cookie)|(?:[A-Za-z0-9_.-]*[_.-])?pass)\\"\s*:\s*\\")((?:[^"\\]|\\.)+)(\\")`}
+	reCJKPassword        = lazyre.Regexp{Pattern: `(密码|口令|密钥|秘钥|令牌)(?:为|是|[:：=])\s*([^\s，。,；;"'\]}]+)`}
 )
 
 func isSafeTemplatePlaceholder(val string) bool {

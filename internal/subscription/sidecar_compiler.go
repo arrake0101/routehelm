@@ -11,11 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
+
 	"runtime"
 	"sort"
 	"strings"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/proxy"
 	"routehelm/internal/vault"
 )
@@ -30,7 +31,7 @@ const (
 	defaultSidecarTunAddrV6 = "fdfe:dcba:9876::1/126"
 )
 
-var reDarwinUtunInterface = regexp.MustCompile(`^utun[0-9]+$`)
+var reDarwinUtunInterface = lazyre.Regexp{Pattern: `^utun[0-9]+$`}
 
 // SidecarCompileOptions configures compilation of a sing-box Sidecar runtime config
 // from either a managed RouteHelm SubscriptionProfile or a user-imported external JSON/JSONC file.

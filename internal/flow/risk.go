@@ -4,7 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"path"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strings"
 	"sync"
@@ -73,26 +74,26 @@ type canonicalSkeletonFlow struct {
 }
 
 var (
-	reFlowSecretsFileRef   = regexp.MustCompile(`(?i)(\bRH_SECRETS_FILE\b|\.sec_[A-Za-z0-9_]+)`)
-	reFlowL2CurlPipeShell  = regexp.MustCompile(`(?i)(\b(curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:/[a-z0-9/_.-]*/)?(sh|bash|dash|zsh|ash|ksh|python|python3|perl|ruby|node)\b|\b(?:sh|bash|dash|zsh|ash|source|\.)\s+<\(\s*(?:curl|wget)\b|\beval\s+["']?\$\(\s*(?:curl|wget)\b)`)
-	reFlowL2FirewallWipe   = regexp.MustCompile(`(?i)\b(ip6?tables\b[^\n;|&]*(?:-[FX]\b|--flush\b|-P\s+INPUT\s+DROP)|ip6?tables-restore\b|ufw\b[^\n;|&]*\b(?:disable|reset)\b|nft\s+(?:flush|delete)\b|firewall-cmd\b[^\n;|&]*--panic-on\b|systemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)(?:\.service)?\b)`)
-	reFlowL2PowerReboot    = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?(reboot|shutdown|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b`)
-	reFlowL2AuthTamper     = regexp.MustCompile(`(?i)(sshd_config|authorized_keys|/etc/sudoers(?:\.d)?|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/pam\.d(?:/|$)|\b(?:passwd|chpasswd|usermod|userdel|groupdel|visudo)\b)`)
-	reFlowL2DiskDestroy    = regexp.MustCompile(`(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-exec(?:dir)?\b[^\n;|&]*\brm\b)`)
-	reFlowL2RmCmd          = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`)
-	reFlowShellInlineCmd   = regexp.MustCompile(`(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reFlowL2InlineInterp   = regexp.MustCompile(`(?i)\b(?:python3?|perl|ruby|node)\b[^\n;|&]*\s-[a-z]*[ce]\b|\bphp\b[^\n;|&]*\s-r\b`)
-	reFlowL2Eval           = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo|doas|env|command)\s+)*eval\b`)
-	reFlowL2Base64Pipe     = regexp.MustCompile(`(?i)\bbase64\b[^\n;|&]*(?:-d|--decode)\b[^\n;]*\|\s*(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh|python3?|perl|ruby|node)\b`)
-	reFlowL2NetShell       = regexp.MustCompile(`(?i)/dev/(?:tcp|udp)/|\b(?:nc|ncat|netcat|socat)\b`)
-	reFlowL2NetUpload      = regexp.MustCompile(`(?i)\bcurl\b[^\n;|&]*(?:\s-(?:d|F|T)\b|\s--data(?:-[a-z]+)?\b|\s--form\b|\s--upload-file\b|\s-X\s*(?:POST|PUT)\b)|\bwget\b[^\n;|&]*--post-(?:data|file)\b`)
-	reFlowL2SecretInShell  = regexp.MustCompile(`(?i)(\$\{?RH_PARAM_[A-Za-z0-9_]+\}?|\$\{?RH_SECRETS_FILE\}?|\.sec_[A-Za-z0-9_]+|/etc/shadow|\.ssh/id_|vault://)`)
-	reFlowEnvAssignPrefix  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reFlowProcSensitive    = regexp.MustCompile(`(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`)
-	reFlowShellVarRef      = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`)
-	reFlowVarAssign        = regexp.MustCompile(`(?:^|[;&|]\s*)(?:(?:export|local|declare|readonly|typeset)\s+(?:-[a-zA-Z]+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$`)
-	reFlowPrintfReadAssign = regexp.MustCompile(`\b(?:printf\s+-v|read(?:\s+-[a-zA-Z]+)*)\s+([A-Za-z_][A-Za-z0-9_]*)\b`)
-	reFlowSafeMktempDir    = regexp.MustCompile(`^"?\$\(\s*mktemp\s+-d(?:\s+["']?/tmp/[A-Za-z0-9._Xx-]+["']?)?\s*\)"?$`)
+	reFlowSecretsFileRef   = lazyre.Regexp{Pattern: `(?i)(\bRH_SECRETS_FILE\b|\.sec_[A-Za-z0-9_]+)`}
+	reFlowL2CurlPipeShell  = lazyre.Regexp{Pattern: `(?i)(\b(curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:/[a-z0-9/_.-]*/)?(sh|bash|dash|zsh|ash|ksh|python|python3|perl|ruby|node)\b|\b(?:sh|bash|dash|zsh|ash|source|\.)\s+<\(\s*(?:curl|wget)\b|\beval\s+["']?\$\(\s*(?:curl|wget)\b)`}
+	reFlowL2FirewallWipe   = lazyre.Regexp{Pattern: `(?i)\b(ip6?tables\b[^\n;|&]*(?:-[FX]\b|--flush\b|-P\s+INPUT\s+DROP)|ip6?tables-restore\b|ufw\b[^\n;|&]*\b(?:disable|reset)\b|nft\s+(?:flush|delete)\b|firewall-cmd\b[^\n;|&]*--panic-on\b|systemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)(?:\.service)?\b)`}
+	reFlowL2PowerReboot    = lazyre.Regexp{Pattern: `(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?(reboot|shutdown|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b`}
+	reFlowL2AuthTamper     = lazyre.Regexp{Pattern: `(?i)(sshd_config|authorized_keys|/etc/sudoers(?:\.d)?|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/pam\.d(?:/|$)|\b(?:passwd|chpasswd|usermod|userdel|groupdel|visudo)\b)`}
+	reFlowL2DiskDestroy    = lazyre.Regexp{Pattern: `(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-exec(?:dir)?\b[^\n;|&]*\brm\b)`}
+	reFlowL2RmCmd          = lazyre.Regexp{Pattern: `(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`}
+	reFlowShellInlineCmd   = lazyre.Regexp{Pattern: `(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`}
+	reFlowL2InlineInterp   = lazyre.Regexp{Pattern: `(?i)\b(?:python3?|perl|ruby|node)\b[^\n;|&]*\s-[a-z]*[ce]\b|\bphp\b[^\n;|&]*\s-r\b`}
+	reFlowL2Eval           = lazyre.Regexp{Pattern: `(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo|doas|env|command)\s+)*eval\b`}
+	reFlowL2Base64Pipe     = lazyre.Regexp{Pattern: `(?i)\bbase64\b[^\n;|&]*(?:-d|--decode)\b[^\n;]*\|\s*(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh|python3?|perl|ruby|node)\b`}
+	reFlowL2NetShell       = lazyre.Regexp{Pattern: `(?i)/dev/(?:tcp|udp)/|\b(?:nc|ncat|netcat|socat)\b`}
+	reFlowL2NetUpload      = lazyre.Regexp{Pattern: `(?i)\bcurl\b[^\n;|&]*(?:\s-(?:d|F|T)\b|\s--data(?:-[a-z]+)?\b|\s--form\b|\s--upload-file\b|\s-X\s*(?:POST|PUT)\b)|\bwget\b[^\n;|&]*--post-(?:data|file)\b`}
+	reFlowL2SecretInShell  = lazyre.Regexp{Pattern: `(?i)(\$\{?RH_PARAM_[A-Za-z0-9_]+\}?|\$\{?RH_SECRETS_FILE\}?|\.sec_[A-Za-z0-9_]+|/etc/shadow|\.ssh/id_|vault://)`}
+	reFlowEnvAssignPrefix  = lazyre.Regexp{Pattern: `^[A-Za-z_][A-Za-z0-9_]*=`}
+	reFlowProcSensitive    = lazyre.Regexp{Pattern: `(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`}
+	reFlowShellVarRef      = lazyre.Regexp{Pattern: `\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?`}
+	reFlowVarAssign        = lazyre.Regexp{Pattern: `(?:^|[;&|]\s*)(?:(?:export|local|declare|readonly|typeset)\s+(?:-[a-zA-Z]+\s+)*)?([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$`}
+	reFlowPrintfReadAssign = lazyre.Regexp{Pattern: `\b(?:printf\s+-v|read(?:\s+-[a-zA-Z]+)*)\s+([A-Za-z_][A-Za-z0-9_]*)\b`}
+	reFlowSafeMktempDir    = lazyre.Regexp{Pattern: `^"?\$\(\s*mktemp\s+-d(?:\s+["']?/tmp/[A-Za-z0-9._Xx-]+["']?)?\s*\)"?$`}
 )
 
 func computeCapabilityProfile(spec FlowSpec, files map[string]string, effects []string) CapabilityProfile {

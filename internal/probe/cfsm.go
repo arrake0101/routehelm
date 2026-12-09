@@ -7,7 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -16,15 +16,16 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/ssh"
 )
 
 const (
-	DefaultCFSMVersion    = "v1.1.2"
-	DefaultCFSMRepo       = "huilang-me/cfsm-agent"
-	DefaultCFSMNiceLevel  = 19
-	cfsmHeartbeatMaxAgeS  = 30
+	DefaultCFSMVersion   = "v1.1.2"
+	DefaultCFSMRepo      = "huilang-me/cfsm-agent"
+	DefaultCFSMNiceLevel = 19
+	cfsmHeartbeatMaxAgeS = 30
 )
 
 var allowLoopbackCFSMForTest atomic.Bool
@@ -34,7 +35,7 @@ func SetAllowLoopbackCFSMForTest(allow bool) {
 	allowLoopbackCFSMForTest.Store(allow)
 }
 
-var reTCPPingTarget = regexp.MustCompile(`^[a-zA-Z0-9.-]+:[0-9]{1,5}$`)
+var reTCPPingTarget = lazyre.Regexp{Pattern: `^[a-zA-Z0-9.-]+:[0-9]{1,5}$`}
 
 // CFSMInstallConfig defines idempotent installation options for CF-Server-Monitor Go light agent (cfsm-agent).
 type CFSMInstallConfig struct {
@@ -50,14 +51,14 @@ type CFSMInstallConfig struct {
 
 // CFSMVerifyResult reports remote cf-probe service health and optional central panel heartbeat status.
 type CFSMVerifyResult struct {
-	ServiceActive       bool           `json:"serviceActive"`
-	ServiceManager      string         `json:"serviceManager"`
-	HeartbeatFresh      bool           `json:"heartbeatFresh"`
-	HeartbeatAgeSec     int            `json:"heartbeatAgeSec"`
-	CarrierLatenciesMs  map[string]int `json:"carrierLatenciesMs,omitempty"`
-	PanelChecked        bool           `json:"panelChecked"`
-	VerifiedAt          string         `json:"verifiedAt"`
-	Error               string         `json:"error,omitempty"`
+	ServiceActive      bool           `json:"serviceActive"`
+	ServiceManager     string         `json:"serviceManager"`
+	HeartbeatFresh     bool           `json:"heartbeatFresh"`
+	HeartbeatAgeSec    int            `json:"heartbeatAgeSec"`
+	CarrierLatenciesMs map[string]int `json:"carrierLatenciesMs,omitempty"`
+	PanelChecked       bool           `json:"panelChecked"`
+	VerifiedAt         string         `json:"verifiedAt"`
+	Error              string         `json:"error,omitempty"`
 }
 
 // BuildCFSMInstallScript generates an idempotent POSIX installer script for cfsm-agent (linux/amd64 & arm64,

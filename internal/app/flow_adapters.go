@@ -10,7 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"regexp"
+
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +18,7 @@ import (
 
 	"routehelm/internal/agent"
 	"routehelm/internal/flow"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
@@ -679,8 +680,8 @@ func (a flowHostAdapter) UpdateHostIPQuality(ctx context.Context, hostID string,
 	return nil
 }
 
-var reLeadingASN = regexp.MustCompile(`(?i)^(AS\d+)(?:\s+(.*))?$`)
-var reDigitsOnly = regexp.MustCompile(`^\d+$`)
+var reLeadingASN = lazyre.Regexp{Pattern: `(?i)^(AS\d+)(?:\s+(.*))?$`}
+var reDigitsOnly = lazyre.Regexp{Pattern: `^\d+$`}
 
 func normalizeFlowNetworkMode(raw string, isNat bool, portRange, pubV4, pubV6 string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -3044,8 +3045,8 @@ func (a flowAgentPortAdapter) DistillFromTrajectory(ctx context.Context, req age
 // --- Plaintext Secret Guard for Flow File Edits ---
 
 var (
-	reFlowFilePrivKey = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[A-Za-z0-9+/=]`)
-	reFlowFileToken   = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{20,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
+	reFlowFilePrivKey = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[A-Za-z0-9+/=]`}
+	reFlowFileToken   = lazyre.Regexp{Pattern: `(?i)\b(?:sk-[a-z0-9_-]{20,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`}
 )
 
 func rejectPlaintextSecretsInFlowContent(v *vault.Vault, content string) error {

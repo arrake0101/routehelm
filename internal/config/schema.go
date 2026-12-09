@@ -8,11 +8,12 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"regexp"
+
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/vault"
 )
@@ -35,15 +36,15 @@ func (e *ValidationError) Error() string {
 }
 
 var (
-	reHexColor      = regexp.MustCompile(`^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`)
-	reRGBAColor     = regexp.MustCompile(`^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$`)
-	reWinDrivePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])[a-z]:[\\/]`)
-	reUNCPath       = regexp.MustCompile(`\\\\[a-zA-Z0-9_.-]+\\`)
-	reUnixHomePath  = regexp.MustCompile(`(?i)(?:^|[\s"'=])/(?:Users|home)/[^\s/]+`)
-	reConnectorID        = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	reConnectorSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
-	reCFWorkerName       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	reDashboardThemeSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+	reHexColor           = lazyre.Regexp{Pattern: `^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$`}
+	reRGBAColor          = lazyre.Regexp{Pattern: `^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$`}
+	reWinDrivePath       = lazyre.Regexp{Pattern: `(?i)(?:^|[\s"'=])[a-z]:[\\/]`}
+	reUNCPath            = lazyre.Regexp{Pattern: `\\\\[a-zA-Z0-9_.-]+\\`}
+	reUnixHomePath       = lazyre.Regexp{Pattern: `(?i)(?:^|[\s"'=])/(?:Users|home)/[^\s/]+`}
+	reConnectorID        = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{0,63}$`}
+	reConnectorSkillSlug = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{1,48}$`}
+	reCFWorkerName       = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9-]{0,62}$`}
+	reDashboardThemeSlug = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{0,63}$`}
 )
 
 func ParseAndValidateJSON(raw []byte) (Settings, error) {
@@ -846,7 +847,7 @@ func HostMatchesAllowed(targetHostPort string, allowedHosts []string) bool {
 }
 
 var (
-	reSnippetSecretCLI = regexp.MustCompile(`(?i)(?:\bsshpass\s+-p\s*\S+|\bmysql\b[^\r\n]*\s-p[^\s-]+|\bPGPASSWORD\s*=\s*\S+)`)
+	reSnippetSecretCLI = lazyre.Regexp{Pattern: `(?i)(?:\bsshpass\s+-p\s*\S+|\bmysql\b[^\r\n]*\s-p[^\s-]+|\bPGPASSWORD\s*=\s*\S+)`}
 )
 
 func validateTerminalSnippets(snippets []TerminalSnippet) error {

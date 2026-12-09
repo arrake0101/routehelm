@@ -9,7 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"regexp"
+
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +19,7 @@ import (
 
 	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
+	"routehelm/internal/lazyre"
 )
 
 const DefaultTextPreviewMaxBytes int64 = 512 * 1024
@@ -61,7 +62,7 @@ type SFTPProgress struct {
 
 var (
 	sftpTransferSeq atomic.Uint64
-	reChmodOctal    = regexp.MustCompile(`^0?[0-7]{3}$`)
+	reChmodOctal    = lazyre.Regexp{Pattern: `^0?[0-7]{3}$`}
 )
 
 func nextSFTPTransferID(direction string) string {

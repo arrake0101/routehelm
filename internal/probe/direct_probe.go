@@ -9,13 +9,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/ssh"
 )
 
@@ -49,7 +50,7 @@ const (
 	wsaeHostUnreach  = 10065
 )
 
-var reFakeIPv4InText = regexp.MustCompile(`\b198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b`)
+var reFakeIPv4InText = lazyre.Regexp{Pattern: `\b198\.(?:18|19)\.\d{1,3}\.\d{1,3}\b`}
 
 // IsFakeIP reports whether ip falls inside RFC 2544 benchmark range 198.18.0.0/15,
 // commonly allocated as TUN FakeIP by Clash, mihomo, and sing-box.
@@ -58,8 +59,8 @@ func IsFakeIP(ip net.IP) bool {
 }
 
 type directDNSQueryResult struct {
-	ips      []net.IP
-	otherIPs []net.IP
+	ips       []net.IP
+	otherIPs  []net.IP
 	sawFakeIP string
 	lastErr   error
 }

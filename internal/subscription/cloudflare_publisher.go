@@ -15,10 +15,11 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"regexp"
+
 	"strings"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -26,7 +27,7 @@ import (
 
 const defaultCloudflareAPIBase = "https://api.cloudflare.com/client/v4"
 
-var reCFSubWorkerName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var reCFSubWorkerName = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9-]{0,62}$`}
 
 // CloudflarePublishDeps supplies optional Cloudflare connector resolution and test API overrides.
 type CloudflarePublishDeps struct {

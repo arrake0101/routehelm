@@ -9,7 +9,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -24,7 +25,7 @@ var knownEffectsOrder = []string{
 	EffectArtifactEmit,
 }
 
-var reEffectLiteral = regexp.MustCompile(`\b(host\.update_facts|host\.update_ip_quality|host\.set_tags|node\.upsert|probe\.verify_heartbeat|artifact\.emit)\b`)
+var reEffectLiteral = lazyre.Regexp{Pattern: `\b(host\.update_facts|host\.update_ip_quality|host\.set_tags|node\.upsert|probe\.verify_heartbeat|artifact\.emit)\b`}
 
 // ComputeCodeDigest computes the pure executable fingerprint:
 // SHA256(canonical flow.yaml executable skeleton + sorted scripts/** + files/**).

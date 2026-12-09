@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"gopkg.in/yaml.v3"
 	"math"
-	"regexp"
+	"routehelm/internal/lazyre"
 	"strconv"
 	"strings"
 	"time"
@@ -66,30 +66,30 @@ func ParseSubscriptionUserInfo(headerVal string) UserInfoQuota {
 }
 
 var (
-	reNoticeNodeName = regexp.MustCompile(`(?i)(剩余|流量|到期|过期|套餐|重置|可用|已用|官网|traffic|expire|remain|reset|quota)`)
-	reQuotaPair      = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?\s*/\s*(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?`)
-	reQuotaSingle    = regexp.MustCompile(`(?i)(?:剩余流量|剩余|可用流量|可用|流量|已用流量|已用|remain(?:ing)?|traffic|quota|used)[^0-9]{0,12}(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?`)
-	reExpireDate     = regexp.MustCompile(`(?:20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?`)
-	reExpireDateFull = regexp.MustCompile(`(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?`)
+	reNoticeNodeName = lazyre.Regexp{Pattern: `(?i)(剩余|流量|到期|过期|套餐|重置|可用|已用|官网|traffic|expire|remain|reset|quota)`}
+	reQuotaPair      = lazyre.Regexp{Pattern: `(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?\s*/\s*(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?`}
+	reQuotaSingle    = lazyre.Regexp{Pattern: `(?i)(?:剩余流量|剩余|可用流量|可用|流量|已用流量|已用|remain(?:ing)?|traffic|quota|used)[^0-9]{0,12}(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB|MB|MiB|KB|KiB|T|G|M|K)B?`}
+	reExpireDate     = lazyre.Regexp{Pattern: `(?:20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?`}
+	reExpireDateFull = lazyre.Regexp{Pattern: `(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?`}
 
-	reMultiplierBei    = regexp.MustCompile(`(?:^|[^0-9.])(\d+(?:\.\d+)?)\s*倍`)
-	reMultiplierCrossL = regexp.MustCompile(`×\s*(\d+(?:\.\d+)?)(?:$|[^0-9.])`)
-	reMultiplierCrossT = regexp.MustCompile(`(?:^|[^0-9.])(\d+(?:\.\d+)?)×(?:$|[^0-9.])`)
-	reMultiplierLabel  = regexp.MustCompile(`倍率\s*[:：]?\s*(\d+(?:\.\d+)?)`)
-	reMultiplierXTrail = regexp.MustCompile(`(?i)(?:^|[^0-9a-z.])(\d+(?:\.\d+)?)x(?:$|[^0-9a-z.])`)
-	reMultiplierXLead  = regexp.MustCompile(`(?i)(?:^|[^0-9a-z.])x(\d+(?:\.\d+)?)(?:$|[^0-9a-z.])`)
+	reMultiplierBei    = lazyre.Regexp{Pattern: `(?:^|[^0-9.])(\d+(?:\.\d+)?)\s*倍`}
+	reMultiplierCrossL = lazyre.Regexp{Pattern: `×\s*(\d+(?:\.\d+)?)(?:$|[^0-9.])`}
+	reMultiplierCrossT = lazyre.Regexp{Pattern: `(?:^|[^0-9.])(\d+(?:\.\d+)?)×(?:$|[^0-9.])`}
+	reMultiplierLabel  = lazyre.Regexp{Pattern: `倍率\s*[:：]?\s*(\d+(?:\.\d+)?)`}
+	reMultiplierXTrail = lazyre.Regexp{Pattern: `(?i)(?:^|[^0-9a-z.])(\d+(?:\.\d+)?)x(?:$|[^0-9a-z.])`}
+	reMultiplierXLead  = lazyre.Regexp{Pattern: `(?i)(?:^|[^0-9a-z.])x(\d+(?:\.\d+)?)(?:$|[^0-9a-z.])`}
 
-	multiplierRegexes = []*regexp.Regexp{
-		reMultiplierLabel,
-		reMultiplierBei,
-		reMultiplierCrossL,
-		reMultiplierCrossT,
-		reMultiplierXTrail,
-		reMultiplierXLead,
+	multiplierRegexes = []*lazyre.Regexp{
+		&reMultiplierLabel,
+		&reMultiplierBei,
+		&reMultiplierCrossL,
+		&reMultiplierCrossT,
+		&reMultiplierXTrail,
+		&reMultiplierXLead,
 	}
-	multiplierASCIIRegexes = []*regexp.Regexp{
-		reMultiplierXTrail,
-		reMultiplierXLead,
+	multiplierASCIIRegexes = []*lazyre.Regexp{
+		&reMultiplierXTrail,
+		&reMultiplierXLead,
 	}
 )
 
@@ -195,7 +195,7 @@ func ExtractQuotaFromNoticeNodes(nodes []ParsedNode, existing UserInfoQuota) Use
 			break
 		}
 	}
-	_ = reExpireDate
+	_ = &reExpireDate
 	return out
 }
 

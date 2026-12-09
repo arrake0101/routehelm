@@ -9,18 +9,19 @@ import (
 	"fmt"
 	"net"
 	"path"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
+	"routehelm/internal/lazyre"
 )
 
 var errWaitingSingBoxChoice = errors.New("waiting_choice: existing sing-box detected")
 
-var rePortRangeSpan = regexp.MustCompile(`(\d{2,5})\s*[-~:]\s*(\d{2,5})`)
-var reExplicitPortMap = regexp.MustCompile(`(\d{1,5})\s*(?:→|->|=>)\s*(\d{1,5})`)
+var rePortRangeSpan = lazyre.Regexp{Pattern: `(\d{2,5})\s*[-~:]\s*(\d{2,5})`}
+var reExplicitPortMap = lazyre.Regexp{Pattern: `(\d{1,5})\s*(?:→|->|=>)\s*(\d{1,5})`}
 
 // SingBoxInboundSummary describes one non-secret inbound entry parsed from /etc/sing-box/config.json.
 type SingBoxInboundSummary struct {
@@ -493,6 +494,7 @@ func AllocateNATSafeProtocolPorts(portRange, protocols string, reqAnyTLS, reqVLE
 	}
 	return strings.Join(active, ","), anytlsPort, vlessPort, hy2Port, nil
 }
+
 // AllocateNATSafePorts resolves VLESS & AnyTLS ports against an optional NAT port range (e.g. "30100-30120").
 // When requested ports are 0 (auto), selects two distinct ports inside the NAT range (or 11443/10443 on public IP).
 // When explicit non-zero ports fall outside an active NAT port range, returns a clear diagnostic error.
@@ -1350,7 +1352,7 @@ func (r *Runner) checkExternalPortReachable(ctx context.Context, host string, po
 	return true
 }
 
-var reSafeRemoteAbsPath = regexp.MustCompile(`^/[A-Za-z0-9._/-]+$`)
+var reSafeRemoteAbsPath = lazyre.Regexp{Pattern: `^/[A-Za-z0-9._/-]+$`}
 
 func normalizeRemoteSingBoxConfigPath(raw string) string {
 	p := path.Clean(strings.TrimSpace(raw))

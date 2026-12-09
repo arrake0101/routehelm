@@ -5,14 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strings"
 )
 
 var (
-	reSecretKey     = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
-	reTemplateToken = regexp.MustCompile(`\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`)
+	reSecretKey     = lazyre.Regexp{Pattern: `^[A-Za-z0-9_.-]{1,64}$`}
+	reTemplateToken = lazyre.Regexp{Pattern: `\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}`}
 )
 
 // ParseSecretsFile parses the contents of $RH_SECRETS_FILE (0600).

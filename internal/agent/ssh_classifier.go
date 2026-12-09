@@ -4,23 +4,24 @@ import (
 	"net/netip"
 	"net/url"
 	"path"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"strconv"
 	"strings"
 )
 
 var (
-	reL2CurlPipeShell = regexp.MustCompile(`(?i)(\b(curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:/[a-z0-9/_.-]*/)?(sh|bash|dash|zsh|ash|ksh|python|python3|perl|ruby|node)\b|\b(?:sh|bash|dash|zsh|ash|source|\.)\s+<\(\s*(?:curl|wget)\b|\beval\s+["']?\$\(\s*(?:curl|wget)\b)`)
-	reL2FirewallWipe  = regexp.MustCompile(`(?i)\b(ip6?tables\b[^\n;|&]*(?:-[FX]\b|--flush\b|-P\s+INPUT\s+DROP)|ip6?tables-restore\b|ufw\b[^\n;|&]*\b(?:disable|reset)\b|nft\s+(?:flush|delete)\b|firewall-cmd\b[^\n;|&]*--panic-on\b|systemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)(?:\.service)?\b)`)
-	reL2PowerReboot   = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?(reboot|shutdown|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b`)
-	reL2AuthTamper    = regexp.MustCompile(`(?i)(sshd_config|authorized_keys|/etc/sudoers(?:\.d)?|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/pam\.d(?:/|$)|\b(?:passwd|chpasswd|usermod|userdel|groupdel|visudo)\b)`)
-	reL2DiskDestroy   = regexp.MustCompile(`(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-(?:exec|ok)(?:dir)?\b[^\n;|&]*\brm\b)`)
-	reL2RmRecursive   = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`)
-	reProcSensitive   = regexp.MustCompile(`(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`)
-	reEnvAssignPrefix       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reSafeServiceName       = regexp.MustCompile(`^[a-zA-Z0-9._@-]{1,64}$`)
-	reShellInlineCmd        = regexp.MustCompile(`(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reL2DmesgMutateFallback = regexp.MustCompile(`(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+|sudo(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*|doas(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|env(?:\s+(?:-[a-zA-Z-]+(?:\s+\S+)?|[A-Za-z_][A-Za-z0-9_]*=\S+))*|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*\s+\S+|exec(?:\s+-a\s+\S+)?|time(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*|busybox|setsid(?:\s+-[a-zA-Z-]+)*|stdbuf(?:\s+-[a-zA-Z-]+\S*(?:\s+\S+)?)*|ionice(?:\s+-[a-zA-Z-]+\S*(?:\s+\S+)?)*)\s+)*(?:/[a-z0-9/_.-]*/)?dmesg\b[^\n;|&]*(?:--(?:cl(?:e(?:a(?:r)?)?)?|rea(?:d(?:-c(?:l(?:e(?:a(?:r)?)?)?)?)?)?|console-of(?:f)?|console-on|console-l(?:e(?:v(?:e(?:l)?)?)?)?)(?:\b|=)|\s-[^-\s]*[cCDEn])`)
+	reL2CurlPipeShell       = lazyre.Regexp{Pattern: `(?i)(\b(curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:env\s+)?(?:/[a-z0-9/_.-]*/)?(sh|bash|dash|zsh|ash|ksh|python|python3|perl|ruby|node)\b|\b(?:sh|bash|dash|zsh|ash|source|\.)\s+<\(\s*(?:curl|wget)\b|\beval\s+["']?\$\(\s*(?:curl|wget)\b)`}
+	reL2FirewallWipe        = lazyre.Regexp{Pattern: `(?i)\b(ip6?tables\b[^\n;|&]*(?:-[FX]\b|--flush\b|-P\s+INPUT\s+DROP)|ip6?tables-restore\b|ufw\b[^\n;|&]*\b(?:disable|reset)\b|nft\s+(?:flush|delete)\b|firewall-cmd\b[^\n;|&]*--panic-on\b|systemctl\s+(?:stop|disable|mask)\s+(?:ssh|sshd)(?:\.service)?\b)`}
+	reL2PowerReboot         = lazyre.Regexp{Pattern: `(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?(reboot|shutdown|poweroff|halt)\b|\binit\s+[06]\b|\bsystemctl\s+(?:reboot|poweroff|halt)\b`}
+	reL2AuthTamper          = lazyre.Regexp{Pattern: `(?i)(sshd_config|authorized_keys|/etc/sudoers(?:\.d)?|/etc/shadow|/etc/gshadow|/etc/passwd|/etc/pam\.d(?:/|$)|\b(?:passwd|chpasswd|usermod|userdel|groupdel|visudo)\b)`}
+	reL2DiskDestroy         = lazyre.Regexp{Pattern: `(?i)\b(mkfs(?:\.[a-z0-9]+)?|wipefs|shred|sfdisk|fdisk|parted|lvremove|vgremove|pvremove)\b|\bzpool\s+destroy\b|\bdd\b[^\n;|&]*\bof=|>\s*/dev/(?:sd|vd|nvme|hd|xvd|mmcblk|md)[a-z0-9]*\b|\bfind\b[^\n;|&]*(?:-delete\b|-(?:exec|ok)(?:dir)?\b[^\n;|&]*\brm\b)`}
+	reL2RmRecursive         = lazyre.Regexp{Pattern: `(?im)(^|[;&|\n` + "`" + `({"']\s*)(?:(?:sudo(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|doas|env|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout\s+\S+)\s+)*(?:/[a-z0-9/_.-]*/)?rm\b`}
+	reProcSensitive         = lazyre.Regexp{Pattern: `(?i)^/proc/[^/]+/(environ|mem|kcore|cmdline|fd(?:/|$)|root(?:/|$))`}
+	reEnvAssignPrefix       = lazyre.Regexp{Pattern: `^[A-Za-z_][A-Za-z0-9_]*=`}
+	reSafeServiceName       = lazyre.Regexp{Pattern: `^[a-zA-Z0-9._@-]{1,64}$`}
+	reShellInlineCmd        = lazyre.Regexp{Pattern: `(?i)\b(?:sudo\s+)?(?:/[a-z0-9/_.-]*/)?(?:sh|bash|dash|zsh|ash|ksh)\s+-[a-z]*c\s+(?:"([^"]+)"|'([^']+)'|(\S+))`}
+	reL2DmesgMutateFallback = lazyre.Regexp{Pattern: `(?im)(^|[;&|\n` + "`" + `({]\s*)(?:(?:[A-Za-z_][A-Za-z0-9_]*=\S+|sudo(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*|doas(?:\s+-[a-zA-Z]+(?:\s+\S+)?)*|env(?:\s+(?:-[a-zA-Z-]+(?:\s+\S+)?|[A-Za-z_][A-Za-z0-9_]*=\S+))*|command|nohup|nice(?:\s+-n\s+-?\d+)?|timeout(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*\s+\S+|exec(?:\s+-a\s+\S+)?|time(?:\s+-[a-zA-Z-]+(?:\s+\S+)?)*|busybox|setsid(?:\s+-[a-zA-Z-]+)*|stdbuf(?:\s+-[a-zA-Z-]+\S*(?:\s+\S+)?)*|ionice(?:\s+-[a-zA-Z-]+\S*(?:\s+\S+)?)*)\s+)*(?:/[a-z0-9/_.-]*/)?dmesg\b[^\n;|&]*(?:--(?:cl(?:e(?:a(?:r)?)?)?|rea(?:d(?:-c(?:l(?:e(?:a(?:r)?)?)?)?)?)?|console-of(?:f)?|console-on|console-l(?:e(?:v(?:e(?:l)?)?)?)?)(?:\b|=)|\s-[^-\s]*[cCDEn])`}
 )
 
 // IsSafeReadOnlySSHCommand performs strict lexical & syntactic validation to
@@ -1348,7 +1349,7 @@ func matchSafeStderrRedirect(raw string, start int) (int, bool) {
 	return 0, false
 }
 
-var reJQEnvAccess = regexp.MustCompile(`(^|[^.\w$])(\$ENV\b|env\b)`)
+var reJQEnvAccess = lazyre.Regexp{Pattern: `(^|[^.\w$])(\$ENV\b|env\b)`}
 
 // isSafeReadOnlyJQ allows pure jq filter expressions while strictly blocking all file-loading flags
 // and process environment dumps (`env` / `$ENV`).

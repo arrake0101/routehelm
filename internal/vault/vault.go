@@ -14,7 +14,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,15 +30,15 @@ const (
 	KindProbeWriteSecret = "probe_write_secret"
 	KindProbeReadToken   = "probe_read_token"
 	KindLLMAPIKey        = "llm_api_key"
-	KindAPIKey          = "api_key"
-	KindProxySecret     = "proxy_secret"
-	KindConnectorSecret = "connector_secret"
-	KindWebshareKey     = "webshare_key"
-	KindSubscriptionURL = "subscription_url"
-	KindNodeSecret      = "node_secret"
-	KindPublishToken    = "publish_token"
-	KindFlowSecret      = "flow_secret"
-	KindGenericSecret   = "generic_secret"
+	KindAPIKey           = "api_key"
+	KindProxySecret      = "proxy_secret"
+	KindConnectorSecret  = "connector_secret"
+	KindWebshareKey      = "webshare_key"
+	KindSubscriptionURL  = "subscription_url"
+	KindNodeSecret       = "node_secret"
+	KindPublishToken     = "publish_token"
+	KindFlowSecret       = "flow_secret"
+	KindGenericSecret    = "generic_secret"
 
 	ScopeSSH       = "ssh"
 	ScopeProviders = "providers"
@@ -63,9 +64,9 @@ var (
 )
 
 var (
-	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/([a-zA-Z0-9._-]+)$`)
-	reEphemeralVaultRef = regexp.MustCompile(`^vault://ephemeral/([a-zA-Z0-9._-]+)$`)
-	rePEMBoundary       = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`)
+	reValidVaultRef     = lazyre.Regexp{Pattern: `^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/([a-zA-Z0-9._-]+)$`}
+	reEphemeralVaultRef = lazyre.Regexp{Pattern: `^vault://ephemeral/([a-zA-Z0-9._-]+)$`}
+	rePEMBoundary       = lazyre.Regexp{Pattern: `-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`}
 )
 
 // SecretPayload holds sensitive fields stored encrypted inside SQLite.
@@ -112,15 +113,15 @@ type Vault struct {
 	extraRefScanners []SettingsRefScanner
 	mu               sync.RWMutex
 
-	ephemeralMu            sync.Mutex
-	ephemeralKey           []byte
-	ephemeralSeq           uint64
-	ephemeralSlots         map[string]ephemeralSlot
-	ephemeralScrub         map[string]ephemeralScrubEntry
-	ephemeralScrubCount    atomic.Int32
-	ephemeralNextExpiryNs  atomic.Int64
-	ephemeralSnap          atomic.Pointer[scrubSnapshot]
-	mergedSnap             atomic.Pointer[mergedScrubCache]
+	ephemeralMu           sync.Mutex
+	ephemeralKey          []byte
+	ephemeralSeq          uint64
+	ephemeralSlots        map[string]ephemeralSlot
+	ephemeralScrub        map[string]ephemeralScrubEntry
+	ephemeralScrubCount   atomic.Int32
+	ephemeralNextExpiryNs atomic.Int64
+	ephemeralSnap         atomic.Pointer[scrubSnapshot]
+	mergedSnap            atomic.Pointer[mergedScrubCache]
 }
 
 // EnsureSchema creates credentials and credential_refs tables if opened standalone.

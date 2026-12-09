@@ -17,11 +17,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+
 	"sort"
 	"strings"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -32,12 +33,12 @@ const (
 	VaultRefCFSMAppPassword = "vault://probe/cfsm_app_password"
 	VaultRefCFDeployToken   = "vault://probe/cf_deploy_token"
 
-	defaultCFSMWorkerName   = "cf-server-monitor"
-	defaultCFSMD1Name       = "server-monitor-db"
-	cfsmUpstreamTarballURL  = "https://github.com/huilang-me/CF-Server-Monitor/archive/refs/heads/main.tar.gz"
-	cfTokenTemplateName     = "RouteHelm-CF-Server-Monitor-Deploy"
-	maxCFSMTarballBytes     = 64 << 20 // 64 MiB safety cap
-	cfsmOnlineThreshold     = 5 * time.Minute
+	defaultCFSMWorkerName  = "cf-server-monitor"
+	defaultCFSMD1Name      = "server-monitor-db"
+	cfsmUpstreamTarballURL = "https://github.com/huilang-me/CF-Server-Monitor/archive/refs/heads/main.tar.gz"
+	cfTokenTemplateName    = "RouteHelm-CF-Server-Monitor-Deploy"
+	maxCFSMTarballBytes    = 64 << 20 // 64 MiB safety cap
+	cfsmOnlineThreshold    = 5 * time.Minute
 )
 
 // CloudflareTokenPermission describes a single permission item shown in the Feishu-style pre-filled review UI.
@@ -1702,9 +1703,9 @@ func fetchAndExtractCFSMRepo(ctx context.Context, hc *http.Client, repoDir strin
 }
 
 var (
-	reTomlNameLine   = regexp.MustCompile(`(?m)^name\s*=\s*"[^"]*"`)
-	reTomlDBNameLine = regexp.MustCompile(`(?m)^database_name\s*=\s*"[^"]*"`)
-	reTomlDBIDLine   = regexp.MustCompile(`(?m)^database_id\s*=\s*"[^"]*"`)
+	reTomlNameLine   = lazyre.Regexp{Pattern: `(?m)^name\s*=\s*"[^"]*"`}
+	reTomlDBNameLine = lazyre.Regexp{Pattern: `(?m)^database_name\s*=\s*"[^"]*"`}
+	reTomlDBIDLine   = lazyre.Regexp{Pattern: `(?m)^database_id\s*=\s*"[^"]*"`}
 )
 
 func patchCFSMWranglerToml(tomlPath, workerName, dbName, d1ID, customDomain string, bindCustomDomain bool) error {
@@ -1796,7 +1797,7 @@ func runScrubbedCmd(ctx context.Context, dir string, extraEnv []string, stdinStr
 	return rawOut, err
 }
 
-var reWorkersDevURL = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev`)
+var reWorkersDevURL = lazyre.Regexp{Pattern: `https://[a-zA-Z0-9-]+\.[a-zA-Z0-9-]+\.workers\.dev`}
 
 func extractWorkersDevURL(output string) string {
 	m := reWorkersDevURL.FindString(output)

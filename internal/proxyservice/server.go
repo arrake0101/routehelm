@@ -12,7 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,10 +28,10 @@ const (
 )
 
 var (
-	ansiEscapeRe     = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
-	bearerSecretRe   = regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+|bearer\s+)([a-z0-9._~+/=-]{8,})`)
-	kvSecretRe       = regexp.MustCompile(`(?i)\b(password|secret|token|uuid|private_key|auth_str|pre_shared_key)\s*([=:])\s*([^\s"',;}\]]+)`)
-	urlCredsSecretRe = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+):([^/\s@]+)@`)
+	ansiEscapeRe     = lazyre.Regexp{Pattern: `\x1b\[[0-9;?]*[ -/]*[@-~]`}
+	bearerSecretRe   = lazyre.Regexp{Pattern: `(?i)(authorization\s*:\s*bearer\s+|bearer\s+)([a-z0-9._~+/=-]{8,})`}
+	kvSecretRe       = lazyre.Regexp{Pattern: `(?i)\b(password|secret|token|uuid|private_key|auth_str|pre_shared_key)\s*([=:])\s*([^\s"',;}\]]+)`}
+	urlCredsSecretRe = lazyre.Regexp{Pattern: `([a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+):([^/\s@]+)@`}
 )
 
 // ServerConfig configures the local IPC core service daemon.
@@ -44,15 +45,15 @@ type ServerConfig struct {
 }
 
 type managedChild struct {
-	cmd        *exec.Cmd
-	pid        int
-	ownerPID   int
-	startedAt  time.Time
-	doneCh     chan struct{}
-	stopWatch  context.CancelFunc
-	waitErr    error
-	waitOnce   sync.Once
-	ioWG       sync.WaitGroup
+	cmd       *exec.Cmd
+	pid       int
+	ownerPID  int
+	startedAt time.Time
+	doneCh    chan struct{}
+	stopWatch context.CancelFunc
+	waitErr   error
+	waitOnce  sync.Once
+	ioWG      sync.WaitGroup
 }
 
 // logRing is a fixed-capacity circular buffer of the most recent log entries.

@@ -12,13 +12,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/proxyservice"
 )
 
@@ -111,47 +112,47 @@ type StartOptions struct {
 
 // ManagerConfig injects dependencies into Manager.
 type ManagerConfig struct {
-	DataDir            string
-	CacheDir           string
+	DataDir               string
+	CacheDir              string
 	CompileFunc           func(ctx context.Context, req CompileRequest) (CompileResult, error)
 	ResolveKernelFunc     func(customPath string) KernelInfo
 	FastResolveKernelFunc func(customPath string) KernelInfo
 	ScrubFunc             func(string) string
-	EmitFunc           func(event string, data any)
-	SysProxyBackend    SysProxyBackend
-	GuardSpawner       GuardSpawner
-	EnrichNodesFunc    func(groups []ProxyGroupDTO) []ProxyGroupDTO
-	SidecarCommandFunc func(ctx context.Context, binPath, configPath string) *exec.Cmd
-	CoreServiceClient  CoreServiceClient
-	EnsureWintunFunc   func(ctx context.Context, targetDir, mirrorURL string) error
-	IsElevatedFunc     func() bool
-	PollInterval       time.Duration
-	ReadyTimeout       time.Duration
-	EmitThrottle       time.Duration
+	EmitFunc              func(event string, data any)
+	SysProxyBackend       SysProxyBackend
+	GuardSpawner          GuardSpawner
+	EnrichNodesFunc       func(groups []ProxyGroupDTO) []ProxyGroupDTO
+	SidecarCommandFunc    func(ctx context.Context, binPath, configPath string) *exec.Cmd
+	CoreServiceClient     CoreServiceClient
+	EnsureWintunFunc      func(ctx context.Context, targetDir, mirrorURL string) error
+	IsElevatedFunc        func() bool
+	PollInterval          time.Duration
+	ReadyTimeout          time.Duration
+	EmitThrottle          time.Duration
 }
 
 // Manager orchestrates the sing-box Sidecar lifecycle, Clash API client,
 // system proxy controller, log/connection buffers, and external profiles.
 type Manager struct {
-	dataDir           string
-	cacheDir          string
-	compileFn         func(ctx context.Context, req CompileRequest) (CompileResult, error)
-	resolveKernelFn   func(customPath string) KernelInfo
-	scrubFn           func(string) string
-	emitFn            func(event string, data any)
-	enrichNodesFn     func(groups []ProxyGroupDTO) []ProxyGroupDTO
-	sidecarCmdFn      func(ctx context.Context, binPath, configPath string) *exec.Cmd
-	coreService       CoreServiceClient
-	ensureWintunFn    func(ctx context.Context, targetDir, mirrorURL string) error
-	isElevatedFn      func() bool
-	pollInterval      time.Duration
-	readyTimeout      time.Duration
-	emitThrottle      time.Duration
-	sysProxy          *SysProxyController
-	profilesMu        sync.Mutex
-	opMu              sync.Mutex
-	windowHidden      atomic.Bool
-	wakePollCh        chan struct{}
+	dataDir         string
+	cacheDir        string
+	compileFn       func(ctx context.Context, req CompileRequest) (CompileResult, error)
+	resolveKernelFn func(customPath string) KernelInfo
+	scrubFn         func(string) string
+	emitFn          func(event string, data any)
+	enrichNodesFn   func(groups []ProxyGroupDTO) []ProxyGroupDTO
+	sidecarCmdFn    func(ctx context.Context, binPath, configPath string) *exec.Cmd
+	coreService     CoreServiceClient
+	ensureWintunFn  func(ctx context.Context, targetDir, mirrorURL string) error
+	isElevatedFn    func() bool
+	pollInterval    time.Duration
+	readyTimeout    time.Duration
+	emitThrottle    time.Duration
+	sysProxy        *SysProxyController
+	profilesMu      sync.Mutex
+	opMu            sync.Mutex
+	windowHidden    atomic.Bool
+	wakePollCh      chan struct{}
 
 	mu                    sync.RWMutex
 	status                ProxyRuntimeStatus
@@ -1766,7 +1767,7 @@ func (m *Manager) waitForClashReadyService(ctx context.Context, clash *ClashClie
 	}
 }
 
-var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+var ansiEscapeRe = lazyre.Regexp{Pattern: `\x1b\[[0-9;?]*[ -/]*[@-~]`}
 
 func stripANSI(s string) string {
 	return ansiEscapeRe.ReplaceAllString(s, "")

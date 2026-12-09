@@ -6,13 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
+
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
@@ -80,21 +81,21 @@ func NewHostService(deps *Deps) *HostService {
 }
 
 type AddHostInput struct {
-	ID          string   `json:"id,omitempty"`
-	Name        string   `json:"name"`
-	Host        string   `json:"host"`
-	Port        int      `json:"port"`
-	Username    string   `json:"username"`
-	AuthKind    string   `json:"authKind,omitempty"` // ssh_password | ssh_private_key
-	Secret      string   `json:"secret,omitempty"`
-	Passphrase  string   `json:"passphrase,omitempty"`
-	CredRef     string   `json:"credRef,omitempty"`
-	Role        string   `json:"role,omitempty"`
-	Tags        []string `json:"tags,omitempty"`
-	Provider    string   `json:"provider,omitempty"`
-	Region      string   `json:"region,omitempty"`
-	ExpireDate  string   `json:"expireDate,omitempty"`
-	MonthlyBwGB float64  `json:"monthlyBwGb,omitempty"`
+	ID            string   `json:"id,omitempty"`
+	Name          string   `json:"name"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	Username      string   `json:"username"`
+	AuthKind      string   `json:"authKind,omitempty"` // ssh_password | ssh_private_key
+	Secret        string   `json:"secret,omitempty"`
+	Passphrase    string   `json:"passphrase,omitempty"`
+	CredRef       string   `json:"credRef,omitempty"`
+	Role          string   `json:"role,omitempty"`
+	Tags          []string `json:"tags,omitempty"`
+	Provider      string   `json:"provider,omitempty"`
+	Region        string   `json:"region,omitempty"`
+	ExpireDate    string   `json:"expireDate,omitempty"`
+	MonthlyBwGB   float64  `json:"monthlyBwGb,omitempty"`
 	NetworkMode   string   `json:"networkMode,omitempty"`
 	PortRange     string   `json:"portRange,omitempty"`
 	InternalIP    string   `json:"internalIp,omitempty"`
@@ -1283,7 +1284,7 @@ func (s *SFTPService) Chmod(hostID, remotePath, modeOctal string) (ssh.RemoteFil
 	return entry, s.deps.scrubErr(err)
 }
 
-var reSlug = regexp.MustCompile(`[^a-z0-9-]+`)
+var reSlug = lazyre.Regexp{Pattern: `[^a-z0-9-]+`}
 
 func makeHostSlug(name string) string {
 	s := strings.ToLower(strings.TrimSpace(name))

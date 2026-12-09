@@ -14,13 +14,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
+
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/probe/cfsmassets"
 	"routehelm/internal/store"
@@ -1985,7 +1986,7 @@ func mergeCleanPanelTags(panelTags, hostTags []string) []string {
 	return out
 }
 
-var reMonitorSlugBad = regexp.MustCompile(`[^a-z0-9-]+`)
+var reMonitorSlugBad = lazyre.Regexp{Pattern: `[^a-z0-9-]+`}
 
 func slugifyMonitorID(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
@@ -2036,8 +2037,8 @@ func generateUniqueMonitorHostID(existing []store.HostRecord, name, serverID str
 }
 
 var (
-	reSafeGitHubSeg = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	reHTMLAssetRef  = regexp.MustCompile(`(?i)(?:src|href)\s*=\s*["']((?:\.?/)?assets/[^"'#?]+)`)
+	reSafeGitHubSeg = lazyre.Regexp{Pattern: `^[A-Za-z0-9._-]+$`}
+	reHTMLAssetRef  = lazyre.Regexp{Pattern: `(?i)(?:src|href)\s*=\s*["']((?:\.?/)?assets/[^"'#?]+)`}
 )
 
 type cachedThemeMeta struct {

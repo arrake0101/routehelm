@@ -10,11 +10,12 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
+
 	"strconv"
 	"strings"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 )
 
 const (
@@ -24,10 +25,10 @@ const (
 )
 
 var (
-	ErrProbeHubDisabled = errors.New("probe hub is disabled or not configured")
-	ErrProbeHubAuth     = errors.New("probe hub authentication failed")
+	ErrProbeHubDisabled  = errors.New("probe hub is disabled or not configured")
+	ErrProbeHubAuth      = errors.New("probe hub authentication failed")
 	ErrInvalidProbeInput = errors.New("invalid probe hub input")
-	reValidHubHostID    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	reValidHubHostID     = lazyre.Regexp{Pattern: `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`}
 )
 
 // CarrierRTTMs holds 3-carrier TCP latency measurements (ms).
@@ -72,9 +73,9 @@ type HostTelemetryFrame struct {
 
 // ProbeHubStatus summarizes the active Probe Hub backend and passive WS receiver state.
 type ProbeHubStatus struct {
-	ConfiguredMode   string `json:"configuredMode"`   // "auto" | "cloudflare" | "cfsm" | "host" | "disabled"
-	ActiveBackend    string `json:"activeBackend"`    // "cloudflare" | "cfsm" | "host" | "none"
-	ActiveEndpoint   string `json:"activeEndpoint"`   // redacted public base URL
+	ConfiguredMode   string `json:"configuredMode"` // "auto" | "cloudflare" | "cfsm" | "host" | "disabled"
+	ActiveBackend    string `json:"activeBackend"`  // "cloudflare" | "cfsm" | "host" | "none"
+	ActiveEndpoint   string `json:"activeEndpoint"` // redacted public base URL
 	PanelURL         string `json:"panelUrl,omitempty"`
 	HasAPISecret     bool   `json:"hasApiSecret"`
 	HasDeployToken   bool   `json:"hasDeployToken"`
