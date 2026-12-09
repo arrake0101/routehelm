@@ -6,6 +6,7 @@ import { FlowWorkspace } from '@/features/flow/FlowWorkspace';
 import { VpsTreeSidebar } from '@/features/host/VpsTreeSidebar';
 import { MonitorDashboard, resetCachedLocalPanelInfo } from '@/features/monitor/MonitorDashboard';
 import * as cfsmBridgeMod from '@/features/monitor/cfsmVirtualBridge';
+import { ProxyWorkbench } from '@/features/proxy/ProxyWorkbench';
 import {
   FlowApi,
   HostsApi,
@@ -13,13 +14,15 @@ import {
   ProxyApi,
   SubscriptionsApi,
   type HostRecord,
+  type ProxyLogEntry,
   type ProxyTrafficSample,
   type RunFlowResponse,
 } from '@/lib/bridge';
 import * as hostFormatMod from '@/lib/host-format';
 import * as i18nMod from '@/lib/i18n';
 import type { HostTelemetryFrame } from '@/lib/probe-types';
-import { resetStandaloneProxyApi } from '@/lib/proxy-standalone';
+import { createStandaloneProxyApi, resetStandaloneProxyApi } from '@/lib/proxy-standalone';
+import * as proxyTypesMod from '@/lib/proxy-types';
 import {
   applyTelemetryEvent,
   resetRuntimeStores,
@@ -374,5 +377,137 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
     ).length;
     expect(monitorRootRenders).toBe(0);
     expect(wsHubCtorSpy).toHaveBeenCalledTimes(0);
+  });
+
+  it('R5: rAF-batches 50 proxy log appends into 1 update, suspends while hidden with sync wake flush, preserves order/1000-cap, and isolates uptime/memoized subviews', async () => {
+    let logCb: ((entry: ProxyLogEntry) => void) | null = null;
+    let trafficCb: ((sample: ProxyTrafficSample) => void) | null = null;
+    const baseApi = createStandaloneProxyApi({
+      status: {
+        running: true,
+        state: 'running',
+        startedAt: '2026-12-10T00:00:00Z',
+        uptimeSec: 10,
+      },
+      logs: [],
+    });
+    const api = {
+      ...baseApi,
+      subscribeLogs: (cb: (entry: ProxyLogEntry) => void) => {
+        logCb = cb;
+        return () => {
+          logCb = null;
+        };
+      },
+      subscribeTraffic: (cb: (sample: ProxyTrafficSample) => void) => {
+        trafficCb = cb;
+        return () => {
+          trafficCb = null;
+        };
+      },
+    };
+
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    render(<ProxyWorkbench locale="en-US" api={api} initialView="logs" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('proxy-view-logs')).toBeInTheDocument();
+      expect(screen.getByTestId('proxy-uptime-text')).toBeInTheDocument();
+    });
+
+    const tFallbackSpy = vi.spyOn(proxyTypesMod, 'tFallback');
+    tFallbackSpy.mockClear();
+
+    // 1. Burst 50 log entries synchronously -> coalesced into 1 rAF flush (1 logs render instead of 50)
+    act(() => {
+      for (let i = 1; i <= 50; i += 1) {
+        logCb?.({
+          timestamp: `00:00:${String(i).padStart(2, '0')}`,
+          level: 'info',
+          payload: `burst-line-${i}`,
+        });
+      }
+    });
+    expect(rafQueue.length).toBe(1);
+    const logsRendersBeforeRaf = tFallbackSpy.mock.calls.filter(
+      (c) => c[1] === 'proxy.logs.aria',
+    ).length;
+    expect(logsRendersBeforeRaf).toBe(0);
+
+    act(() => {
+      const cb = rafQueue.shift();
+      cb?.(16);
+    });
+    const pre = screen.getByTestId('proxy-logs-pre');
+    expect(pre.textContent).toContain('burst-line-1');
+    expect(pre.textContent).toContain('burst-line-50');
+    const logsRendersAfterBurst = tFallbackSpy.mock.calls.filter(
+      (c) => c[1] === 'proxy.logs.aria',
+    ).length;
+    expect(logsRendersAfterBurst).toBe(1);
+
+    // 2. While hidden: 1,050 log entries suspend completely (0 rAF, 0 renders), then flush synchronously on wake capped at 1000 in exact order
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    tFallbackSpy.mockClear();
+    act(() => {
+      for (let i = 1; i <= 1050; i += 1) {
+        logCb?.({
+          timestamp: `01:${String(i).padStart(4, '0')}`,
+          level: 'info',
+          payload: `hidden-cap-${i}`,
+        });
+      }
+    });
+    expect(rafQueue.length).toBe(0);
+    expect(
+      tFallbackSpy.mock.calls.filter((c) => c[1] === 'proxy.logs.aria').length,
+    ).toBe(0);
+
+    // Wake -> synchronous flush, exact 1000-entry cap keeping newest 51..1050
+    Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    const wokenPre = screen.getByTestId('proxy-logs-pre');
+    expect(wokenPre.children.length).toBe(1000);
+    expect(wokenPre.firstElementChild?.textContent).toContain('hidden-cap-51');
+    expect(wokenPre.lastElementChild?.textContent).toContain('hidden-cap-1050');
+
+    // 3. 1 Hz traffic ticks on Logs view -> ProxyLogsView (memoized) renders 0 times
+    tFallbackSpy.mockClear();
+    for (let i = 1; i <= 5; i += 1) {
+      act(() => {
+        trafficCb?.({ upRateBps: i * 1000, downRateBps: i * 2000, timestampMs: 9000 + i * 1000 });
+      });
+    }
+    expect(
+      tFallbackSpy.mock.calls.filter((c) => c[1] === 'proxy.logs.aria').length,
+    ).toBe(0);
+
+    // 4. 5 seconds of uptime clock ticks -> ProxyWorkbench root renders 0 times
+    cleanup();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:10Z').getTime());
+    render(<ProxyWorkbench locale="en-US" api={api} initialView="overview" />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('proxy-uptime-text')).toHaveTextContent('00:00:10');
+    tFallbackSpy.mockClear();
+    act(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(screen.getByTestId('proxy-uptime-text')).toHaveTextContent('00:00:15');
+    const workbenchRootRenders = tFallbackSpy.mock.calls.filter(
+      (c) => c[1] === 'proxy.sidebar.aria',
+    ).length;
+    expect(workbenchRootRenders).toBe(0);
   });
 });

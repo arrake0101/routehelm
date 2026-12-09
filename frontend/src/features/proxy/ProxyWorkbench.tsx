@@ -26,7 +26,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   AlertAction,
@@ -74,7 +74,6 @@ import {
 import {
   pushProxyTrafficSample,
   recordProxyStatusTraffic,
-  useProxyTrafficHistory,
 } from '@/lib/runtime-stores';
 import type { SimulateRouteInput, SimulateRouteResult } from '@/lib/subscription-types';
 import { ProxyConnectionsView } from './ProxyConnectionsView';
@@ -146,10 +145,15 @@ const EMPTY_CONNECTIONS: ConnectionsSnapshotDTO = {
   closed: [],
 };
 
-function computeLiveUptimeSec(
-  anchor: { baseUptimeSec: number; receivedAtMs: number; startedAtMs: number },
-  nowMs: number,
-): number {
+const MAX_PROXY_LOGS = 1000;
+
+interface ProxyUptimeAnchor {
+  baseUptimeSec: number;
+  receivedAtMs: number;
+  startedAtMs: number;
+}
+
+function computeLiveUptimeSec(anchor: ProxyUptimeAnchor, nowMs: number): number {
   const { baseUptimeSec, receivedAtMs, startedAtMs } = anchor;
   if (Number.isFinite(startedAtMs)) {
     const fromStart = Math.floor((nowMs - startedAtMs) / 1000);
@@ -161,7 +165,67 @@ function computeLiveUptimeSec(
   return Math.max(0, baseUptimeSec + delta);
 }
 
-export function ProxyWorkbench({
+const ProxyUptimeClock = memo(function ProxyUptimeClock({
+  running,
+  anchor,
+}: {
+  running: boolean;
+  anchor: ProxyUptimeAnchor;
+}): React.ReactElement {
+  const [displayUptimeSec, setDisplayUptimeSec] = useState<number>(() =>
+    running ? computeLiveUptimeSec(anchor, Date.now()) : 0,
+  );
+
+  useEffect(() => {
+    if (!running) {
+      setDisplayUptimeSec(0);
+      return;
+    }
+    let timerId: number | null = null;
+    const syncNow = () => {
+      setDisplayUptimeSec(computeLiveUptimeSec(anchor, Date.now()));
+    };
+    const startTimer = () => {
+      if (timerId !== null) return;
+      timerId = window.setInterval(syncNow, 1000);
+    };
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopTimer();
+      } else {
+        syncNow();
+        startTimer();
+      }
+    };
+    if (typeof document === 'undefined' || !document.hidden) {
+      syncNow();
+      startTimer();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      stopTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+    };
+  }, [running, anchor]);
+
+  return (
+    <span className="mono" data-testid="proxy-uptime-text">
+      {formatUptimeAscii(displayUptimeSec)}
+    </span>
+  );
+});
+
+function ProxyWorkbenchImpl({
   locale,
   api = ProxyApi,
   initialView = 'overview',
@@ -182,7 +246,11 @@ export function ProxyWorkbench({
   const [status, setStatus] = useState<ProxyRuntimeStatus>(INITIAL_STATUS);
   const [serviceStatus, setServiceStatus] = useState<CoreServiceStatus | null>(null);
   const [statusLoaded, setStatusLoaded] = useState(false);
-  const [displayUptimeSec, setDisplayUptimeSec] = useState<number>(0);
+  const [uptimeAnchor, setUptimeAnchor] = useState<ProxyUptimeAnchor>(() => ({
+    baseUptimeSec: 0,
+    receivedAtMs: Date.now(),
+    startedAtMs: Number.NaN,
+  }));
   const [groups, setGroups] = useState<ProxyGroupDTO[]>([]);
   const [groupsLoaded, setGroupsLoaded] = useState(false);
   const [connections, setConnections] = useState<ConnectionsSnapshotDTO>(EMPTY_CONNECTIONS);
@@ -193,7 +261,6 @@ export function ProxyWorkbench({
   const [externalProfiles, setExternalProfiles] = useState<ExternalProxyProfile[]>([]);
   const [fetchedSubProfiles, setFetchedSubProfiles] = useState<ProxySubscriptionProfileOption[]>([]);
 
-  const { upHistory, downHistory } = useProxyTrafficHistory();
   const [connPaused, setConnPaused] = useState(false);
 
   const [dashboardCards, setDashboardCards] = useState<DashboardCardConfig[]>(() =>
@@ -257,12 +324,7 @@ export function ProxyWorkbench({
   const connPausedRef = useRef<boolean>(connPaused);
   connPausedRef.current = connPaused;
   const navTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-
-  const uptimeAnchorRef = useRef<{ baseUptimeSec: number; receivedAtMs: number; startedAtMs: number }>({
-    baseUptimeSec: 0,
-    receivedAtMs: Date.now(),
-    startedAtMs: Number.NaN,
-  });
+  const logBufferActionsRef = useRef<{ flush: () => void; clear: () => void } | null>(null);
 
   // Sync initialView when parent navigates via directive without remounting
   useEffect(() => {
@@ -298,45 +360,24 @@ export function ProxyWorkbench({
     setStatusLoaded(true);
     const nowMs = Date.now();
     const startedAtMs = next.startedAt ? Date.parse(next.startedAt) : Number.NaN;
-    uptimeAnchorRef.current = {
-      baseUptimeSec: Math.max(0, Math.floor(Number.isFinite(next.uptimeSec) ? next.uptimeSec : 0)),
-      receivedAtMs: nowMs,
-      startedAtMs,
-    };
-    setDisplayUptimeSec(
-      next.running ? computeLiveUptimeSec(uptimeAnchorRef.current, nowMs) : 0,
+    const baseUptimeSec = Math.max(
+      0,
+      Math.floor(Number.isFinite(next.uptimeSec) ? next.uptimeSec : 0),
     );
+    setUptimeAnchor((prev) => {
+      if (
+        prev.baseUptimeSec === baseUptimeSec &&
+        ((Number.isNaN(prev.startedAtMs) && Number.isNaN(startedAtMs)) ||
+          prev.startedAtMs === startedAtMs) &&
+        Math.abs(nowMs - prev.receivedAtMs) < 500
+      ) {
+        return prev;
+      }
+      return { baseUptimeSec, receivedAtMs: nowMs, startedAtMs };
+    });
     recordProxyStatusTraffic(next.upRateBps, next.downRateBps);
     onStatusChangeRef.current?.(next);
   }, []);
-
-  // Tick live uptime every second while running (paused when window hidden)
-  useEffect(() => {
-    if (!status.running) {
-      setDisplayUptimeSec(0);
-      return;
-    }
-    const updateTick = () => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      setDisplayUptimeSec(computeLiveUptimeSec(uptimeAnchorRef.current, Date.now()));
-    };
-    updateTick();
-    const timer = window.setInterval(updateTick, 1000);
-    const onVisibility = () => {
-      if (typeof document !== 'undefined' && !document.hidden) {
-        updateTick();
-      }
-    };
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibility);
-    }
-    return () => {
-      window.clearInterval(timer);
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibility);
-      }
-    };
-  }, [status.running, status.startedAt, status.uptimeSec]);
 
   const syncGroups = useCallback(async () => {
     try {
@@ -436,8 +477,56 @@ export function ProxyWorkbench({
     let pendingTraffic: ProxyTrafficSample | null = null;
     let pendingMemory: ProxyMemorySample | null = null;
     let pendingConnections: ConnectionsSnapshotDTO | null = null;
+    let pendingLogs: ProxyLogEntry[] = [];
+    let logRafId: number | null = null;
     let pendingSubRefresh = false;
     let subRefreshTimer: number | null = null;
+
+    const cancelLogRaf = () => {
+      if (logRafId !== null) {
+        if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(logRafId);
+        }
+        logRafId = null;
+      }
+    };
+
+    const flushPendingLogs = () => {
+      cancelLogRaf();
+      if (!active || pendingLogs.length === 0) {
+        pendingLogs = [];
+        return;
+      }
+      const batch = pendingLogs;
+      pendingLogs = [];
+      setLogs((prev) => {
+        const total = prev.length + batch.length;
+        if (total <= MAX_PROXY_LOGS) return [...prev, ...batch];
+        if (batch.length >= MAX_PROXY_LOGS) return batch.slice(-MAX_PROXY_LOGS);
+        return [...prev.slice(total - MAX_PROXY_LOGS), ...batch];
+      });
+      setLogSeq((v) => v + 1);
+    };
+
+    const scheduleLogFlush = () => {
+      if (logRafId !== null) return;
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        logRafId = window.requestAnimationFrame(() => {
+          logRafId = null;
+          flushPendingLogs();
+        });
+      } else {
+        flushPendingLogs();
+      }
+    };
+
+    logBufferActionsRef.current = {
+      flush: flushPendingLogs,
+      clear: () => {
+        cancelLogRaf();
+        pendingLogs = [];
+      },
+    };
 
     const runSubscriptionRefresh = () => {
       if (!active) return;
@@ -562,8 +651,17 @@ export function ProxyWorkbench({
       unsubs.push(
         api.subscribeLogs((entry) => {
           if (!active) return;
-          setLogs((prev) => [...prev.slice(-999), entry]);
-          setLogSeq((v) => v + 1);
+          pendingLogs.push(entry);
+          if (pendingLogs.length > MAX_PROXY_LOGS * 2) {
+            pendingLogs = pendingLogs.slice(-MAX_PROXY_LOGS);
+          }
+          if (
+            (typeof document !== 'undefined' && document.hidden) ||
+            activeViewRef.current !== 'logs'
+          ) {
+            return;
+          }
+          scheduleLogFlush();
         }),
       );
     }
@@ -610,6 +708,9 @@ export function ProxyWorkbench({
         pendingConnections = null;
         applyConnectionsSnapshot(flushed);
       }
+      if (activeViewRef.current === 'logs' && pendingLogs.length > 0) {
+        flushPendingLogs();
+      }
       if (pendingSubRefresh) {
         pendingSubRefresh = false;
         runSubscriptionRefresh();
@@ -622,6 +723,9 @@ export function ProxyWorkbench({
 
     return () => {
       active = false;
+      cancelLogRaf();
+      pendingLogs = [];
+      logBufferActionsRef.current = null;
       if (subRefreshTimer !== null) {
         window.clearTimeout(subRefreshTimer);
         subRefreshTimer = null;
@@ -632,6 +736,13 @@ export function ProxyWorkbench({
       }
     };
   }, [api, applyStatus, refreshCore, syncGroups]);
+
+  // Flush any buffered live logs synchronously when switching to the Logs sub-view
+  useEffect(() => {
+    if (activeView === 'logs' && (typeof document === 'undefined' || !document.hidden)) {
+      logBufferActionsRef.current?.flush();
+    }
+  }, [activeView]);
 
   // Fetch data when switching sub-views or changing log level
   useEffect(() => {
@@ -1278,6 +1389,112 @@ export function ProxyWorkbench({
   };
 
   const effectiveSimulateRoute = onSimulateRoute ?? api.simulateRoute;
+
+  const handleRefreshGroupsView = useCallback(
+    () => refreshActiveViewData('groups'),
+    [refreshActiveViewData],
+  );
+  const handleSelectGroupNode = useCallback(
+    async (groupName: string, nodeName: string) => {
+      setActionError('');
+      try {
+        const updated = await api.selectGroupNode(groupName, nodeName);
+        setGroups(updated);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api],
+  );
+  const handleTestNodeDelay = useCallback(
+    async (nodeName: string) => {
+      setActionError('');
+      try {
+        const rtt = await api.testNodeDelay(nodeName);
+        setGroups((prev) =>
+          prev.map((g) => ({
+            ...g,
+            nodes: g.nodes.map((n) => (n.name === nodeName ? { ...n, delayMs: rtt } : n)),
+          })),
+        );
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api],
+  );
+  const handleTestGroupDelay = useCallback(
+    async (groupName: string) => {
+      setActionError('');
+      try {
+        const delays = await api.testGroupDelay(groupName);
+        setGroups((prev) =>
+          prev.map((g) =>
+            g.name !== groupName
+              ? g
+              : {
+                  ...g,
+                  nodes: g.nodes.map((n) =>
+                    typeof delays[n.name] === 'number' ? { ...n, delayMs: delays[n.name] } : n,
+                  ),
+                },
+          ),
+        );
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api],
+  );
+  const handleToggleConnPause = useCallback(() => {
+    setConnPaused((v) => !v);
+  }, []);
+  const handleCloseConnection = useCallback(
+    async (id: string) => {
+      setActionError('');
+      try {
+        await api.closeConnection(id);
+        const snap = await api.getConnections();
+        setConnections(snap);
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : String(err));
+      }
+    },
+    [api],
+  );
+  const handleCloseAllConnections = useCallback(async () => {
+    setActionError('');
+    try {
+      await api.closeAllConnections();
+      const snap = await api.getConnections();
+      setConnections(snap);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, [api]);
+  const handleRefreshRulesView = useCallback(
+    () => refreshActiveViewData('rules'),
+    [refreshActiveViewData],
+  );
+  const handleChangeLogLevel = useCallback((lv: ProxyLogLevel) => {
+    setLogLevel(lv);
+  }, []);
+  const handleClearLogs = useCallback(async () => {
+    setActionError('');
+    try {
+      logBufferActionsRef.current?.clear();
+      await api.clearLogs();
+      setLogs([]);
+      setLogSeq((v) => v + 1);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    }
+  }, [api]);
+  const handleRunConnectivityChecks = useCallback(() => api.runConnectivityChecks(), [api]);
+  const handleRunStunTest = useCallback(
+    (server?: string) => api.runStunTest(server),
+    [api],
+  );
   const visibleStatusError =
     status.lastError && status.lastError !== dismissedLastError ? status.lastError : '';
   const runtimeErrorText = actionError || visibleStatusError;
@@ -1459,9 +1676,7 @@ export function ProxyWorkbench({
                   <Loader2 className="h-3.5 w-3.5 animate-spin" data-testid="proxy-toggle-spinner" />
                 ) : status.running ? (
                   <>
-                    <span className="mono" data-testid="proxy-uptime-text">
-                      {formatUptimeAscii(displayUptimeSec)}
-                    </span>
+                    <ProxyUptimeClock running={status.running} anchor={uptimeAnchor} />
                     <SquareIcon className="h-2.5 w-2.5 fill-current" />
                   </>
                 ) : (
@@ -1660,8 +1875,6 @@ export function ProxyWorkbench({
                     locale={locale}
                     status={status}
                     serviceStatus={serviceStatus}
-                    upHistory={upHistory}
-                    downHistory={downHistory}
                     subscriptionProfiles={subscriptionProfiles}
                     externalProfiles={externalProfiles}
                     dashboardCards={dashboardCards}
@@ -1715,52 +1928,10 @@ export function ProxyWorkbench({
                     locale={locale}
                     groups={groups}
                     loading={loadingSubView}
-                    onRefresh={() => refreshActiveViewData('groups')}
-                    onSelectNode={async (groupName, nodeName) => {
-                      setActionError('');
-                      try {
-                        const updated = await api.selectGroupNode(groupName, nodeName);
-                        setGroups(updated);
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
-                    onTestNode={async (nodeName) => {
-                      setActionError('');
-                      try {
-                        const rtt = await api.testNodeDelay(nodeName);
-                        setGroups((prev) =>
-                          prev.map((g) => ({
-                            ...g,
-                            nodes: g.nodes.map((n) => (n.name === nodeName ? { ...n, delayMs: rtt } : n)),
-                          })),
-                        );
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
-                    onTestGroup={async (groupName) => {
-                      setActionError('');
-                      try {
-                        const delays = await api.testGroupDelay(groupName);
-                        setGroups((prev) =>
-                          prev.map((g) =>
-                            g.name !== groupName
-                              ? g
-                              : {
-                                  ...g,
-                                  nodes: g.nodes.map((n) =>
-                                    typeof delays[n.name] === 'number'
-                                      ? { ...n, delayMs: delays[n.name] }
-                                      : n,
-                                  ),
-                                },
-                          ),
-                        );
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
+                    onRefresh={handleRefreshGroupsView}
+                    onSelectNode={handleSelectGroupNode}
+                    onTestNode={handleTestNodeDelay}
+                    onTestGroup={handleTestGroupDelay}
                     onJumpToHost={onJumpToHost}
                   />
                 )}
@@ -1770,27 +1941,9 @@ export function ProxyWorkbench({
                     locale={locale}
                     snapshot={connections}
                     paused={connPaused}
-                    onTogglePause={() => setConnPaused((v) => !v)}
-                    onCloseConnection={async (id) => {
-                      setActionError('');
-                      try {
-                        await api.closeConnection(id);
-                        const snap = await api.getConnections();
-                        setConnections(snap);
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
-                    onCloseAllConnections={async () => {
-                      setActionError('');
-                      try {
-                        await api.closeAllConnections();
-                        const snap = await api.getConnections();
-                        setConnections(snap);
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
+                    onTogglePause={handleToggleConnPause}
+                    onCloseConnection={handleCloseConnection}
+                    onCloseAllConnections={handleCloseAllConnections}
                   />
                 )}
 
@@ -1799,7 +1952,7 @@ export function ProxyWorkbench({
                     locale={locale}
                     rules={rules}
                     loading={loadingSubView}
-                    onRefresh={() => refreshActiveViewData('rules')}
+                    onRefresh={handleRefreshRulesView}
                   />
                 )}
 
@@ -1809,17 +1962,8 @@ export function ProxyWorkbench({
                     logs={logs}
                     logSeq={logSeq}
                     level={logLevel}
-                    onChangeLevel={(lv) => setLogLevel(lv)}
-                    onClearLogs={async () => {
-                      setActionError('');
-                      try {
-                        await api.clearLogs();
-                        setLogs([]);
-                        setLogSeq((v) => v + 1);
-                      } catch (err) {
-                        setActionError(err instanceof Error ? err.message : String(err));
-                      }
-                    }}
+                    onChangeLevel={handleChangeLogLevel}
+                    onClearLogs={handleClearLogs}
                   />
                 )}
 
@@ -1828,8 +1972,8 @@ export function ProxyWorkbench({
                     locale={locale}
                     status={status}
                     routingProfileId={activeRoutingProfileId}
-                    onRunConnectivityChecks={() => api.runConnectivityChecks()}
-                    onRunStunTest={(server) => api.runStunTest(server)}
+                    onRunConnectivityChecks={handleRunConnectivityChecks}
+                    onRunStunTest={handleRunStunTest}
                     onSimulateRoute={effectiveSimulateRoute}
                   />
                 )}
@@ -2579,3 +2723,6 @@ export function ProxyWorkbench({
     </div>
   );
 }
+
+export const ProxyWorkbench = memo(ProxyWorkbenchImpl);
+ProxyWorkbench.displayName = 'ProxyWorkbench';

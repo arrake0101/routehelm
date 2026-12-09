@@ -16,7 +16,7 @@ import {
   WrenchIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useRef } from 'react';
+import { memo, useMemo, useRef } from 'react';
 import {
   Badge,
   Button,
@@ -40,6 +40,7 @@ import {
   type ProxySourceKind,
   type ProxySubscriptionProfileOption,
 } from '@/lib/proxy-types';
+import { useProxyTrafficHistory } from '@/lib/runtime-stores';
 
 export type DashboardCardId =
   | 'uploadTraffic'
@@ -127,8 +128,8 @@ export interface ProxyOverviewViewProps {
   locale: string;
   status: ProxyRuntimeStatus;
   serviceStatus?: CoreServiceStatus | null;
-  upHistory: number[];
-  downHistory: number[];
+  upHistory?: number[];
+  downHistory?: number[];
   subscriptionProfiles: ProxySubscriptionProfileOption[];
   externalProfiles: ExternalProxyProfile[];
   dashboardCards?: DashboardCardConfig[];
@@ -254,7 +255,33 @@ function modeGridColsClass(count: number): string {
   return 'grid-cols-3';
 }
 
-export function ProxyOverviewView({
+const ProxyTrafficSparkline = memo(function ProxyTrafficSparkline({
+  kind,
+  samplesOverride,
+}: {
+  kind: 'up' | 'down';
+  samplesOverride?: number[];
+}): React.ReactElement {
+  const history = useProxyTrafficHistory();
+  const samples = samplesOverride ?? (kind === 'up' ? history.upHistory : history.downHistory);
+  const spark = useMemo(() => buildSparklinePaths(samples), [samples]);
+  return (
+    <div className="mt-0.5 flex h-[38px] items-end justify-end">
+      <svg width="176" height="36" viewBox="0 0 176 36" aria-hidden="true" className="max-w-full">
+        <path d={spark.areaPath} fill="var(--rh-bg-muted)" />
+        <polyline
+          fill="none"
+          stroke="var(--rh-text-primary)"
+          strokeWidth="1.5"
+          strokeLinejoin="round"
+          points={spark.linePoints}
+        />
+      </svg>
+    </div>
+  );
+});
+
+function ProxyOverviewViewImpl({
   locale,
   status,
   serviceStatus,
@@ -282,8 +309,6 @@ export function ProxyOverviewView({
   const t = (key: string, zh: string, en: string, vars?: Record<string, string | number>) =>
     tFallback(locale, key, zh, en, vars);
 
-  const upSpark = buildSparklinePaths(upHistory);
-  const downSpark = buildSparklinePaths(downHistory);
   const modeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const totalProfilesCount = subscriptionProfiles.length + externalProfiles.length;
@@ -654,18 +679,7 @@ export function ProxyOverviewView({
                 {formatBytesAscii(status.upTotalBytes)}
               </div>
             </div>
-            <div className="mt-0.5 flex h-[38px] items-end justify-end">
-              <svg width="176" height="36" viewBox="0 0 176 36" aria-hidden="true" className="max-w-full">
-                <path d={upSpark.areaPath} fill="var(--rh-bg-muted)" />
-                <polyline
-                  fill="none"
-                  stroke="var(--rh-text-primary)"
-                  strokeWidth="1.5"
-                  strokeLinejoin="round"
-                  points={upSpark.linePoints}
-                />
-              </svg>
-            </div>
+            <ProxyTrafficSparkline kind="up" samplesOverride={upHistory} />
           </div>
         );
 
@@ -686,18 +700,7 @@ export function ProxyOverviewView({
                 {formatBytesAscii(status.downTotalBytes)}
               </div>
             </div>
-            <div className="mt-0.5 flex h-[38px] items-end justify-end">
-              <svg width="176" height="36" viewBox="0 0 176 36" aria-hidden="true" className="max-w-full">
-                <path d={downSpark.areaPath} fill="var(--rh-bg-muted)" />
-                <polyline
-                  fill="none"
-                  stroke="var(--rh-text-primary)"
-                  strokeWidth="1.5"
-                  strokeLinejoin="round"
-                  points={downSpark.linePoints}
-                />
-              </svg>
-            </div>
+            <ProxyTrafficSparkline kind="down" samplesOverride={downHistory} />
           </div>
         );
 
@@ -1088,3 +1091,6 @@ export function ProxyOverviewView({
     </section>
   );
 }
+
+export const ProxyOverviewView = memo(ProxyOverviewViewImpl);
+ProxyOverviewView.displayName = 'ProxyOverviewView';

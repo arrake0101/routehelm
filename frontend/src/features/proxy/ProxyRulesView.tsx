@@ -1,6 +1,6 @@
 import { RefreshCwIcon, SearchIcon, ShieldCheckIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import { Badge, Button, Input } from '@/components/ui';
 import { isPureAscii, safeMonoAscii, tFallback, type ProxyRuleDTO } from '@/lib/proxy-types';
 
@@ -11,7 +11,7 @@ export interface ProxyRulesViewProps {
   onRefresh: () => void | Promise<void>;
 }
 
-export function ProxyRulesView({
+function ProxyRulesViewImpl({
   locale,
   rules,
   loading,
@@ -141,3 +141,6 @@ export function ProxyRulesView({
     </section>
   );
 }
+
+export const ProxyRulesView = memo(ProxyRulesViewImpl);
+ProxyRulesView.displayName = 'ProxyRulesView';
