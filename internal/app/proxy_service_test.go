@@ -806,10 +806,10 @@ func TestWailsTrayLabelsAndTooltipIncludeProxy(t *testing.T) {
 	}
 
 	_, zhLabels := resolveTrayMenuLabels(deps)
-	if zhLabels.LocalProxy == "" || zhLabels.ModeRule == "" || zhLabels.SystemProxyOff == "" ||
+	if zhLabels.OpenWindow == "" || zhLabels.ModeRule == "" || zhLabels.SystemProxyOff == "" ||
 		zhLabels.SystemProxyOn == "" || zhLabels.TunOn == "" || zhLabels.TunOff == "" ||
 		zhLabels.TunPending == "" || zhLabels.ProxyStart == "" || zhLabels.ProxyStop == "" ||
-		zhLabels.ServiceReady == "" || zhLabels.ServiceTag == "" {
+		zhLabels.ServiceReady == "" || zhLabels.ServiceTag == "" || zhLabels.RoutingMode == "" {
 		t.Fatalf("missing zh tray proxy labels: %+v", zhLabels)
 	}
 	if zhLabels.TunOn != "TUN 模式：已开启" || zhLabels.TunOff != "TUN 模式：已关闭" ||
@@ -867,23 +867,23 @@ func TestWailsTrayLabelsAndTooltipIncludeProxy(t *testing.T) {
 	_, enLabels := resolveTrayMenuLabels(deps)
 	for name, val := range map[string]string{
 		"OpenWindow":     enLabels.OpenWindow,
-		"LocalProxy":     enLabels.LocalProxy,
 		"ProxyRunning":   enLabels.ProxyRunning,
 		"ProxyStopped":   enLabels.ProxyStopped,
 		"ProxyStart":     enLabels.ProxyStart,
 		"ProxyStop":      enLabels.ProxyStop,
+		"SystemProxy":    enLabels.SystemProxy,
 		"SystemProxyOn":  enLabels.SystemProxyOn,
 		"SystemProxyOff": enLabels.SystemProxyOff,
+		"TunMode":        enLabels.TunMode,
 		"TunOn":          enLabels.TunOn,
 		"TunOff":         enLabels.TunOff,
 		"TunPending":     enLabels.TunPending,
 		"ServiceReady":   enLabels.ServiceReady,
 		"ServiceTag":     enLabels.ServiceTag,
+		"RoutingMode":    enLabels.RoutingMode,
 		"ModeRule":       enLabels.ModeRule,
 		"ModeGlobal":     enLabels.ModeGlobal,
 		"ModeDirect":     enLabels.ModeDirect,
-		"Subscriptions":  enLabels.Subscriptions,
-		"Workflows":      enLabels.Workflows,
 		"Quit":           enLabels.Quit,
 	} {
 		if strings.TrimSpace(val) == "" {

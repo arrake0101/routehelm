@@ -33,7 +33,7 @@ function createMockShellApi(): TrayShellBridge & {
   };
 }
 
-describe('TrayPopoverApp', () => {
+describe('TrayPopoverApp (Scheme B)', () => {
   afterEach(() => {
     cleanup();
     window.localStorage?.clear();
@@ -41,7 +41,7 @@ describe('TrayPopoverApp', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders stopped state cleanly with zero CJK in mono and starts proxy with System Proxy switch', async () => {
+  it('renders Scheme B stopped state with zero quick-jump items, toggles power switch and clickable System Proxy row without double-firing', async () => {
     const api = createStandaloneProxyApi({
       status: {
         running: false,
@@ -53,41 +53,69 @@ describe('TrayPopoverApp', () => {
         downRateBps: 0,
         activeConnections: 0,
       },
+      coreService: {
+        installed: true,
+        running: true,
+        healthy: true,
+      },
     });
     const shellApi = createMockShellApi();
-    const settings = defaultSettings();
+    const startSpy = vi.spyOn(api, 'start');
+    const stopSpy = vi.spyOn(api, 'stop');
+    const setSysProxySpy = vi.spyOn(api, 'setSystemProxy');
 
     const { container } = render(
       <TrayPopoverApp
         api={api}
         shellApi={shellApi}
-        settingsApi={{ get: vi.fn().mockResolvedValue(settings) }}
+        settingsApi={{ get: vi.fn().mockResolvedValue(defaultSettings()) }}
         subscribeEvents={() => () => {}}
       />,
     );
 
     await waitFor(() => {
       expect(screen.getByTestId('tray-state-text')).toHaveTextContent('代理已停止');
+      expect(screen.getByTestId('tray-service-subtitle')).toHaveTextContent('核心服务已就绪');
     });
 
     expect(screen.getByTestId('tray-port-pill')).toHaveTextContent(':7897');
-    expect(screen.getByTestId('tray-stopped-hint')).toBeInTheDocument();
-    expect(screen.getByTestId('tray-up-rate')).toHaveTextContent('0B/s');
-    expect(screen.getByTestId('tray-down-rate')).toHaveTextContent('0B/s');
-    expect(screen.getByTestId('tray-conn-count')).toHaveTextContent('0');
+    expect(screen.getByTestId('tray-profile-row')).toBeInTheDocument();
+    expect(screen.getByTestId('tray-tun-sublabel')).toHaveTextContent('未开启');
+    expect(screen.getByTestId('tray-open-main-btn')).toHaveTextContent('打开主窗口');
+    expect(screen.getByTestId('tray-quit-btn')).toHaveTextContent('退出 RouteHelm');
+    expect(screen.queryByTestId('tray-nav-proxy')).toBeNull();
+    expect(screen.queryByTestId('tray-nav-subscriptions')).toBeNull();
+    expect(screen.queryByTestId('tray-nav-workflows')).toBeNull();
+    expect(screen.queryByTestId('tray-open-proxy-link')).toBeNull();
+    assertZeroCjkInMono(container);
+
+    fireEvent.click(screen.getByTestId('tray-sysproxy-row'));
+
+    await waitFor(() => {
+      expect(startSpy).toHaveBeenCalledTimes(1);
+      expect(startSpy).toHaveBeenCalledWith({ systemProxy: true });
+      expect(screen.getByTestId('tray-state-text')).toHaveTextContent('代理运行中');
+      expect(screen.getByTestId('tray-node-select')).toBeInTheDocument();
+    });
     assertZeroCjkInMono(container);
 
     fireEvent.click(screen.getByTestId('tray-sysproxy-switch'));
 
     await waitFor(() => {
-      expect(screen.getByTestId('tray-state-text')).toHaveTextContent('代理运行中');
-      expect(screen.getByTestId('tray-sysproxy-sublabel')).toHaveTextContent('已开启');
-      expect(screen.getByTestId('tray-node-select')).toBeInTheDocument();
+      expect(setSysProxySpy).toHaveBeenCalledTimes(1);
+      expect(setSysProxySpy).toHaveBeenCalledWith(false);
+    });
+
+    fireEvent.click(screen.getByTestId('tray-power-switch'));
+
+    await waitFor(() => {
+      expect(stopSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('tray-state-text')).toHaveTextContent('代理已停止');
     });
     assertZeroCjkInMono(container);
   });
 
-  it('renders running+TUN+Service state, switches routing mode and selector node', async () => {
+  it('renders running+TUN+Service state, inline speed line, segmented modes, single-row node selector, and clickable TUN row', async () => {
     const api = createStandaloneProxyApi({
       status: {
         running: true,
@@ -99,7 +127,6 @@ describe('TrayPopoverApp', () => {
         runningViaService: true,
         serviceInstalled: true,
         serviceRunning: true,
-        startupMs: 240,
         mode: 'Rule',
         modeList: ['Rule', 'Global', 'Direct'],
         upRateBps: 256 * 1024,
@@ -115,6 +142,7 @@ describe('TrayPopoverApp', () => {
     const shellApi = createMockShellApi();
     const setModeSpy = vi.spyOn(api, 'setMode');
     const selectNodeSpy = vi.spyOn(api, 'selectGroupNode');
+    const setTunSpy = vi.spyOn(api, 'setTunMode');
 
     const { container } = render(
       <TrayPopoverApp
@@ -126,14 +154,12 @@ describe('TrayPopoverApp', () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('tray-startup-badge')).toHaveTextContent('240ms');
       expect(screen.getByTestId('tray-tun-sublabel')).toHaveTextContent('mixed | Service');
       expect(screen.getByTestId('tray-node-select')).toHaveTextContent('JP-Tokyo-01');
     });
 
     expect(screen.getByTestId('tray-up-rate')).toHaveTextContent('256K/s');
     expect(screen.getByTestId('tray-down-rate')).toHaveTextContent('12.5M/s');
-    expect(screen.getByTestId('tray-conn-count')).toHaveTextContent('4');
     expect(screen.getByTestId('tray-selected-node-delay')).toHaveTextContent('36ms');
     assertZeroCjkInMono(container);
 
@@ -155,6 +181,12 @@ describe('TrayPopoverApp', () => {
       expect(selectNodeSpy).toHaveBeenCalledWith('Strict', 'US-West-Chain');
       expect(screen.getByTestId('tray-node-select')).toHaveTextContent('US-West-Chain');
       expect(screen.getByTestId('tray-selected-node-delay')).toHaveTextContent('138ms');
+    });
+
+    fireEvent.click(screen.getByTestId('tray-tun-row'));
+    await waitFor(() => {
+      expect(setTunSpy).toHaveBeenCalledTimes(1);
+      expect(setTunSpy).toHaveBeenCalledWith(false);
     });
     assertZeroCjkInMono(container);
   });
@@ -201,7 +233,7 @@ describe('TrayPopoverApp', () => {
     });
   });
 
-  it('syncs theme and locale live on settings:updated and invokes shell navigation, Escape hide, and Quit', async () => {
+  it('syncs theme and locale live on settings:updated, invokes Open RouteHelm / Escape / Quit, and omits all quick-jump buttons', async () => {
     await ensureLocaleLoaded('en-US');
     const api = createStandaloneProxyApi({
       status: {
@@ -252,22 +284,19 @@ describe('TrayPopoverApp', () => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
       expect(document.documentElement.lang).toBe('en-US');
       expect(screen.getByTestId('tray-state-text')).toHaveTextContent('Proxy Running');
-      expect(screen.getByTestId('tray-quit-btn')).toHaveTextContent('Quit');
+      expect(screen.getByTestId('tray-open-main-btn')).toHaveTextContent('Open RouteHelm');
+      expect(screen.getByTestId('tray-quit-btn')).toHaveTextContent('Quit RouteHelm');
     });
     expect(hasCjk(container.textContent ?? '')).toBe(false);
     assertZeroCjkInMono(container);
 
+    expect(screen.queryByTestId('tray-nav-proxy')).toBeNull();
+    expect(screen.queryByTestId('tray-nav-subscriptions')).toBeNull();
+    expect(screen.queryByTestId('tray-nav-workflows')).toBeNull();
+    expect(screen.queryByTestId('tray-open-proxy-link')).toBeNull();
+
     fireEvent.click(screen.getByTestId('tray-open-main-btn'));
     expect(shellApi.openMainWindow).toHaveBeenCalledWith('');
-
-    fireEvent.click(screen.getByTestId('tray-nav-proxy'));
-    expect(shellApi.openMainWindow).toHaveBeenCalledWith('proxy');
-
-    fireEvent.click(screen.getByTestId('tray-nav-subscriptions'));
-    expect(shellApi.openMainWindow).toHaveBeenCalledWith('subscriptions');
-
-    fireEvent.click(screen.getByTestId('tray-nav-workflows'));
-    expect(shellApi.openMainWindow).toHaveBeenCalledWith('workflows');
 
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(shellApi.hideTrayPopover).toHaveBeenCalledTimes(1);

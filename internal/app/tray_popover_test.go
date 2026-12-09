@@ -38,7 +38,7 @@ func TestTrayPopoverWindowOptionsCrossPlatform(t *testing.T) {
 	if lightOpts.Name != "routehelm-tray" || lightOpts.URL != "/?view=tray" {
 		t.Fatalf("unexpected tray popover identity/url: %+v", lightOpts)
 	}
-	if lightOpts.Width != 328 || lightOpts.Height != 428 {
+	if lightOpts.Width != 280 || lightOpts.Height != 316 {
 		t.Fatalf("unexpected tray popover dimensions: %dx%d", lightOpts.Width, lightOpts.Height)
 	}
 	if !lightOpts.Frameless || !lightOpts.AlwaysOnTop || !lightOpts.DisableResize ||
@@ -85,7 +85,8 @@ func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
 
 	_, zhLabels := resolveTrayMenuLabels(deps)
 	if zhLabels.SystemProxy != "系统代理" || zhLabels.TunMode != "TUN 模式" ||
-		zhLabels.RoutingMode != "路由模式" || zhLabels.QuickNavigate != "快速跳转" {
+		zhLabels.RoutingMode != "路由模式" || zhLabels.OpenWindow != "打开主窗口" ||
+		zhLabels.Quit != "退出 RouteHelm" {
 		t.Fatalf("unexpected zh native tray labels: %+v", zhLabels)
 	}
 
@@ -99,11 +100,24 @@ func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
 	zhMenu := application.NewMenu()
 	populateTrayMenu(zhMenu, zhLabels, stoppedSnap, trayMenuActions{})
 
+	zhItems := collectMenuItems(zhMenu)
+	if len(zhItems) != 9 {
+		t.Fatalf("expected 9 minimal tray menu items, got %d", len(zhItems))
+	}
+
 	var checkboxes []*application.MenuItem
 	var submenus []*application.MenuItem
-	for _, it := range collectMenuItems(zhMenu) {
-		if strings.Contains(it.Label(), "✓") {
-			t.Fatalf("native tray menu should not use raw checkmark prefix: %q", it.Label())
+	var separators int
+	for _, it := range zhItems {
+		lbl := it.Label()
+		if strings.Contains(lbl, "✓") {
+			t.Fatalf("native tray menu should not use raw checkmark prefix: %q", lbl)
+		}
+		if strings.Contains(lbl, "快速跳转") || strings.Contains(lbl, "节点与订阅") || strings.Contains(lbl, "工作流") || strings.Contains(lbl, "运维流程") {
+			t.Fatalf("removed quick-navigate item still present in zh tray menu: %q", lbl)
+		}
+		if it.IsSeparator() {
+			separators++
 		}
 		if it.IsCheckbox() {
 			checkboxes = append(checkboxes, it)
@@ -111,6 +125,9 @@ func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
 		if it.IsSubmenu() {
 			submenus = append(submenus, it)
 		}
+	}
+	if separators != 2 {
+		t.Fatalf("expected 2 separators in minimal tray menu, got %d", separators)
 	}
 	if len(checkboxes) != 2 {
 		t.Fatalf("expected 2 native checkboxes (System Proxy + TUN), got %d", len(checkboxes))
@@ -121,8 +138,11 @@ func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
 	if checkboxes[1].Label() != zhLabels.TunPending || checkboxes[1].Checked() {
 		t.Fatalf("unexpected stopped pending TUN checkbox: label=%q checked=%v", checkboxes[1].Label(), checkboxes[1].Checked())
 	}
-	if len(submenus) != 2 {
-		t.Fatalf("expected 2 submenus (Routing Mode + Quick Navigate), got %d", len(submenus))
+	if len(submenus) != 1 || submenus[0].Label() != zhLabels.RoutingMode {
+		t.Fatalf("expected only 1 submenu (Routing Mode) with no Quick Navigate, got %d", len(submenus))
+	}
+	if zhItems[7].Label() != zhLabels.OpenWindow || zhItems[8].Label() != zhLabels.Quit {
+		t.Fatalf("expected final items to be OpenWindow + Quit, got %q and %q", zhItems[7].Label(), zhItems[8].Label())
 	}
 	modeRadios := collectMenuItems(submenus[0].GetSubmenu())
 	if len(modeRadios) != 3 {
@@ -146,14 +166,18 @@ func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
 	}
 	_, enLabels := resolveTrayMenuLabels(deps)
 	for name, val := range map[string]string{
-		"SystemProxy":   enLabels.SystemProxy,
-		"TunMode":       enLabels.TunMode,
-		"RoutingMode":   enLabels.RoutingMode,
-		"QuickNavigate": enLabels.QuickNavigate,
+		"OpenWindow":  enLabels.OpenWindow,
+		"SystemProxy": enLabels.SystemProxy,
+		"TunMode":     enLabels.TunMode,
+		"RoutingMode": enLabels.RoutingMode,
+		"Quit":        enLabels.Quit,
 	} {
 		if strings.TrimSpace(val) == "" || hasCJK(val) {
 			t.Fatalf("invalid en-US tray label %s=%q", name, val)
 		}
+	}
+	if enLabels.OpenWindow != "Open RouteHelm" || enLabels.Quit != "Quit RouteHelm" {
+		t.Fatalf("unexpected en-US open/quit labels: open=%q quit=%q", enLabels.OpenWindow, enLabels.Quit)
 	}
 
 	runningSnap := trayProxySnapshot{
@@ -170,18 +194,33 @@ func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
 	enMenu := application.NewMenu()
 	populateTrayMenu(enMenu, enLabels, runningSnap, trayMenuActions{})
 
+	enItems := collectMenuItems(enMenu)
+	if len(enItems) != 9 {
+		t.Fatalf("expected 9 minimal en-US tray menu items, got %d", len(enItems))
+	}
 	enCheckboxes := []*application.MenuItem{}
+	enSubmenus := []*application.MenuItem{}
 	var enModeSub *application.Menu
-	for _, it := range collectMenuItems(enMenu) {
-		if hasCJK(it.Label()) {
-			t.Fatalf("en-US tray menu item contains CJK: %q", it.Label())
+	for _, it := range enItems {
+		lbl := it.Label()
+		if hasCJK(lbl) {
+			t.Fatalf("en-US tray menu item contains CJK: %q", lbl)
+		}
+		if strings.Contains(lbl, "Quick Navigate") || strings.Contains(lbl, "Subscriptions") || strings.Contains(lbl, "Workflows") || strings.Contains(lbl, "Runbooks") {
+			t.Fatalf("removed quick-navigate item still present in en-US tray menu: %q", lbl)
 		}
 		if it.IsCheckbox() {
 			enCheckboxes = append(enCheckboxes, it)
 		}
-		if it.IsSubmenu() && it.Label() == enLabels.RoutingMode {
-			enModeSub = it.GetSubmenu()
+		if it.IsSubmenu() {
+			enSubmenus = append(enSubmenus, it)
+			if lbl == enLabels.RoutingMode {
+				enModeSub = it.GetSubmenu()
+			}
 		}
+	}
+	if len(enSubmenus) != 1 || enModeSub == nil {
+		t.Fatalf("expected only Routing Mode submenu in en-US tray menu, got %d", len(enSubmenus))
 	}
 	if len(enCheckboxes) != 2 || !enCheckboxes[0].Checked() || !enCheckboxes[1].Checked() {
 		t.Fatalf("expected both checkboxes checked when running with SysProxy+TUN")

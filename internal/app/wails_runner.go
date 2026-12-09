@@ -67,7 +67,6 @@ func init() {
 
 type trayMenuLabels struct {
 	OpenWindow     string
-	LocalProxy     string
 	ProxyRunning   string
 	ProxyStopped   string
 	ProxyStart     string
@@ -82,12 +81,9 @@ type trayMenuLabels struct {
 	ServiceReady   string
 	ServiceTag     string
 	RoutingMode    string
-	QuickNavigate  string
 	ModeRule       string
 	ModeGlobal     string
 	ModeDirect     string
-	Subscriptions  string
-	Workflows      string
 	Quit           string
 }
 
@@ -130,7 +126,6 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 	isZh := strings.HasPrefix(strings.ToLower(locale), "zh")
 	labels := trayMenuLabels{
 		OpenWindow:     "Open RouteHelm",
-		LocalProxy:     "Local Proxy",
 		ProxyRunning:   "Proxy Running",
 		ProxyStopped:   "Proxy Stopped",
 		ProxyStart:     "Start Local Proxy",
@@ -145,18 +140,14 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		ServiceReady:   "Core Service Ready",
 		ServiceTag:     "Service",
 		RoutingMode:    "Routing Mode",
-		QuickNavigate:  "Quick Navigate",
 		ModeRule:       "Mode: Rule",
 		ModeGlobal:     "Mode: Global",
 		ModeDirect:     "Mode: Direct",
-		Subscriptions:  "Nodes & Subscriptions",
-		Workflows:      "Flow Runbooks",
 		Quit:           "Quit RouteHelm",
 	}
 	if isZh {
 		labels = trayMenuLabels{
 			OpenWindow:     "打开主窗口",
-			LocalProxy:     "本机代理",
 			ProxyRunning:   "代理运行中",
 			ProxyStopped:   "代理已停止",
 			ProxyStart:     "启动本机代理",
@@ -171,12 +162,9 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 			ServiceReady:   "核心服务已就绪",
 			ServiceTag:     "服务",
 			RoutingMode:    "路由模式",
-			QuickNavigate:  "快速跳转",
 			ModeRule:       "规则模式 (Rule)",
 			ModeGlobal:     "全局模式 (Global)",
 			ModeDirect:     "直连模式 (Direct)",
-			Subscriptions:  "节点与订阅",
-			Workflows:      "运维流程",
 			Quit:           "退出 RouteHelm",
 		}
 	}
@@ -184,9 +172,6 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		cat := deps.I18n.Catalog(locale)
 		if v := strings.TrimSpace(cat["core.tray.openWindow"]); v != "" {
 			labels.OpenWindow = v
-		}
-		if v := strings.TrimSpace(cat["core.tray.localProxy"]); v != "" {
-			labels.LocalProxy = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.proxyRunning"]); v != "" {
 			labels.ProxyRunning = v
@@ -230,9 +215,6 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		if v := strings.TrimSpace(cat["core.tray.routingMode"]); v != "" {
 			labels.RoutingMode = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.quickNavigate"]); v != "" {
-			labels.QuickNavigate = v
-		}
 		if v := strings.TrimSpace(cat["core.tray.modeRule"]); v != "" {
 			labels.ModeRule = v
 		}
@@ -241,12 +223,6 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		}
 		if v := strings.TrimSpace(cat["core.tray.modeDirect"]); v != "" {
 			labels.ModeDirect = v
-		}
-		if v := strings.TrimSpace(cat["core.tray.subscriptions"]); v != "" {
-			labels.Subscriptions = v
-		}
-		if v := strings.TrimSpace(cat["core.tray.workflows"]); v != "" {
-			labels.Workflows = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.quit"]); v != "" {
 			labels.Quit = v
@@ -416,16 +392,16 @@ func trayMenuModes(snap trayProxySnapshot) []string {
 
 func buildTrayMenuSignature(locale string, labels trayMenuLabels, snap trayProxySnapshot) string {
 	return fmt.Sprintf(
-		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v|%s|%s|%s|%v|%v|%v|%s|%s|%s|%s",
+		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v|%s|%s|%s|%v|%v|%v|%s|%s|%s|%s",
 		locale,
-		labels.OpenWindow, labels.LocalProxy, labels.ProxyRunning, labels.ProxyStopped,
+		labels.OpenWindow, labels.ProxyRunning, labels.ProxyStopped,
 		labels.ProxyStart, labels.ProxyStop,
 		labels.SystemProxy, labels.SystemProxyOn, labels.SystemProxyOff,
 		labels.TunMode, labels.TunOn, labels.TunOff, labels.TunPending,
 		labels.ServiceReady, labels.ServiceTag,
-		labels.RoutingMode, labels.QuickNavigate,
+		labels.RoutingMode,
 		labels.ModeRule, labels.ModeGlobal, labels.ModeDirect,
-		labels.Subscriptions, labels.Workflows, labels.Quit,
+		labels.Quit,
 		snap.Running, snap.SystemProxyEnabled, snap.TunEnabled,
 		snap.TunMode, snap.TunStack, snap.TunInterface,
 		snap.RunningViaService, snap.ServiceInstalled, snap.ServiceRunning,
@@ -495,25 +471,6 @@ func populateTrayMenu(menu *application.Menu, labels trayMenuLabels, snap trayPr
 		}
 	})
 
-	navSub := menu.AddSubmenu(labels.QuickNavigate)
-	navSub.Add(labels.LocalProxy).OnClick(func(_ *application.Context) {
-		if actions.OpenRoute != nil {
-			actions.OpenRoute("proxy")
-		}
-	})
-	navSub.Add(labels.Subscriptions).OnClick(func(_ *application.Context) {
-		if actions.OpenRoute != nil {
-			actions.OpenRoute("subscriptions")
-		}
-	})
-	navSub.Add(labels.Workflows).OnClick(func(_ *application.Context) {
-		if actions.OpenRoute != nil {
-			actions.OpenRoute("workflows")
-		}
-	})
-
-	menu.AddSeparator()
-
 	menu.Add(labels.Quit).OnClick(func(_ *application.Context) {
 		if actions.Quit != nil {
 			actions.Quit()
@@ -535,8 +492,8 @@ func trayPopoverWindowOptions(deps *Deps) application.WebviewWindowOptions {
 		Name:                       "routehelm-tray",
 		Title:                      "RouteHelm Tray",
 		URL:                        "/?view=tray",
-		Width:                      328,
-		Height:                     428,
+		Width:                      280,
+		Height:                     316,
 		Frameless:                  true,
 		AlwaysOnTop:                true,
 		DisableResize:              true,

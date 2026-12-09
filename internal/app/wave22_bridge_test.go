@@ -240,7 +240,7 @@ func TestWave22HTTPBridgeRPCsPortsAndTrayHelpers(t *testing.T) {
 
 	// 4. Tray helpers bilingual resolution & tooltip check
 	_, zhLabels := resolveTrayMenuLabels(deps)
-	if zhLabels.OpenWindow == "" || zhLabels.Subscriptions == "" || zhLabels.Workflows == "" || zhLabels.Quit == "" {
+	if zhLabels.OpenWindow == "" || zhLabels.SystemProxy == "" || zhLabels.TunMode == "" || zhLabels.RoutingMode == "" || zhLabels.Quit == "" {
 		t.Fatalf("expected populated zh tray menu labels: %+v", zhLabels)
 	}
 	tipZh := buildTrayTooltip(deps)

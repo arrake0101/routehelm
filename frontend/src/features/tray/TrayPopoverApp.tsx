@@ -1,22 +1,18 @@
 import {
-  ActivityIcon,
   ArrowDownIcon,
   ArrowUpIcon,
   ExternalLinkIcon,
+  GitBranchIcon,
   GlobeIcon,
-  LayersIcon,
   Loader2,
   LogOutIcon,
-  PowerIcon,
-  ServerIcon,
-  ShieldIcon,
+  ShieldCheckIcon,
   SlidersHorizontalIcon,
-  WorkflowIcon,
+  XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Button,
   Select,
   SelectItem,
   SelectPopup,
@@ -123,7 +119,6 @@ export function TrayPopoverApp({
     upRateBps: 0,
     downRateBps: 0,
   });
-  const [activeConnections, setActiveConnections] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [actionError, setActionError] = useState('');
   const [selectOpen, setSelectOpen] = useState(false);
@@ -188,7 +183,6 @@ export function TrayPopoverApp({
       upRateBps: next.running ? (next.upRateBps ?? prev.upRateBps) : 0,
       downRateBps: next.running ? (next.downRateBps ?? prev.downRateBps) : 0,
     }));
-    setActiveConnections(next.running ? (next.activeConnections ?? 0) : 0);
   }, []);
 
   const refreshGroups = useCallback(
@@ -275,11 +269,6 @@ export function TrayPopoverApp({
       });
     });
 
-    const unsubConns = api.subscribeConnections?.((snap) => {
-      if (!mountedRef.current) return;
-      setActiveConnections(Array.isArray(snap.active) ? snap.active.length : 0);
-    });
-
     const handleRefreshOnShow = () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       void refreshAll();
@@ -291,7 +280,6 @@ export function TrayPopoverApp({
       unsubSys();
       unsubStatus?.();
       unsubTraffic?.();
-      unsubConns?.();
       window.removeEventListener('focus', handleRefreshOnShow);
       document.removeEventListener('visibilitychange', handleRefreshOnShow);
     };
@@ -387,40 +375,43 @@ export function TrayPopoverApp({
       return 'bg-[var(--rh-danger)]';
     }
     if (running) {
-      return 'bg-[var(--rh-success)]';
+      return 'bg-emerald-500';
     }
     return 'bg-[var(--rh-text-muted)]/60';
   }, [busyAction, runtimeState, running]);
 
-  const handlePowerToggle = useCallback(async () => {
-    if (busyAction) return;
-    setActionError('');
-    setBusyAction('power');
-    try {
-      if (running) {
-        const next = await api.stop();
-        if (mountedRef.current) {
-          applyStatusSnapshot(next);
-          setGroups([]);
+  const handlePowerToggle = useCallback(
+    async (nextRunning: boolean) => {
+      if (busyAction) return;
+      setActionError('');
+      setBusyAction('power');
+      try {
+        if (!nextRunning) {
+          const next = await api.stop();
+          if (mountedRef.current) {
+            applyStatusSnapshot(next);
+            setGroups([]);
+          }
+        } else {
+          const next = await api.start({});
+          if (mountedRef.current) {
+            applyStatusSnapshot(next);
+            void refreshGroups(Boolean(next.running));
+          }
         }
-      } else {
-        const next = await api.start({});
-        if (mountedRef.current) {
-          applyStatusSnapshot(next);
-          void refreshGroups(Boolean(next.running));
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isTunPrivilegeError(err)) {
+          await shellApi.promptTunPrivilege(msg, true);
+        } else if (mountedRef.current) {
+          setActionError(msg);
         }
+      } finally {
+        if (mountedRef.current) setBusyAction(null);
       }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (isTunPrivilegeError(err)) {
-        await shellApi.promptTunPrivilege(msg, true);
-      } else if (mountedRef.current) {
-        setActionError(msg);
-      }
-    } finally {
-      if (mountedRef.current) setBusyAction(null);
-    }
-  }, [api, shellApi, busyAction, running, applyStatusSnapshot, refreshGroups]);
+    },
+    [api, shellApi, busyAction, applyStatusSnapshot, refreshGroups],
+  );
 
   const handleToggleSystemProxy = useCallback(
     async (checked: boolean) => {
@@ -532,399 +523,321 @@ export function TrayPopoverApp({
   );
 
   const portPill = resolvePortPillAscii(status);
-  const startupMs = running && (status?.startupMs ?? 0) > 0 ? Math.round(status?.startupMs ?? 0) : 0;
   const tunStack = (status?.tunStack || 'mixed').trim();
+  const activeProfileLabel = status?.activeProfileName || t('core.tray.noProfile');
 
   return (
     <div
       data-testid="tray-popover-root"
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[var(--rh-bg-canvas)] text-[var(--rh-text-primary)] border border-[var(--rh-border-default)] select-none"
+      className="h-screen w-screen overflow-hidden flex flex-col justify-between bg-[var(--rh-bg-surface)] text-[var(--rh-text-primary)] border border-[var(--rh-border-default)] p-1.5 select-none"
     >
-      <header className="px-3.5 py-2.5 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] flex items-center justify-between gap-2 shrink-0">
-        <div className="min-w-0 flex flex-col gap-0.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              data-testid="tray-status-dot"
-              className={`h-2 w-2 rounded-full shrink-0 ${statusDotClass}`}
-            />
-            <span className="text-[13px] font-semibold tracking-tight truncate">RouteHelm</span>
-            <span
-              data-testid="tray-port-pill"
-              className="mono text-[10.5px] leading-none px-1.5 py-0.5 rounded-[var(--rh-radius-sm)] bg-[var(--rh-bg-subtle)] border border-[var(--rh-border-subtle)] text-[var(--rh-text-secondary)] shrink-0"
-            >
-              {portPill}
-            </span>
-            {startupMs > 0 && (
-              <span
-                data-testid="tray-startup-badge"
-                className="mono text-[10px] leading-none text-[var(--rh-brand-text)] shrink-0"
-              >
-                {safeMonoAscii(`${startupMs}ms`)}
-              </span>
-            )}
-          </div>
-          <span
-            data-testid="tray-state-text"
-            className="text-[11px] leading-tight text-[var(--rh-text-muted)] truncate"
-          >
-            {stateText}
-          </span>
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          <Button
-            size="xs"
-            variant={running ? 'outline' : 'primary'}
-            disabled={busyAction !== null}
-            onClick={() => void handlePowerToggle()}
-            data-testid="tray-power-btn"
-            className="h-6 px-2 text-[11.5px] gap-1"
-          >
-            {busyAction === 'power' ? (
-              <Loader2 className="h-3 w-3 animate-spin" />
-            ) : (
-              <PowerIcon className="h-3 w-3" />
-            )}
-            <span>{running ? t('core.tray.powerStop') : t('core.tray.powerStart')}</span>
-          </Button>
-          <Button
-            size="icon"
-            variant="ghost"
-            onClick={() => void shellApi.openMainWindow('')}
-            aria-label={t('core.tray.openWindow')}
-            title={t('core.tray.openWindow')}
-            data-testid="tray-open-main-btn"
-            className="h-6 w-6"
-          >
-            <ExternalLinkIcon className="h-3.5 w-3.5" />
-          </Button>
-        </div>
-      </header>
-
-      <section
-        data-testid="tray-telemetry-strip"
-        className="px-3.5 py-2 grid grid-cols-3 gap-2 border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 shrink-0"
-      >
-        <div className="min-w-0 flex flex-col gap-0.5">
-          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--rh-text-muted)]">
-            <ArrowUpIcon className="h-2.5 w-2.5 shrink-0 text-[var(--rh-brand-text)]" />
-            <span className="truncate">{t('core.tray.upload')}</span>
-          </span>
-          <span
-            data-testid="tray-up-rate"
-            className="mono text-[12px] font-semibold leading-tight text-[var(--rh-text-primary)] truncate"
-          >
-            {safeMonoAscii(`${formatCompactSpeedAscii(running ? traffic.upRateBps : 0)}/s`)}
-          </span>
-        </div>
-
-        <div className="min-w-0 flex flex-col gap-0.5">
-          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--rh-text-muted)]">
-            <ArrowDownIcon className="h-2.5 w-2.5 shrink-0 text-[var(--rh-success)]" />
-            <span className="truncate">{t('core.tray.download')}</span>
-          </span>
-          <span
-            data-testid="tray-down-rate"
-            className="mono text-[12px] font-semibold leading-tight text-[var(--rh-text-primary)] truncate"
-          >
-            {safeMonoAscii(`${formatCompactSpeedAscii(running ? traffic.downRateBps : 0)}/s`)}
-          </span>
-        </div>
-
-        <div className="min-w-0 flex flex-col gap-0.5">
-          <span className="inline-flex items-center gap-1 text-[10px] text-[var(--rh-text-muted)]">
-            <ActivityIcon className="h-2.5 w-2.5 shrink-0 text-[var(--rh-text-secondary)]" />
-            <span className="truncate">{t('core.tray.connections')}</span>
-          </span>
-          <span
-            data-testid="tray-conn-count"
-            className="mono text-[12px] font-semibold leading-tight text-[var(--rh-text-primary)] truncate"
-          >
-            {safeMonoAscii(String(running ? activeConnections : 0))}
-          </span>
-        </div>
-      </section>
-
-      <section className="px-3.5 pt-2.5 pb-1.5 grid grid-cols-2 gap-2 shrink-0">
-        <div
-          data-testid="tray-sysproxy-tile"
-          className={`rounded-[var(--rh-radius-md)] border p-2.5 flex flex-col gap-2 transition-colors ${
-            sysProxyEnabled
-              ? 'border-[var(--rh-border-strong)] bg-[var(--rh-bg-surface)]'
-              : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]/80'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <GlobeIcon
-              className={`h-3.5 w-3.5 shrink-0 ${
-                sysProxyEnabled ? 'text-[var(--rh-brand-text)]' : 'text-[var(--rh-text-muted)]'
-              }`}
-            />
-            <Switch
-              checked={sysProxyEnabled}
-              onCheckedChange={(checked) => void handleToggleSystemProxy(checked)}
-              disabled={busyAction !== null}
-              aria-label={t('core.tray.systemProxy')}
-              data-testid="tray-sysproxy-switch"
-            />
-          </div>
+      <div className="flex flex-col gap-1 min-w-0">
+        <header className="px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0">
           <div className="min-w-0 flex flex-col">
-            <span className="text-[12px] font-medium leading-snug truncate">
-              {t('core.tray.systemProxy')}
-            </span>
-            <span
-              data-testid="tray-sysproxy-sublabel"
-              className="text-[10.5px] leading-tight text-[var(--rh-text-muted)] truncate"
-            >
-              {sysProxyEnabled ? t('core.tray.statusOn') : t('core.tray.statusOff')}
-            </span>
-          </div>
-        </div>
-
-        <div
-          data-testid="tray-tun-tile"
-          className={`rounded-[var(--rh-radius-md)] border p-2.5 flex flex-col gap-2 transition-colors ${
-            tunActive
-              ? 'border-[var(--rh-border-strong)] bg-[var(--rh-bg-surface)]'
-              : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)]/80'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <LayersIcon
-              className={`h-3.5 w-3.5 shrink-0 ${
-                tunActive ? 'text-[var(--rh-brand-text)]' : 'text-[var(--rh-text-muted)]'
-              }`}
-            />
-            <Switch
-              checked={tunActive}
-              onCheckedChange={(checked) => void handleToggleTun(checked)}
-              disabled={busyAction !== null}
-              aria-label={t('core.tray.tunMode')}
-              data-testid="tray-tun-switch"
-            />
-          </div>
-          <div className="min-w-0 flex flex-col">
-            <span className="text-[12px] font-medium leading-snug truncate">
-              {t('core.tray.tunMode')}
-            </span>
-            {tunActive ? (
+            <div className="flex items-center gap-1.5 min-w-0">
               <span
-                data-testid="tray-tun-sublabel"
-                className="mono text-[10.5px] leading-tight text-[var(--rh-brand-text)] truncate"
+                data-testid="tray-status-dot"
+                className={`h-2 w-2 rounded-full shrink-0 ${statusDotClass}`}
+              />
+              <span
+                data-testid="tray-state-text"
+                className="text-[12.5px] font-semibold leading-tight truncate"
               >
-                {safeMonoAscii(status?.runningViaService ? `${tunStack} | Service` : tunStack)}
+                {stateText}
               </span>
+              <span
+                data-testid="tray-port-pill"
+                className="mono text-[11px] leading-tight text-[var(--rh-text-muted)] shrink-0"
+              >
+                {portPill}
+              </span>
+            </div>
+            {running ? (
+              <div
+                data-testid="tray-speed-line"
+                className="mt-0.5 flex items-center gap-2.5 text-[11px] leading-tight text-[var(--rh-text-muted)]"
+              >
+                <span className="inline-flex items-center gap-0.5 min-w-0">
+                  <ArrowUpIcon className="h-2.5 w-2.5 shrink-0" />
+                  <span data-testid="tray-up-rate" className="mono truncate">
+                    {safeMonoAscii(`${formatCompactSpeedAscii(traffic.upRateBps)}/s`)}
+                  </span>
+                </span>
+                <span className="inline-flex items-center gap-0.5 min-w-0">
+                  <ArrowDownIcon className="h-2.5 w-2.5 shrink-0" />
+                  <span data-testid="tray-down-rate" className="mono truncate">
+                    {safeMonoAscii(`${formatCompactSpeedAscii(traffic.downRateBps)}/s`)}
+                  </span>
+                </span>
+              </div>
             ) : (
               <span
-                data-testid="tray-tun-sublabel"
-                className="text-[10.5px] leading-tight text-[var(--rh-text-muted)] truncate"
+                data-testid="tray-service-subtitle"
+                className="mt-0.5 text-[11px] leading-tight text-[var(--rh-text-muted)] truncate"
               >
-                {tunPending
-                  ? t('core.tray.statusPending')
-                  : !serviceInstalled
-                    ? t('core.tray.serviceRequired')
-                    : t('core.tray.statusOff')}
+                {serviceReady ? t('core.tray.serviceReady') : t('core.tray.serviceNotInstalled')}
               </span>
             )}
           </div>
-        </div>
-      </section>
 
-      <section className="px-3.5 py-1.5 shrink-0">
-        <div className="flex items-center justify-between mb-1">
-          <span className="text-[10.5px] font-medium text-[var(--rh-text-muted)]">
-            {t('core.tray.routingMode')}
-          </span>
-        </div>
-        <div
-          role="radiogroup"
-          aria-label={t('core.tray.routingMode')}
-          data-testid="tray-mode-segmented"
-          style={{ gridTemplateColumns: `repeat(${modes.length}, minmax(0, 1fr))` }}
-          className="grid gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] p-0.5"
-        >
-          {modes.map((m) => {
-            const selected = activeMode.toLowerCase() === m.toLowerCase();
-            return (
-              <button
-                key={m}
-                type="button"
-                role="radio"
-                aria-checked={selected}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {busyAction === 'power' && (
+              <Loader2
+                data-testid="tray-power-spinner"
+                className="h-3.5 w-3.5 animate-spin text-[var(--rh-text-muted)] shrink-0"
+              />
+            )}
+            <Switch
+              checked={running}
+              onCheckedChange={(checked) => void handlePowerToggle(checked)}
+              disabled={busyAction !== null}
+              aria-label={running ? t('core.tray.proxyStop') : t('core.tray.proxyStart')}
+              data-testid="tray-power-switch"
+            />
+          </div>
+        </header>
+
+        <div className="mx-1.5 h-px bg-[var(--rh-border-subtle)] shrink-0" />
+
+        <section className="flex flex-col gap-0.5 py-0.5 shrink-0">
+          <div
+            data-testid="tray-sysproxy-row"
+            onClick={() => {
+              if (busyAction === null) {
+                void handleToggleSystemProxy(!sysProxyEnabled);
+              }
+            }}
+            className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 hover:bg-[var(--rh-bg-subtle)] transition-colors ${
+              busyAction !== null ? 'opacity-65 pointer-events-none' : 'cursor-pointer'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <GlobeIcon
+                className={`h-4 w-4 shrink-0 ${
+                  sysProxyEnabled ? 'text-[var(--rh-brand-text)]' : 'text-[var(--rh-text-muted)]'
+                }`}
+              />
+              <span className="text-[12.5px] font-medium leading-tight truncate">
+                {t('core.tray.systemProxy')}
+              </span>
+            </div>
+            <span className="inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+              <Switch
+                checked={sysProxyEnabled}
+                onCheckedChange={(checked) => void handleToggleSystemProxy(checked)}
                 disabled={busyAction !== null}
-                onClick={() => void handleSelectMode(m)}
-                data-testid={`tray-mode-btn-${m.toLowerCase()}`}
-                className={`h-6.5 px-2 rounded-[var(--rh-radius-sm)] text-[11.5px] transition-all cursor-pointer truncate border ${
-                  selected
-                    ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-brand-text)] font-medium shadow-xs border-[var(--rh-border-subtle)]'
-                    : 'bg-transparent text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)] border-transparent'
-                } disabled:opacity-55 disabled:pointer-events-none`}
-              >
-                {modeShortLabel(m)}
-              </button>
-            );
-          })}
-        </div>
-      </section>
+                aria-label={t('core.tray.systemProxy')}
+                data-testid="tray-sysproxy-switch"
+              />
+            </span>
+          </div>
 
-      <section className="px-3.5 py-1.5 flex-1 min-h-0 flex flex-col justify-center gap-1.5">
+          <div
+            data-testid="tray-tun-row"
+            onClick={() => {
+              if (busyAction === null) {
+                void handleToggleTun(!tunActive);
+              }
+            }}
+            className={`px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 hover:bg-[var(--rh-bg-subtle)] transition-colors ${
+              busyAction !== null ? 'opacity-65 pointer-events-none' : 'cursor-pointer'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldCheckIcon
+                className={`h-4 w-4 shrink-0 ${
+                  tunActive ? 'text-[var(--rh-brand-text)]' : 'text-[var(--rh-text-muted)]'
+                }`}
+              />
+              <div className="min-w-0 flex flex-col">
+                <span className="text-[12.5px] font-medium leading-tight truncate">
+                  {t('core.tray.tunMode')}
+                </span>
+                {tunActive ? (
+                  <span
+                    data-testid="tray-tun-sublabel"
+                    className="mono text-[10.5px] leading-tight mt-0.5 text-[var(--rh-brand-text)] truncate"
+                  >
+                    {safeMonoAscii(status?.runningViaService ? `${tunStack} | Service` : tunStack)}
+                  </span>
+                ) : (
+                  <span
+                    data-testid="tray-tun-sublabel"
+                    className="text-[10.5px] leading-tight mt-0.5 text-[var(--rh-text-muted)] truncate"
+                  >
+                    {tunPending
+                      ? t('core.tray.statusPending')
+                      : !serviceInstalled
+                        ? t('core.tray.serviceRequired')
+                        : t('core.tray.statusOff')}
+                  </span>
+                )}
+              </div>
+            </div>
+            <span className="inline-flex shrink-0" onClick={(e) => e.stopPropagation()}>
+              <Switch
+                checked={tunActive}
+                onCheckedChange={(checked) => void handleToggleTun(checked)}
+                disabled={busyAction !== null}
+                aria-label={t('core.tray.tunMode')}
+                data-testid="tray-tun-switch"
+              />
+            </span>
+          </div>
+        </section>
+
+        <section className="px-1.5 py-1 shrink-0">
+          <div
+            role="radiogroup"
+            aria-label={t('core.tray.routingMode')}
+            data-testid="tray-mode-segmented"
+            style={{ gridTemplateColumns: `repeat(${modes.length}, minmax(0, 1fr))` }}
+            className="bg-[var(--rh-bg-subtle)] p-0.5 rounded-lg grid gap-1"
+          >
+            {modes.map((m) => {
+              const selected = activeMode.toLowerCase() === m.toLowerCase();
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  disabled={busyAction !== null}
+                  onClick={() => void handleSelectMode(m)}
+                  data-testid={`tray-mode-btn-${m.toLowerCase()}`}
+                  className={`h-7 px-2 rounded-md text-[12px] transition-all cursor-pointer truncate border ${
+                    selected
+                      ? 'bg-[var(--rh-bg-surface)] text-[var(--rh-brand-text)] font-semibold shadow-xs border-[var(--rh-border-subtle)]'
+                      : 'bg-transparent text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)] border-transparent'
+                  } disabled:opacity-55 disabled:pointer-events-none`}
+                >
+                  {modeShortLabel(m)}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="px-1.5 py-0.5 shrink-0">
+          {primarySelectorGroup ? (
+            <Select
+              value={primarySelectorGroup.now}
+              open={selectOpen}
+              onOpenChange={setSelectOpen}
+              onValueChange={(value) => {
+                if (value) void handleSelectNode(value);
+              }}
+              disabled={busyAction !== null}
+            >
+              <SelectTrigger
+                aria-label={primarySelectorGroup.name}
+                data-testid="tray-node-select"
+                className="h-8 bg-[var(--rh-bg-subtle)] border-[var(--rh-border-subtle)] rounded-lg px-2.5 text-[12px]"
+              >
+                <span className="flex items-center justify-between gap-2 w-full min-w-0">
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    <GitBranchIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-brand-text)]" />
+                    <span className="truncate font-medium text-[var(--rh-text-primary)]">
+                      <SelectValue>
+                        {primarySelectorGroup.now || t('core.tray.nodeSelectPlaceholder')}
+                      </SelectValue>
+                    </span>
+                  </span>
+                  {selectedNodeDelayMs > 0 && (
+                    <span
+                      data-testid="tray-selected-node-delay"
+                      className={`mono text-[11px] font-medium shrink-0 ${delayToneClass(selectedNodeDelayMs)}`}
+                    >
+                      {safeMonoAscii(`${selectedNodeDelayMs}ms`)}
+                    </span>
+                  )}
+                </span>
+              </SelectTrigger>
+              <SelectPopup className="max-h-[140px]">
+                {primarySelectorGroup.all.map((nodeName) => {
+                  const meta = primarySelectorGroup.nodes.find((n) => n.name === nodeName);
+                  const delay = meta?.delayMs ?? 0;
+                  return (
+                    <SelectItem key={nodeName} value={nodeName}>
+                      <span className="flex items-center justify-between gap-2 w-full min-w-0">
+                        <span className="truncate">{nodeName}</span>
+                        {delay > 0 && (
+                          <span className={`mono text-[10.5px] shrink-0 ${delayToneClass(delay)}`}>
+                            {safeMonoAscii(`${delay}ms`)}
+                          </span>
+                        )}
+                      </span>
+                    </SelectItem>
+                  );
+                })}
+              </SelectPopup>
+            </Select>
+          ) : (
+            <div
+              data-testid="tray-profile-row"
+              className="h-8 px-2.5 rounded-lg bg-[var(--rh-bg-subtle)]/65 flex items-center justify-between gap-2 min-w-0"
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <SlidersHorizontalIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
+                <span
+                  data-testid="tray-active-profile"
+                  className="text-[12px] text-[var(--rh-text-secondary)] truncate"
+                  title={activeProfileLabel}
+                >
+                  {activeProfileLabel}
+                </span>
+              </div>
+              <span className="text-[10.5px] text-[var(--rh-text-muted)] shrink-0">
+                {running ? t('core.tray.stateRunning') : t('core.tray.stateStopped')}
+              </span>
+            </div>
+          )}
+        </section>
+      </div>
+
+      <div className="flex flex-col gap-1 min-w-0 shrink-0">
         {actionError && (
           <div
             role="alert"
             data-testid="tray-action-error"
-            className="px-2 py-1 rounded-[var(--rh-radius-sm)] border border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] text-[10.5px] text-[var(--rh-danger)] truncate"
+            className="mx-1.5 px-2 py-1 rounded-md border border-[var(--rh-danger-border)] bg-[var(--rh-danger-soft)] text-[10.5px] leading-tight text-[var(--rh-danger)] flex items-center justify-between gap-1.5"
             title={actionError}
           >
-            {actionError}
+            <span className="truncate">{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError('')}
+              aria-label={t('agent.drawer.dismiss')}
+              className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+            >
+              <XIcon className="h-3 w-3" />
+            </button>
           </div>
         )}
 
-        <div className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2.5 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2 min-w-0">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <SlidersHorizontalIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)]" />
-              <span
-                data-testid="tray-active-profile"
-                className="text-[12px] font-medium truncate"
-                title={status?.activeProfileName || t('core.tray.noProfile')}
-              >
-                {status?.activeProfileName || t('core.tray.noProfile')}
-              </span>
-            </div>
-            <span
-              data-testid="tray-service-badge"
-              className="inline-flex items-center gap-1 text-[10px] shrink-0 text-[var(--rh-text-muted)]"
-            >
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  serviceReady ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-text-muted)]/50'
-                }`}
-              />
-              <span>
-                {serviceReady ? t('core.tray.serviceReady') : t('core.tray.serviceNotInstalled')}
-              </span>
-            </span>
-          </div>
+        <div className="mx-1.5 h-px bg-[var(--rh-border-subtle)] shrink-0" />
 
-          {primarySelectorGroup ? (
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2 text-[10.5px]">
-                <span className="text-[var(--rh-text-muted)] truncate">
-                  {primarySelectorGroup.name}
-                </span>
-                {selectedNodeDelayMs > 0 && (
-                  <span
-                    data-testid="tray-selected-node-delay"
-                    className={`mono text-[10.5px] shrink-0 ${delayToneClass(selectedNodeDelayMs)}`}
-                  >
-                    {safeMonoAscii(`${selectedNodeDelayMs}ms`)}
-                  </span>
-                )}
-              </div>
-              <Select
-                value={primarySelectorGroup.now}
-                open={selectOpen}
-                onOpenChange={setSelectOpen}
-                onValueChange={(value) => {
-                  if (value) void handleSelectNode(value);
-                }}
-                disabled={busyAction !== null}
-              >
-                <SelectTrigger
-                  aria-label={primarySelectorGroup.name}
-                  data-testid="tray-node-select"
-                  className="h-7 text-[12px]"
-                >
-                  <SelectValue>
-                    {primarySelectorGroup.now || t('core.tray.nodeSelectPlaceholder')}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup className="max-h-[168px]">
-                  {primarySelectorGroup.all.map((nodeName) => {
-                    const meta = primarySelectorGroup.nodes.find((n) => n.name === nodeName);
-                    const delay = meta?.delayMs ?? 0;
-                    return (
-                      <SelectItem key={nodeName} value={nodeName}>
-                        <span className="flex items-center justify-between gap-2 w-full min-w-0">
-                          <span className="truncate">{nodeName}</span>
-                          {delay > 0 && (
-                            <span className={`mono text-[10.5px] shrink-0 ${delayToneClass(delay)}`}>
-                              {safeMonoAscii(`${delay}ms`)}
-                            </span>
-                          )}
-                        </span>
-                      </SelectItem>
-                    );
-                  })}
-                </SelectPopup>
-              </Select>
-            </div>
-          ) : (
-            <div
-              data-testid="tray-stopped-hint"
-              className="flex items-center justify-between gap-2 pt-0.5"
-            >
-              <span className="text-[11px] text-[var(--rh-text-muted)] truncate">
-                {t('core.tray.stoppedHint')}
-              </span>
-              <button
-                type="button"
-                onClick={() => void shellApi.openMainWindow('proxy')}
-                data-testid="tray-open-proxy-link"
-                className="text-[11px] font-medium text-[var(--rh-brand-text)] hover:underline shrink-0 cursor-pointer"
-              >
-                {t('core.tray.openProxyWorkbench')}
-              </button>
-            </div>
-          )}
-        </div>
-      </section>
-
-      <footer className="px-3 py-2 border-t border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 flex items-center justify-between gap-1 shrink-0">
-        <div className="flex items-center gap-0.5 min-w-0">
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void shellApi.openMainWindow('proxy')}
-            data-testid="tray-nav-proxy"
-            className="h-6 px-2 text-[11.5px] gap-1"
+        <footer className="flex flex-col gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => void shellApi.openMainWindow('')}
+            data-testid="tray-open-main-btn"
+            className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-[12.5px] text-[var(--rh-text-primary)] hover:bg-[var(--rh-bg-subtle)] transition-colors cursor-pointer text-left"
           >
-            <ShieldIcon className="h-3 w-3 shrink-0" />
-            <span>{t('core.tray.navProxy')}</span>
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void shellApi.openMainWindow('subscriptions')}
-            data-testid="tray-nav-subscriptions"
-            className="h-6 px-2 text-[11.5px] gap-1"
+            <ExternalLinkIcon className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-secondary)]" />
+            <span className="truncate">{t('core.tray.openWindow')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void shellApi.quitApp()}
+            data-testid="tray-quit-btn"
+            className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-2 text-[12.5px] text-[var(--rh-text-secondary)] hover:bg-[var(--rh-danger-soft)] hover:text-[var(--rh-danger)] transition-colors cursor-pointer text-left"
           >
-            <ServerIcon className="h-3 w-3 shrink-0" />
-            <span>{t('core.tray.navSubscriptions')}</span>
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => void shellApi.openMainWindow('workflows')}
-            data-testid="tray-nav-workflows"
-            className="h-6 px-2 text-[11.5px] gap-1"
-          >
-            <WorkflowIcon className="h-3 w-3 shrink-0" />
-            <span>{t('core.tray.navWorkflows')}</span>
-          </Button>
-        </div>
-
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => void shellApi.quitApp()}
-          data-testid="tray-quit-btn"
-          className="h-6 px-2 text-[11.5px] gap-1 text-[var(--rh-text-secondary)] hover:text-[var(--rh-danger)]"
-        >
-          <LogOutIcon className="h-3 w-3 shrink-0" />
-          <span>{t('core.tray.quitShort')}</span>
-        </Button>
-      </footer>
+            <LogOutIcon className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t('core.tray.quit')}</span>
+          </button>
+        </footer>
+      </div>
     </div>
   );
 }
