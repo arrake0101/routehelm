@@ -658,7 +658,7 @@ async function main() {
     await page.getByTestId('flow-workspace').waitFor({ state: 'visible' });
     await page.getByTestId('flow-sidebar').waitFor({ state: 'visible' });
     await page.getByTestId('flow-hosts-bar').waitFor({ state: 'visible' });
-    await page.getByTestId('flow-trust-pill').waitFor({ state: 'visible' });
+    await page.getByTestId('flow-policy-select').waitFor({ state: 'visible' });
     const seededItem = page.getByTestId(`flow-sidebar-item-${seeded.flowSlug}`);
     if (await seededItem.isVisible().catch(() => false)) {
       await seededItem.click();
@@ -680,12 +680,14 @@ async function main() {
     }
     await snap('07-light-workflow-hub.png', { expect100vh: true, expectComposer: false });
 
-    // Open On-Demand Right Step Inspector on first step row to verify Wave 29 inspector layout at 1280x800
-    await page.locator('[data-testid^="flow-step-row-"]').first().click();
-    await page.getByTestId('flow-step-inspector').waitFor({ state: 'visible' });
+    // Open inline Runbook Step Sheet on first step row to verify Wave 34 sheet layout at 1280x800
+    const firstStepRow = page.locator('[data-testid^="flow-step-row-"]').first();
+    await firstStepRow.click();
+    const firstStepSheet = page.locator('[data-testid^="flow-step-sheet-"]').first();
+    await firstStepSheet.waitFor({ state: 'visible' });
     await snap('06-light-workflow-canvas.png', { expect100vh: true, expectComposer: false });
-    await page.getByTestId('flow-inspector-close-btn').click();
-    await page.getByTestId('flow-step-inspector').waitFor({ state: 'hidden' });
+    await firstStepRow.click();
+    await firstStepSheet.waitFor({ state: 'hidden' });
 
     // 08 & 09: Light Settings Appearance & Agent (with Agent drawer open to stress-test width!)
     await page.getByTestId('rail-settings').click();
