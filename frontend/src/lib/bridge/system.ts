@@ -238,6 +238,53 @@ export const ShellApi = {
     }
     emitStandalone('shell:minimized_to_tray', { ok: true });
   },
+
+  async openMainWindow(route = ''): Promise<void> {
+    const cleanRoute = route.trim();
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('ShellService.OpenMainWindow', { route: cleanRoute }, [cleanRoute]);
+      return;
+    }
+    if (cleanRoute) {
+      emitStandalone('agent:ui_nav', { route: cleanRoute });
+    }
+  },
+
+  async hideTrayPopover(): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('ShellService.HideTrayPopover', {}, []);
+      return;
+    }
+  },
+
+  async quitApp(): Promise<void> {
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>('ShellService.QuitApp', {}, []);
+      return;
+    }
+    const st = await ShellApi.canQuit();
+    if (!st.allowed) {
+      emitStandalone('shell:quit_blocked', st);
+    }
+  },
+
+  async promptTunPrivilege(errMsg = '', startProxy = false): Promise<void> {
+    const cleanErr = errMsg.trim();
+    if (detectRuntimeMode() !== 'standalone') {
+      await callBackend<void>(
+        'ShellService.PromptTunPrivilege',
+        { errMsg: cleanErr, startProxy },
+        [cleanErr, startProxy],
+      );
+      return;
+    }
+    emitStandalone('agent:ui_nav', { route: 'proxy', tab: 'overview' });
+    emitStandalone('proxy:tun_privilege_required', {
+      source: 'tray',
+      startProxy,
+      error: cleanErr,
+    });
+  },
 };
 
 export const UpdaterApi = {

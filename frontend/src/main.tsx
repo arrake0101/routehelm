@@ -2,7 +2,6 @@ import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import './styles/app.css';
 import './styles/shell.css';
-import { App } from './App';
 import {
   ensureLocaleLoaded,
   readCachedLocaleHint,
@@ -90,11 +89,17 @@ class RootErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundary
   }
 }
 
-function mountApp(): void {
+async function mountApp(): Promise<void> {
+  const isTrayView =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('view') === 'tray';
+  const RootView = isTrayView
+    ? (await import('./features/tray/TrayPopoverApp')).TrayPopoverApp
+    : (await import('./App')).App;
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <RootErrorBoundary>
-        <App />
+        <RootView />
       </RootErrorBoundary>
     </StrictMode>,
   );
@@ -105,8 +110,8 @@ if (cachedLocaleHint && resolveEffectiveLocale(cachedLocaleHint) !== 'zh-CN') {
   void ensureLocaleLoaded(cachedLocaleHint)
     .catch(() => undefined)
     .finally(() => {
-      mountApp();
+      void mountApp();
     });
 } else {
-  mountApp();
+  void mountApp();
 }

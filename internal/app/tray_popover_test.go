@@ -1,0 +1,306 @@
+package app
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"unicode"
+
+	"routehelm/internal/config"
+	"routehelm/internal/proxy"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+)
+
+func collectMenuItems(m *application.Menu) []*application.MenuItem {
+	if m == nil {
+		return nil
+	}
+	var out []*application.MenuItem
+	for i := 0; ; i++ {
+		item := m.ItemAt(i)
+		if item == nil {
+			break
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
+func TestTrayPopoverWindowOptionsCrossPlatform(t *testing.T) {
+	deps := newTestProxyDeps(t)
+
+	lightOpts := trayPopoverWindowOptions(deps)
+	if lightOpts.Name != "routehelm-tray" || lightOpts.URL != "/?view=tray" {
+		t.Fatalf("unexpected tray popover identity/url: %+v", lightOpts)
+	}
+	if lightOpts.Width != 328 || lightOpts.Height != 428 {
+		t.Fatalf("unexpected tray popover dimensions: %dx%d", lightOpts.Width, lightOpts.Height)
+	}
+	if !lightOpts.Frameless || !lightOpts.AlwaysOnTop || !lightOpts.DisableResize ||
+		!lightOpts.Hidden || !lightOpts.HideOnFocusLost || !lightOpts.HideOnEscape ||
+		!lightOpts.DefaultContextMenuDisabled {
+		t.Fatalf("expected frameless transient popover flags to be enabled: %+v", lightOpts)
+	}
+	if !lightOpts.Windows.HiddenOnTaskbar {
+		t.Fatalf("expected Windows HiddenOnTaskbar=true")
+	}
+	wantMacBehavior := application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+		application.MacWindowCollectionBehaviorTransient |
+		application.MacWindowCollectionBehaviorIgnoresCycle |
+		application.MacWindowCollectionBehaviorFullScreenAuxiliary
+	if lightOpts.Mac.CollectionBehavior&wantMacBehavior != wantMacBehavior {
+		t.Fatalf("missing required macOS CollectionBehavior bits: got=%d wantMask=%d", lightOpts.Mac.CollectionBehavior, wantMacBehavior)
+	}
+	if lightOpts.BackgroundColour != application.NewRGB(247, 248, 250) {
+		t.Fatalf("unexpected light background colour: %+v", lightOpts.BackgroundColour)
+	}
+
+	if _, err := deps.Settings.Patch(config.PatchRequest{
+		Caller: "user",
+		Ops:    []config.PatchOp{{Path: "appearance.mode", Value: "dark"}},
+	}); err != nil {
+		t.Fatalf("Patch appearance.mode=dark: %v", err)
+	}
+	darkOpts := trayPopoverWindowOptions(deps)
+	if darkOpts.BackgroundColour != application.NewRGB(20, 20, 19) {
+		t.Fatalf("unexpected dark background colour: %+v", darkOpts.BackgroundColour)
+	}
+}
+
+func TestPopulateTrayMenuNativeWidgetsAndLocale(t *testing.T) {
+	deps := newTestProxyDeps(t)
+	hasCJK := func(s string) bool {
+		for _, r := range s {
+			if unicode.Is(unicode.Han, r) {
+				return true
+			}
+		}
+		return false
+	}
+
+	_, zhLabels := resolveTrayMenuLabels(deps)
+	if zhLabels.SystemProxy != "系统代理" || zhLabels.TunMode != "TUN 模式" ||
+		zhLabels.RoutingMode != "路由模式" || zhLabels.QuickNavigate != "快速跳转" {
+		t.Fatalf("unexpected zh native tray labels: %+v", zhLabels)
+	}
+
+	stoppedSnap := trayProxySnapshot{
+		Running:     false,
+		TunMode:     proxy.TunModeEnabled,
+		TunStack:    "mixed",
+		Mode:        proxy.ModeRule,
+		MixedListen: "127.0.0.1:7897",
+	}
+	zhMenu := application.NewMenu()
+	populateTrayMenu(zhMenu, zhLabels, stoppedSnap, trayMenuActions{})
+
+	var checkboxes []*application.MenuItem
+	var submenus []*application.MenuItem
+	for _, it := range collectMenuItems(zhMenu) {
+		if strings.Contains(it.Label(), "✓") {
+			t.Fatalf("native tray menu should not use raw checkmark prefix: %q", it.Label())
+		}
+		if it.IsCheckbox() {
+			checkboxes = append(checkboxes, it)
+		}
+		if it.IsSubmenu() {
+			submenus = append(submenus, it)
+		}
+	}
+	if len(checkboxes) != 2 {
+		t.Fatalf("expected 2 native checkboxes (System Proxy + TUN), got %d", len(checkboxes))
+	}
+	if checkboxes[0].Label() != zhLabels.SystemProxy || checkboxes[0].Checked() {
+		t.Fatalf("unexpected stopped System Proxy checkbox: label=%q checked=%v", checkboxes[0].Label(), checkboxes[0].Checked())
+	}
+	if checkboxes[1].Label() != zhLabels.TunPending || checkboxes[1].Checked() {
+		t.Fatalf("unexpected stopped pending TUN checkbox: label=%q checked=%v", checkboxes[1].Label(), checkboxes[1].Checked())
+	}
+	if len(submenus) != 2 {
+		t.Fatalf("expected 2 submenus (Routing Mode + Quick Navigate), got %d", len(submenus))
+	}
+	modeRadios := collectMenuItems(submenus[0].GetSubmenu())
+	if len(modeRadios) != 3 {
+		t.Fatalf("expected 3 default routing mode radios, got %d", len(modeRadios))
+	}
+	for i, r := range modeRadios {
+		if !r.IsRadio() {
+			t.Fatalf("routing mode submenu item %d is not a native radio", i)
+		}
+		if strings.Contains(r.Label(), "✓") {
+			t.Fatalf("radio label should not include raw checkmark: %q", r.Label())
+		}
+		wantChecked := i == 0
+		if r.Checked() != wantChecked {
+			t.Fatalf("radio %q checked=%v want=%v", r.Label(), r.Checked(), wantChecked)
+		}
+	}
+
+	if _, err := deps.I18nSvc.SetUILocale("en-US"); err != nil {
+		t.Fatalf("SetUILocale(en-US): %v", err)
+	}
+	_, enLabels := resolveTrayMenuLabels(deps)
+	for name, val := range map[string]string{
+		"SystemProxy":   enLabels.SystemProxy,
+		"TunMode":       enLabels.TunMode,
+		"RoutingMode":   enLabels.RoutingMode,
+		"QuickNavigate": enLabels.QuickNavigate,
+	} {
+		if strings.TrimSpace(val) == "" || hasCJK(val) {
+			t.Fatalf("invalid en-US tray label %s=%q", name, val)
+		}
+	}
+
+	runningSnap := trayProxySnapshot{
+		Running:            true,
+		SystemProxyEnabled: true,
+		TunEnabled:         true,
+		TunMode:            proxy.TunModeEnabled,
+		TunStack:           "mixed",
+		RunningViaService:  true,
+		Mode:               "global",
+		MixedListen:        "127.0.0.1:7897",
+		ModeList:           []string{"rule", "global", "direct", "custom"},
+	}
+	enMenu := application.NewMenu()
+	populateTrayMenu(enMenu, enLabels, runningSnap, trayMenuActions{})
+
+	enCheckboxes := []*application.MenuItem{}
+	var enModeSub *application.Menu
+	for _, it := range collectMenuItems(enMenu) {
+		if hasCJK(it.Label()) {
+			t.Fatalf("en-US tray menu item contains CJK: %q", it.Label())
+		}
+		if it.IsCheckbox() {
+			enCheckboxes = append(enCheckboxes, it)
+		}
+		if it.IsSubmenu() && it.Label() == enLabels.RoutingMode {
+			enModeSub = it.GetSubmenu()
+		}
+	}
+	if len(enCheckboxes) != 2 || !enCheckboxes[0].Checked() || !enCheckboxes[1].Checked() {
+		t.Fatalf("expected both checkboxes checked when running with SysProxy+TUN")
+	}
+	if enCheckboxes[1].Label() != "TUN Mode (mixed)" {
+		t.Fatalf("unexpected running TUN checkbox label: %q", enCheckboxes[1].Label())
+	}
+	enRadios := collectMenuItems(enModeSub)
+	if len(enRadios) != 4 {
+		t.Fatalf("expected 4 dynamic mode radios, got %d", len(enRadios))
+	}
+	if !enRadios[1].Checked() || enRadios[0].Checked() {
+		t.Fatalf("expected global radio checked in dynamic mode list")
+	}
+}
+
+func TestShellServiceTrayAndWindowRPCs(t *testing.T) {
+	deps := newTestProxyDeps(t)
+
+	var mu sync.Mutex
+	var events []struct {
+		name string
+		data any
+	}
+	deps.AddEmitter(func(event string, data any) {
+		mu.Lock()
+		events = append(events, struct {
+			name string
+			data any
+		}{name: event, data: data})
+		mu.Unlock()
+	})
+
+	hideCalls := 0
+	var openedRoutes []string
+	quitCalls := 0
+	deps.SetHideTrayPopover(func() error {
+		hideCalls++
+		return nil
+	})
+	deps.SetOpenMainWindow(func(route string) error {
+		openedRoutes = append(openedRoutes, route)
+		return nil
+	})
+	deps.SetQuitApp(func() error {
+		quitCalls++
+		return nil
+	})
+
+	if err := deps.Shell.HideTrayPopover(); err != nil {
+		t.Fatalf("HideTrayPopover: %v", err)
+	}
+	if hideCalls != 1 {
+		t.Fatalf("expected 1 hide call, got %d", hideCalls)
+	}
+
+	if err := deps.Shell.OpenMainWindow("subscriptions"); err != nil {
+		t.Fatalf("OpenMainWindow: %v", err)
+	}
+	if hideCalls != 2 || len(openedRoutes) != 1 || openedRoutes[0] != "subscriptions" {
+		t.Fatalf("unexpected open main window calls: hide=%d routes=%v", hideCalls, openedRoutes)
+	}
+
+	if err := deps.Shell.PromptTunPrivilege("tun_privilege_required", true); err != nil {
+		t.Fatalf("PromptTunPrivilege: %v", err)
+	}
+	if hideCalls != 3 || len(openedRoutes) != 2 || openedRoutes[1] != "proxy" {
+		t.Fatalf("unexpected tun privilege prompt calls: hide=%d routes=%v", hideCalls, openedRoutes)
+	}
+
+	if err := deps.Shell.QuitApp(); err != nil {
+		t.Fatalf("QuitApp(allowed): %v", err)
+	}
+	if quitCalls != 1 || hideCalls != 4 {
+		t.Fatalf("expected QuitApp to hide tray and invoke quitFn, got quit=%d hide=%d", quitCalls, hideCalls)
+	}
+
+	handler := NewHTTPHandler(deps, nil)
+	token := BridgeTokenOf(handler)
+	callRPC := func(method string, payload map[string]any) {
+		t.Helper()
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/rpc/"+method, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s returned HTTP %d: %s", method, rec.Code, rec.Body.String())
+		}
+	}
+
+	callRPC("ShellService.HideTrayPopover", map[string]any{})
+	callRPC("ShellService.OpenMainWindow", map[string]any{"route": "workflows"})
+	callRPC("ShellService.PromptTunPrivilege", map[string]any{"errMsg": "tun_privilege_required", "startProxy": false})
+	callRPC("ShellService.QuitApp", map[string]any{})
+
+	mu.Lock()
+	defer mu.Unlock()
+	var sawSubNav, sawFlowNav, sawTunPrompt bool
+	for _, ev := range events {
+		if ev.name == "agent:ui_nav" {
+			if m, ok := ev.data.(map[string]any); ok {
+				if m["route"] == "subscriptions" {
+					sawSubNav = true
+				}
+				if m["route"] == "workflows" {
+					sawFlowNav = true
+				}
+			}
+		}
+		if ev.name == "proxy:tun_privilege_required" {
+			sawTunPrompt = true
+		}
+	}
+	if !sawSubNav || !sawFlowNav || !sawTunPrompt {
+		t.Fatalf("missing expected events: subNav=%v flowNav=%v tunPrompt=%v", sawSubNav, sawFlowNav, sawTunPrompt)
+	}
+	if quitCalls != 2 {
+		t.Fatalf("expected HTTP QuitApp to invoke quitFn, got quitCalls=%d", quitCalls)
+	}
+}

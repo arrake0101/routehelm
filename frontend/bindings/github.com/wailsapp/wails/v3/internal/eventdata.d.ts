@@ -31,6 +31,7 @@ declare module "@wailsio/runtime" {
             "proxy:memory": any;
             "proxy:status": any;
             "proxy:traffic": any;
+            "proxy:tun_privilege_required": any;
             "routetrace:progress": any;
             "settings:hitl_required": any;
             "settings:preview": any;

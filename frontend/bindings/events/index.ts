@@ -124,6 +124,11 @@ export const ProxyStatus = "proxy:status";
 export const ProxyTraffic = "proxy:traffic";
 
 /**
+ * Name of the custom event "proxy:tun_privilege_required".
+ */
+export const ProxyTunPrivilegeRequired = "proxy:tun_privilege_required";
+
+/**
  * Name of the custom event "routetrace:progress".
  */
 export const RoutetraceProgress = "routetrace:progress";

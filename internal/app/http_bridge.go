@@ -559,6 +559,35 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 	case "ShellService.MinimizeToTray":
 		err := deps.Shell.MinimizeToTray()
 		return wrap(map[string]bool{"ok": err == nil}, err)
+	case "ShellService.OpenMainWindow":
+		var in struct {
+			Route string `json:"route"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		err := deps.Shell.OpenMainWindow(in.Route)
+		return wrap(map[string]bool{"ok": err == nil}, err)
+	case "ShellService.HideTrayPopover":
+		err := deps.Shell.HideTrayPopover()
+		return wrap(map[string]bool{"ok": err == nil}, err)
+	case "ShellService.QuitApp":
+		err := deps.Shell.QuitApp()
+		return wrap(map[string]bool{"ok": err == nil}, err)
+	case "ShellService.PromptTunPrivilege":
+		var in struct {
+			ErrMsg     string `json:"errMsg"`
+			StartProxy bool   `json:"startProxy"`
+		}
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, 0, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		err := deps.Shell.PromptTunPrivilege(in.ErrMsg, in.StartProxy)
+		return wrap(map[string]bool{"ok": err == nil}, err)
 
 	// SettingsService
 	case "SettingsService.GetSettings":

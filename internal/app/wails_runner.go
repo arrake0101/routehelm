@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unicode/utf16"
 
 	"routehelm/internal/proxy"
@@ -71,13 +72,17 @@ type trayMenuLabels struct {
 	ProxyStopped   string
 	ProxyStart     string
 	ProxyStop      string
+	SystemProxy    string
 	SystemProxyOn  string
 	SystemProxyOff string
+	TunMode        string
 	TunOn          string
 	TunOff         string
 	TunPending     string
 	ServiceReady   string
 	ServiceTag     string
+	RoutingMode    string
+	QuickNavigate  string
 	ModeRule       string
 	ModeGlobal     string
 	ModeDirect     string
@@ -130,13 +135,17 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		ProxyStopped:   "Proxy Stopped",
 		ProxyStart:     "Start Local Proxy",
 		ProxyStop:      "Stop Local Proxy",
+		SystemProxy:    "System Proxy",
 		SystemProxyOn:  "System Proxy: ON",
 		SystemProxyOff: "System Proxy: OFF",
+		TunMode:        "TUN Mode",
 		TunOn:          "TUN Mode: ON",
 		TunOff:         "TUN Mode: OFF",
 		TunPending:     "TUN Mode: Pending",
 		ServiceReady:   "Core Service Ready",
 		ServiceTag:     "Service",
+		RoutingMode:    "Routing Mode",
+		QuickNavigate:  "Quick Navigate",
 		ModeRule:       "Mode: Rule",
 		ModeGlobal:     "Mode: Global",
 		ModeDirect:     "Mode: Direct",
@@ -152,13 +161,17 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 			ProxyStopped:   "代理已停止",
 			ProxyStart:     "启动本机代理",
 			ProxyStop:      "停止本机代理",
+			SystemProxy:    "系统代理",
 			SystemProxyOn:  "系统代理：已开启",
 			SystemProxyOff: "系统代理：已关闭",
+			TunMode:        "TUN 模式",
 			TunOn:          "TUN 模式：已开启",
 			TunOff:         "TUN 模式：已关闭",
 			TunPending:     "TUN 模式：待启动",
 			ServiceReady:   "核心服务已就绪",
 			ServiceTag:     "服务",
+			RoutingMode:    "路由模式",
+			QuickNavigate:  "快速跳转",
 			ModeRule:       "规则模式 (Rule)",
 			ModeGlobal:     "全局模式 (Global)",
 			ModeDirect:     "直连模式 (Direct)",
@@ -187,11 +200,17 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		if v := strings.TrimSpace(cat["core.tray.proxyStop"]); v != "" {
 			labels.ProxyStop = v
 		}
+		if v := strings.TrimSpace(cat["core.tray.systemProxy"]); v != "" {
+			labels.SystemProxy = v
+		}
 		if v := strings.TrimSpace(cat["core.tray.systemProxyOn"]); v != "" {
 			labels.SystemProxyOn = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.systemProxyOff"]); v != "" {
 			labels.SystemProxyOff = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.tunMode"]); v != "" {
+			labels.TunMode = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.tunOn"]); v != "" {
 			labels.TunOn = v
@@ -207,6 +226,12 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		}
 		if v := strings.TrimSpace(cat["core.tray.serviceTag"]); v != "" {
 			labels.ServiceTag = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.routingMode"]); v != "" {
+			labels.RoutingMode = v
+		}
+		if v := strings.TrimSpace(cat["core.tray.quickNavigate"]); v != "" {
+			labels.QuickNavigate = v
 		}
 		if v := strings.TrimSpace(cat["core.tray.modeRule"]); v != "" {
 			labels.ModeRule = v
@@ -369,15 +394,36 @@ func buildTrayTunLabel(snap trayProxySnapshot, labels trayMenuLabels) string {
 	return labels.TunOff
 }
 
+func buildTrayTunCheckboxLabel(snap trayProxySnapshot, labels trayMenuLabels) (string, bool) {
+	if snap.Running && snap.TunEnabled {
+		if stack := strings.TrimSpace(snap.TunStack); stack != "" {
+			return fmt.Sprintf("%s (%s)", labels.TunMode, stack), true
+		}
+		return labels.TunMode, true
+	}
+	if !snap.Running && strings.EqualFold(strings.TrimSpace(snap.TunMode), proxy.TunModeEnabled) {
+		return labels.TunPending, false
+	}
+	return labels.TunMode, false
+}
+
+func trayMenuModes(snap trayProxySnapshot) []string {
+	if len(snap.ModeList) > 1 {
+		return snap.ModeList
+	}
+	return []string{proxy.ModeRule, proxy.ModeGlobal, proxy.ModeDirect}
+}
+
 func buildTrayMenuSignature(locale string, labels trayMenuLabels, snap trayProxySnapshot) string {
 	return fmt.Sprintf(
-		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v|%s|%s|%s|%v|%v|%v|%s|%s|%s|%s",
+		"%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%v|%v|%v|%s|%s|%s|%v|%v|%v|%s|%s|%s|%s",
 		locale,
 		labels.OpenWindow, labels.LocalProxy, labels.ProxyRunning, labels.ProxyStopped,
 		labels.ProxyStart, labels.ProxyStop,
-		labels.SystemProxyOn, labels.SystemProxyOff,
-		labels.TunOn, labels.TunOff, labels.TunPending,
+		labels.SystemProxy, labels.SystemProxyOn, labels.SystemProxyOff,
+		labels.TunMode, labels.TunOn, labels.TunOff, labels.TunPending,
 		labels.ServiceReady, labels.ServiceTag,
+		labels.RoutingMode, labels.QuickNavigate,
 		labels.ModeRule, labels.ModeGlobal, labels.ModeDirect,
 		labels.Subscriptions, labels.Workflows, labels.Quit,
 		snap.Running, snap.SystemProxyEnabled, snap.TunEnabled,
@@ -385,6 +431,131 @@ func buildTrayMenuSignature(locale string, labels trayMenuLabels, snap trayProxy
 		snap.RunningViaService, snap.ServiceInstalled, snap.ServiceRunning,
 		snap.Mode, snap.MixedListen, snap.ActiveProfileName, strings.Join(snap.ModeList, ","),
 	)
+}
+
+type trayMenuActions struct {
+	OpenRoute         func(route string)
+	ToggleProxy       func(currentlyRunning bool)
+	ToggleSystemProxy func(currentlyRunning, currentlyEnabled bool)
+	ToggleTun         func(currentlyRunning, currentlyTunEnabled bool)
+	SelectMode        func(mode string)
+	Quit              func()
+}
+
+func populateTrayMenu(menu *application.Menu, labels trayMenuLabels, snap trayProxySnapshot, actions trayMenuActions) {
+	if menu == nil {
+		return
+	}
+	menu.Add(buildTrayProxyStatusLabel(snap, labels)).OnClick(func(_ *application.Context) {
+		if actions.OpenRoute != nil {
+			actions.OpenRoute("proxy")
+		}
+	})
+
+	startStopLabel := labels.ProxyStart
+	if snap.Running {
+		startStopLabel = labels.ProxyStop
+	}
+	menu.Add(startStopLabel).OnClick(func(_ *application.Context) {
+		if actions.ToggleProxy != nil {
+			actions.ToggleProxy(snap.Running)
+		}
+	})
+
+	menu.AddSeparator()
+
+	menu.AddCheckbox(labels.SystemProxy, snap.SystemProxyEnabled).OnClick(func(_ *application.Context) {
+		if actions.ToggleSystemProxy != nil {
+			actions.ToggleSystemProxy(snap.Running, snap.SystemProxyEnabled)
+		}
+	})
+
+	tunLabel, tunChecked := buildTrayTunCheckboxLabel(snap, labels)
+	menu.AddCheckbox(tunLabel, tunChecked).OnClick(func(_ *application.Context) {
+		if actions.ToggleTun != nil {
+			actions.ToggleTun(snap.Running, snap.TunEnabled)
+		}
+	})
+
+	modeSub := menu.AddSubmenu(labels.RoutingMode)
+	for _, mVal := range trayMenuModes(snap) {
+		target := mVal
+		modeSub.AddRadio(trayModeLabel(target, labels), strings.EqualFold(snap.Mode, target)).OnClick(func(_ *application.Context) {
+			if actions.SelectMode != nil {
+				actions.SelectMode(target)
+			}
+		})
+	}
+
+	menu.AddSeparator()
+
+	menu.Add(labels.OpenWindow).OnClick(func(_ *application.Context) {
+		if actions.OpenRoute != nil {
+			actions.OpenRoute("")
+		}
+	})
+
+	navSub := menu.AddSubmenu(labels.QuickNavigate)
+	navSub.Add(labels.LocalProxy).OnClick(func(_ *application.Context) {
+		if actions.OpenRoute != nil {
+			actions.OpenRoute("proxy")
+		}
+	})
+	navSub.Add(labels.Subscriptions).OnClick(func(_ *application.Context) {
+		if actions.OpenRoute != nil {
+			actions.OpenRoute("subscriptions")
+		}
+	})
+	navSub.Add(labels.Workflows).OnClick(func(_ *application.Context) {
+		if actions.OpenRoute != nil {
+			actions.OpenRoute("workflows")
+		}
+	})
+
+	menu.AddSeparator()
+
+	menu.Add(labels.Quit).OnClick(func(_ *application.Context) {
+		if actions.Quit != nil {
+			actions.Quit()
+		}
+	})
+}
+
+func trayWindowBackgroundColour(deps *Deps) application.RGBA {
+	if deps != nil && deps.Config != nil {
+		if strings.EqualFold(strings.TrimSpace(deps.Config.Get().Appearance.Mode), "dark") {
+			return application.NewRGB(20, 20, 19)
+		}
+	}
+	return application.NewRGB(247, 248, 250)
+}
+
+func trayPopoverWindowOptions(deps *Deps) application.WebviewWindowOptions {
+	return application.WebviewWindowOptions{
+		Name:                       "routehelm-tray",
+		Title:                      "RouteHelm Tray",
+		URL:                        "/?view=tray",
+		Width:                      328,
+		Height:                     428,
+		Frameless:                  true,
+		AlwaysOnTop:                true,
+		DisableResize:              true,
+		Hidden:                     true,
+		HideOnFocusLost:            true,
+		HideOnEscape:               true,
+		DefaultContextMenuDisabled: true,
+		BackgroundColour:           trayWindowBackgroundColour(deps),
+		Windows: application.WindowsWindow{
+			HiddenOnTaskbar: true,
+		},
+		Mac: application.MacWindow{
+			WindowLevel: application.MacWindowLevelPopUpMenu,
+			CollectionBehavior: application.MacWindowCollectionBehaviorCanJoinAllSpaces |
+				application.MacWindowCollectionBehaviorTransient |
+				application.MacWindowCollectionBehaviorIgnoresCycle |
+				application.MacWindowCollectionBehaviorFullScreenAuxiliary,
+		},
+	}
 }
 
 func isTunPrivilegeRequiredErr(err error) bool {
@@ -536,7 +707,28 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 
 	var winMu sync.Mutex
 	var mainWin *application.WebviewWindow
+	var trayWin *application.WebviewWindow
+	var mainVisible atomic.Bool
+	var trayVisible atomic.Bool
 	var quitting atomic.Bool
+
+	syncProxyWindowVisibility := func() {
+		if deps != nil && deps.Proxy != nil {
+			deps.Proxy.SetWindowHidden(!(mainVisible.Load() || trayVisible.Load()))
+		}
+	}
+
+	hideTrayPopover := func() {
+		winMu.Lock()
+		tw := trayWin
+		winMu.Unlock()
+		if tw != nil {
+			tw.Hide()
+		}
+		trayVisible.Store(false)
+		syncProxyWindowVisibility()
+	}
+
 	deps.SetLocalPathPickerWithTitle(func(mode, title string) (string, error) {
 		dlg := wailsApp.Dialog.OpenFile()
 		cleanTitle := strings.TrimSpace(title)
@@ -570,17 +762,15 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		if win != nil {
 			win.Hide()
 		}
-		if deps != nil && deps.Proxy != nil {
-			deps.Proxy.SetWindowHidden(true)
-		}
+		mainVisible.Store(false)
+		syncProxyWindowVisibility()
 		return nil
 	})
 	openMainWindow := func() {
 		winMu.Lock()
 		defer winMu.Unlock()
-		if deps != nil && deps.Proxy != nil {
-			deps.Proxy.SetWindowHidden(false)
-		}
+		mainVisible.Store(true)
+		syncProxyWindowVisibility()
 		if mainWin != nil {
 			mainWin.UnMinimise()
 			mainWin.Show()
@@ -594,37 +784,39 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			MinWidth:         720,
 			MinHeight:        600,
 			Frameless:        true,
-			BackgroundColour: application.NewRGB(247, 248, 250),
+			BackgroundColour: trayWindowBackgroundColour(deps),
 			URL:              "/",
 		})
-		// In Wails v3, RegisterHook executes synchronously BEFORE built-in destroy listeners,
-		// so ev.Cancel() genuinely intercepts CloseToTray without destroying mainWin.
 		win.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
 			if !quitting.Load() && deps != nil && deps.Config != nil && deps.Config.Get().UI.CloseToTray {
 				if ev != nil {
 					ev.Cancel()
 				}
 				win.Hide()
-				if deps.Proxy != nil {
-					deps.Proxy.SetWindowHidden(true)
-				}
+				mainVisible.Store(false)
+				syncProxyWindowVisibility()
 				deps.Emit("shell:minimized_to_tray", map[string]bool{"ok": true})
 			}
 		})
 		win.OnWindowEvent(events.Common.WindowMinimise, func(_ *application.WindowEvent) {
-			if deps != nil && deps.Proxy != nil {
-				deps.Proxy.SetWindowHidden(true)
-			}
+			mainVisible.Store(false)
+			syncProxyWindowVisibility()
+		})
+		win.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+			mainVisible.Store(false)
+			syncProxyWindowVisibility()
+		})
+		win.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+			mainVisible.Store(true)
+			syncProxyWindowVisibility()
 		})
 		win.OnWindowEvent(events.Common.WindowRestore, func(_ *application.WindowEvent) {
-			if deps != nil && deps.Proxy != nil {
-				deps.Proxy.SetWindowHidden(false)
-			}
+			mainVisible.Store(true)
+			syncProxyWindowVisibility()
 		})
 		win.OnWindowEvent(events.Common.WindowUnMinimise, func(_ *application.WindowEvent) {
-			if deps != nil && deps.Proxy != nil {
-				deps.Proxy.SetWindowHidden(false)
-			}
+			mainVisible.Store(true)
+			syncProxyWindowVisibility()
 		})
 		win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
 			winMu.Lock()
@@ -632,34 +824,150 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 				mainWin = nil
 			}
 			winMu.Unlock()
+			mainVisible.Store(false)
+			syncProxyWindowVisibility()
 		})
 		mainWin = win
 	}
+	deps.SetHideTrayPopover(func() error {
+		hideTrayPopover()
+		return nil
+	})
+	deps.SetOpenMainWindow(func(_ string) error {
+		openMainWindow()
+		return nil
+	})
+	deps.SetQuitApp(func() error {
+		quitting.Store(true)
+		wailsApp.Quit()
+		return nil
+	})
+
 	openMainWindow()
+
+	tw := wailsApp.Window.NewWithOptions(trayPopoverWindowOptions(deps))
+	tw.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
+		if !quitting.Load() {
+			if ev != nil {
+				ev.Cancel()
+			}
+			tw.Hide()
+			trayVisible.Store(false)
+			syncProxyWindowVisibility()
+		}
+	})
+	tw.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+		trayVisible.Store(true)
+		syncProxyWindowVisibility()
+	})
+	tw.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+		trayVisible.Store(true)
+		syncProxyWindowVisibility()
+	})
+	tw.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+		trayVisible.Store(false)
+		syncProxyWindowVisibility()
+	})
+	tw.OnWindowEvent(events.Common.WindowLostFocus, func(_ *application.WindowEvent) {
+		if !tw.IsVisible() {
+			trayVisible.Store(false)
+			syncProxyWindowVisibility()
+		}
+	})
+	winMu.Lock()
+	trayWin = tw
+	winMu.Unlock()
 
 	systray := wailsApp.SystemTray.New()
 	if len(trayIcon) > 0 {
 		systray.SetIcon(trayIcon)
 	}
+	systray.AttachWindow(tw).WindowOffset(8).WindowDebounce(200 * time.Millisecond)
 
 	var trayMu sync.Mutex
 	var lastMenuSig string
 	var lastTooltip string
 	triggerTunPrivilegePrompt := func(err error, startProxy bool) {
-		openMainWindow()
-		if deps == nil {
-			return
-		}
-		deps.Emit("agent:ui_nav", map[string]any{"route": "proxy", "tab": "overview"})
 		msg := ""
 		if err != nil {
 			msg = err.Error()
 		}
-		deps.Emit("proxy:tun_privilege_required", map[string]any{
-			"source":     "tray",
-			"startProxy": startProxy,
-			"error":      msg,
-		})
+		if deps != nil {
+			_ = deps.PromptTunPrivilege(msg, startProxy)
+		}
+	}
+	menuActions := trayMenuActions{
+		OpenRoute: func(route string) {
+			if deps != nil {
+				_ = deps.OpenMainWindow(route)
+				return
+			}
+			hideTrayPopover()
+			openMainWindow()
+		},
+		ToggleProxy: func(currentlyRunning bool) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func() {
+				if currentlyRunning {
+					_, _ = deps.ProxySvc.Stop()
+					return
+				}
+				if _, err := deps.ProxySvc.Start(ProxyStartRequest{}); err != nil && isTunPrivilegeRequiredErr(err) {
+					triggerTunPrivilegePrompt(err, true)
+				}
+			}()
+		},
+		ToggleSystemProxy: func(currentlyRunning, currentlyEnabled bool) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func() {
+				if !currentlyRunning && !currentlyEnabled {
+					enable := true
+					if _, err := deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
+						triggerTunPrivilegePrompt(err, true)
+					}
+					return
+				}
+				_, _ = deps.ProxySvc.SetSystemProxy(!currentlyEnabled)
+			}()
+		},
+		ToggleTun: func(currentlyRunning, currentlyTunEnabled bool) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func() {
+				if currentlyRunning {
+					nextEnabled := !currentlyTunEnabled
+					if _, err := deps.ProxySvc.SetTunMode(nextEnabled); err != nil && nextEnabled && isTunPrivilegeRequiredErr(err) {
+						triggerTunPrivilegePrompt(err, false)
+					}
+					return
+				}
+				enable := true
+				if _, err := deps.ProxySvc.Start(ProxyStartRequest{TunEnabled: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
+					triggerTunPrivilegePrompt(err, true)
+				}
+			}()
+		},
+		SelectMode: func(targetMode string) {
+			if deps == nil || deps.ProxySvc == nil {
+				return
+			}
+			go func() {
+				_, _ = deps.ProxySvc.SetMode(targetMode)
+			}()
+		},
+		Quit: func() {
+			if deps != nil {
+				_ = deps.QuitApp()
+				return
+			}
+			quitting.Store(true)
+			wailsApp.Quit()
+		},
 	}
 	rebuildTrayMenu := func(force bool) {
 		locale, labels := resolveTrayMenuLabels(deps)
@@ -674,115 +982,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		trayMu.Unlock()
 
 		menu := wailsApp.NewMenu()
-		menu.Add(labels.OpenWindow).OnClick(func(_ *application.Context) {
-			openMainWindow()
-		})
-		menu.Add(labels.LocalProxy).OnClick(func(_ *application.Context) {
-			openMainWindow()
-			deps.Emit("agent:ui_nav", map[string]any{"route": "proxy"})
-		})
-		menu.Add(labels.Subscriptions).OnClick(func(_ *application.Context) {
-			openMainWindow()
-			deps.Emit("agent:ui_nav", map[string]any{"route": "subscriptions"})
-		})
-		menu.Add(labels.Workflows).OnClick(func(_ *application.Context) {
-			openMainWindow()
-			deps.Emit("agent:ui_nav", map[string]any{"route": "workflows"})
-		})
-		menu.AddSeparator()
-
-		menu.Add(buildTrayProxyStatusLabel(snap, labels)).OnClick(func(_ *application.Context) {
-			openMainWindow()
-			deps.Emit("agent:ui_nav", map[string]any{"route": "proxy"})
-		})
-
-		startStopLabel := labels.ProxyStart
-		if snap.Running {
-			startStopLabel = labels.ProxyStop
-		}
-		menu.Add(startStopLabel).OnClick(func(_ *application.Context) {
-			if deps == nil || deps.ProxySvc == nil {
-				return
-			}
-			go func(currentlyRunning bool) {
-				if currentlyRunning {
-					_, _ = deps.ProxySvc.Stop()
-					return
-				}
-				if _, err := deps.ProxySvc.Start(ProxyStartRequest{}); err != nil && isTunPrivilegeRequiredErr(err) {
-					triggerTunPrivilegePrompt(err, true)
-				}
-			}(snap.Running)
-		})
-
-		sysProxyLabel := labels.SystemProxyOff
-		if snap.SystemProxyEnabled {
-			sysProxyLabel = "✓ " + labels.SystemProxyOn
-		}
-		menu.Add(sysProxyLabel).OnClick(func(_ *application.Context) {
-			if deps == nil || deps.ProxySvc == nil {
-				return
-			}
-			go func(currentlyRunning, currentlyEnabled bool) {
-				if !currentlyRunning && !currentlyEnabled {
-					enable := true
-					if _, err := deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
-						triggerTunPrivilegePrompt(err, true)
-					}
-					return
-				}
-				_, _ = deps.ProxySvc.SetSystemProxy(!currentlyEnabled)
-			}(snap.Running, snap.SystemProxyEnabled)
-		})
-
-		menu.Add(buildTrayTunLabel(snap, labels)).OnClick(func(_ *application.Context) {
-			if deps == nil || deps.ProxySvc == nil {
-				return
-			}
-			go func(currentlyRunning, currentlyTunEnabled bool) {
-				if currentlyRunning {
-					nextEnabled := !currentlyTunEnabled
-					if _, err := deps.ProxySvc.SetTunMode(nextEnabled); err != nil && nextEnabled && isTunPrivilegeRequiredErr(err) {
-						triggerTunPrivilegePrompt(err, false)
-					}
-					return
-				}
-				enable := true
-				if _, err := deps.ProxySvc.Start(ProxyStartRequest{TunEnabled: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
-					triggerTunPrivilegePrompt(err, true)
-				}
-			}(snap.Running, snap.TunEnabled)
-		})
-
-		if snap.Running && len(snap.ModeList) > 1 {
-			for _, mVal := range snap.ModeList {
-				target := mVal
-				text := trayModeLabel(target, labels)
-				if strings.EqualFold(snap.Mode, target) {
-					text = "✓ " + text
-				}
-				menu.Add(text).OnClick(func(_ *application.Context) {
-					if deps == nil || deps.ProxySvc == nil {
-						return
-					}
-					go func(targetMode string) {
-						_, _ = deps.ProxySvc.SetMode(targetMode)
-					}(target)
-				})
-			}
-		}
-
-		menu.AddSeparator()
-		menu.Add(labels.Quit).OnClick(func(_ *application.Context) {
-			st := deps.Shell.CanQuit()
-			if st.Allowed {
-				quitting.Store(true)
-				wailsApp.Quit()
-				return
-			}
-			openMainWindow()
-			deps.Emit("shell:quit_blocked", st)
-		})
+		populateTrayMenu(menu, labels, snap, menuActions)
 		systray.SetMenu(menu)
 	}
 	refreshTrayTooltip := func(force bool) {
@@ -799,7 +999,10 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 
 	rebuildTrayMenu(true)
 	refreshTrayTooltip(true)
-	systray.OnClick(func() { openMainWindow() })
+	systray.OnDoubleClick(func() {
+		hideTrayPopover()
+		openMainWindow()
+	})
 
 	if deps != nil && deps.ProxySvc != nil {
 		deps.ProxySvc.setOnCoreServiceStatusChange(func() {
@@ -811,7 +1014,16 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 	deps.AddEmitter(func(event string, data any) {
 		wailsApp.Event.Emit(event, data)
 		switch event {
-		case "i18n:updated", "settings:updated", "proxy:status":
+		case "settings:updated":
+			winMu.Lock()
+			curTray := trayWin
+			winMu.Unlock()
+			if curTray != nil {
+				curTray.SetBackgroundColour(trayWindowBackgroundColour(deps))
+			}
+			rebuildTrayMenu(false)
+			refreshTrayTooltip(false)
+		case "i18n:updated", "proxy:status":
 			rebuildTrayMenu(false)
 			refreshTrayTooltip(false)
 		case "probe:telemetry", "vps:updated":

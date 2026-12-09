@@ -21,8 +21,24 @@ export function GetBootstrapState(): $CancellablePromise<$models.BootstrapState>
     return $Call.ByID(3246656484);
 }
 
+export function HideTrayPopover(): $CancellablePromise<void> {
+    return $Call.ByID(4073353106);
+}
+
 export function MinimizeToTray(): $CancellablePromise<void> {
     return $Call.ByID(707245204);
+}
+
+export function OpenMainWindow(route: string): $CancellablePromise<void> {
+    return $Call.ByID(2368757720, route);
+}
+
+export function PromptTunPrivilege(errMsg: string, startProxy: boolean): $CancellablePromise<void> {
+    return $Call.ByID(1699192685, errMsg, startProxy);
+}
+
+export function QuitApp(): $CancellablePromise<void> {
+    return $Call.ByID(1053043957);
 }
 
 export function RequestQuit(): $CancellablePromise<$models.QuitGuardStatus> {

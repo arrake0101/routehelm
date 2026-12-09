@@ -248,6 +248,9 @@ type Deps struct {
 	pathPickerFn          func(mode string) (string, error)
 	pathPickerWithTitleFn func(mode, title string) (string, error)
 	minimizeToTrayFn      func() error
+	openMainWindowFn      func(route string) error
+	hideTrayPopoverFn     func() error
+	quitAppFn             func() error
 	sseSubs               map[uint64]*sseSubscriber
 	sseClosed             bool
 	sseDone               chan struct{}
@@ -814,6 +817,24 @@ func (d *Deps) SetMinimizeToTray(fn func() error) {
 	d.minimizeToTrayFn = fn
 }
 
+func (d *Deps) SetOpenMainWindow(fn func(route string) error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.openMainWindowFn = fn
+}
+
+func (d *Deps) SetHideTrayPopover(fn func() error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.hideTrayPopoverFn = fn
+}
+
+func (d *Deps) SetQuitApp(fn func() error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.quitAppFn = fn
+}
+
 func (d *Deps) MinimizeToTray() error {
 	if d == nil {
 		return nil
@@ -827,6 +848,97 @@ func (d *Deps) MinimizeToTray() error {
 		}
 	}
 	d.Emit("shell:minimized_to_tray", map[string]bool{"ok": true})
+	return nil
+}
+
+func (d *Deps) OpenMainWindow(route string) error {
+	if d == nil {
+		return nil
+	}
+	cleanRoute := strings.TrimSpace(route)
+	d.mu.RLock()
+	hideFn := d.hideTrayPopoverFn
+	openFn := d.openMainWindowFn
+	d.mu.RUnlock()
+	if hideFn != nil {
+		if err := hideFn(); err != nil {
+			return err
+		}
+	}
+	if openFn != nil {
+		if err := openFn(cleanRoute); err != nil {
+			return err
+		}
+	}
+	if cleanRoute != "" {
+		d.Emit("agent:ui_nav", map[string]any{"route": cleanRoute})
+	}
+	return nil
+}
+
+func (d *Deps) HideTrayPopover() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	hideFn := d.hideTrayPopoverFn
+	d.mu.RUnlock()
+	if hideFn != nil {
+		return hideFn()
+	}
+	return nil
+}
+
+func (d *Deps) QuitApp() error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	hideFn := d.hideTrayPopoverFn
+	openFn := d.openMainWindowFn
+	quitFn := d.quitAppFn
+	d.mu.RUnlock()
+	if hideFn != nil {
+		_ = hideFn()
+	}
+	if d.Shell != nil {
+		st := d.Shell.CanQuit()
+		if !st.Allowed {
+			if openFn != nil {
+				_ = openFn("")
+			}
+			d.Emit("shell:quit_blocked", st)
+			return nil
+		}
+	}
+	if quitFn != nil {
+		return quitFn()
+	}
+	return nil
+}
+
+func (d *Deps) PromptTunPrivilege(errMsg string, startProxy bool) error {
+	if d == nil {
+		return nil
+	}
+	d.mu.RLock()
+	hideFn := d.hideTrayPopoverFn
+	openFn := d.openMainWindowFn
+	d.mu.RUnlock()
+	if hideFn != nil {
+		_ = hideFn()
+	}
+	if openFn != nil {
+		if err := openFn("proxy"); err != nil {
+			return err
+		}
+	}
+	d.Emit("agent:ui_nav", map[string]any{"route": "proxy", "tab": "overview"})
+	d.Emit("proxy:tun_privilege_required", map[string]any{
+		"source":     "tray",
+		"startProxy": startProxy,
+		"error":      strings.TrimSpace(errMsg),
+	})
 	return nil
 }
 
@@ -1432,6 +1544,34 @@ func (s *ShellService) MinimizeToTray() error {
 		return nil
 	}
 	return s.deps.scrubErr(s.deps.MinimizeToTray())
+}
+
+func (s *ShellService) OpenMainWindow(route string) error {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.scrubErr(s.deps.OpenMainWindow(route))
+}
+
+func (s *ShellService) HideTrayPopover() error {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.scrubErr(s.deps.HideTrayPopover())
+}
+
+func (s *ShellService) QuitApp() error {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.scrubErr(s.deps.QuitApp())
+}
+
+func (s *ShellService) PromptTunPrivilege(errMsg string, startProxy bool) error {
+	if s == nil || s.deps == nil {
+		return nil
+	}
+	return s.deps.scrubErr(s.deps.PromptTunPrivilege(errMsg, startProxy))
 }
 
 // --- SettingsService ---
