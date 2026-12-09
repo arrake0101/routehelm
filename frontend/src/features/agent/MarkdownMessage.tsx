@@ -800,16 +800,21 @@ const BR_TAG_RE = /^<br\s*\/?>$/i;
 const INLINE_DROP_PAIR_OPEN_RE = /^<(script|style|iframe|object|svg|math|form)\b[^>]*>$/i;
 const HTML_ENTITY_RE = /&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos|nbsp));/g;
 
+function safeFromCodePoint(cp: number): string {
+  if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return '\uFFFD';
+  }
+  return String.fromCodePoint(cp);
+}
+
 function decodeHtmlEntities(input: string): string {
   if (!input.includes('&')) return input;
   return input.replace(HTML_ENTITY_RE, (match, hex?: string, dec?: string, named?: string) => {
     if (hex) {
-      const cp = Number.parseInt(hex, 16);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : match;
+      return safeFromCodePoint(Number.parseInt(hex, 16));
     }
     if (dec) {
-      const cp = Number.parseInt(dec, 10);
-      return Number.isFinite(cp) ? String.fromCodePoint(cp) : match;
+      return safeFromCodePoint(Number.parseInt(dec, 10));
     }
     switch (named) {
       case 'amp':

@@ -1389,4 +1389,19 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     expect(unsafeLink.textContent).toBe('RouteHelm Docs');
     expect(container.querySelector('strong')?.textContent).toContain('live status &');
   });
+
+  it('guards out-of-range and surrogate numeric HTML entities without throwing RangeError', () => {
+    const md = [
+      '<div>&#x110000; &#xD800; &#xDFFF; &#0;</div>',
+      '',
+      '![&#9999999999;](https://example.com/chart.png)',
+      '',
+      'Valid entities: &#65; &#x42; &amp;',
+    ].join('\n');
+
+    const { container } = render(<MarkdownMessage text={md} locale="en-US" />);
+    const text = container.textContent ?? '';
+    expect(text).toContain('\uFFFD');
+    expect(text).toContain('Valid entities: A B &');
+  });
 });

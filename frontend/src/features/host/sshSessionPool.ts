@@ -36,6 +36,7 @@ const MAX_RETIRED_SESSION_IDS = 512;
 const retiredSessionIds = new Set<string>();
 const RAW_TAIL_LIMIT = 32768;
 const DISCONNECT_TAIL_LIMIT = 4096;
+const MAX_PENDING_WRITE_CHARS = 256 * 1024;
 
 interface TerminalRuntimeBuffers {
   rawTailChunks: string[];
@@ -43,6 +44,8 @@ interface TerminalRuntimeBuffers {
   rawTailChars: number;
   rawTailCache: string | null;
   pendingWriteChunks: string[];
+  pendingWriteHead: number;
+  pendingWriteChars: number;
   writeRafId: number | null;
   resizeRafId: number | null;
   writeDirtyWhileHidden: boolean;
@@ -61,6 +64,8 @@ function getEntryBuffers(entry: HostTerminalEntry): TerminalRuntimeBuffers {
       rawTailChars: 0,
       rawTailCache: '',
       pendingWriteChunks: [],
+      pendingWriteHead: 0,
+      pendingWriteChars: 0,
       writeRafId: null,
       resizeRafId: null,
       writeDirtyWhileHidden: false,
@@ -69,6 +74,37 @@ function getEntryBuffers(entry: HostTerminalEntry): TerminalRuntimeBuffers {
     entryBuffers.set(entry, buf);
   }
   return buf;
+}
+
+function appendPendingWriteChunk(buf: TerminalRuntimeBuffers, text: string): void {
+  if (!text) return;
+  if (text.length >= MAX_PENDING_WRITE_CHARS) {
+    const sliced = text.slice(-MAX_PENDING_WRITE_CHARS);
+    buf.pendingWriteChunks = [sliced];
+    buf.pendingWriteHead = 0;
+    buf.pendingWriteChars = sliced.length;
+    return;
+  }
+  buf.pendingWriteChunks.push(text);
+  buf.pendingWriteChars += text.length;
+  while (
+    buf.pendingWriteChars > MAX_PENDING_WRITE_CHARS &&
+    buf.pendingWriteHead < buf.pendingWriteChunks.length
+  ) {
+    const excess = buf.pendingWriteChars - MAX_PENDING_WRITE_CHARS;
+    const headChunk = buf.pendingWriteChunks[buf.pendingWriteHead];
+    if (headChunk.length <= excess) {
+      buf.pendingWriteChars -= headChunk.length;
+      buf.pendingWriteHead += 1;
+    } else {
+      buf.pendingWriteChunks[buf.pendingWriteHead] = headChunk.slice(excess);
+      buf.pendingWriteChars -= excess;
+    }
+  }
+  if (buf.pendingWriteHead >= 64) {
+    buf.pendingWriteChunks = buf.pendingWriteChunks.slice(buf.pendingWriteHead);
+    buf.pendingWriteHead = 0;
+  }
 }
 
 function appendRawTailChunk(buf: TerminalRuntimeBuffers, text: string): void {
@@ -148,7 +184,7 @@ function ensurePoolVisibilityListener(): void {
     for (const entry of pool.values()) {
       const buf = entryBuffers.get(entry);
       if (!buf) continue;
-      if (buf.writeDirtyWhileHidden || buf.pendingWriteChunks.length > 0) {
+      if (buf.writeDirtyWhileHidden || buf.pendingWriteChars > 0) {
         flushPendingWrites(entry);
       }
       if (buf.resizeDirtyWhileHidden) {
@@ -165,12 +201,20 @@ function flushPendingWrites(entry: HostTerminalEntry): void {
   cancelRafHandle(buf.writeRafId);
   buf.writeRafId = null;
   buf.writeDirtyWhileHidden = false;
-  if (buf.pendingWriteChunks.length === 0) return;
-  const combined =
-    buf.pendingWriteChunks.length === 1
-      ? buf.pendingWriteChunks[0]
-      : buf.pendingWriteChunks.join('');
+  if (buf.pendingWriteChars === 0 || buf.pendingWriteHead >= buf.pendingWriteChunks.length) {
+    buf.pendingWriteChunks.length = 0;
+    buf.pendingWriteHead = 0;
+    buf.pendingWriteChars = 0;
+    return;
+  }
+  const active =
+    buf.pendingWriteHead === 0
+      ? buf.pendingWriteChunks
+      : buf.pendingWriteChunks.slice(buf.pendingWriteHead);
+  const combined = active.length === 1 ? active[0] : active.join('');
   buf.pendingWriteChunks.length = 0;
+  buf.pendingWriteHead = 0;
+  buf.pendingWriteChars = 0;
   if (entry.term) {
     entry.term.write(combined);
   } else if (entry.fallbackPre) {
@@ -185,6 +229,8 @@ function clearPendingWrites(entry: HostTerminalEntry): void {
   buf.writeRafId = null;
   buf.writeDirtyWhileHidden = false;
   buf.pendingWriteChunks.length = 0;
+  buf.pendingWriteHead = 0;
+  buf.pendingWriteChars = 0;
 }
 
 function cancelPendingResize(entry: HostTerminalEntry): void {
@@ -317,7 +363,7 @@ function appendTextToEntry(entry: HostTerminalEntry, text: string) {
     return;
   }
   ensurePoolVisibilityListener();
-  buf.pendingWriteChunks.push(text);
+  appendPendingWriteChunk(buf, text);
   if (typeof document !== 'undefined' && document.hidden) {
     buf.writeDirtyWhileHidden = true;
     return;

@@ -652,6 +652,30 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
       expect(writeSpy).toHaveBeenCalledTimes(2);
       expect(writeSpy.mock.calls[1][0]).toBe('while-hidden-payload\n');
 
+      // 3b. Large burst while hidden is bounded to 256 KB (retaining newest tail, zero writes until wake)
+      Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+      const pad = 'Z'.repeat(1000);
+      for (let i = 0; i < 400; i += 1) {
+        handleSshDataFromWsOrEvent(
+          {
+            type: 'data',
+            sessionId: 'pty_r6_1',
+            hostId,
+            data: `burst-${String(i).padStart(3, '0')}:${pad}\n`,
+            seq: 52 + i,
+          },
+          true,
+        );
+      }
+      expect(writeSpy).toHaveBeenCalledTimes(2);
+      Object.defineProperty(document, 'hidden', { configurable: true, value: false });
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(writeSpy).toHaveBeenCalledTimes(3);
+      const flushedHidden = String(writeSpy.mock.calls[2][0]);
+      expect(flushedHidden.length).toBeLessThanOrEqual(256 * 1024);
+      expect(flushedHidden).toContain('burst-399:');
+      expect(flushedHidden).not.toContain('burst-000:');
+
       // 4. Synchronous flush on detach/unmount -> zero lost writes
       handleSshDataFromWsOrEvent(
         {
@@ -659,14 +683,14 @@ describe('Runtime Performance Regressions (R1, R3, R4, R5, R6, R8)', () => {
           sessionId: 'pty_r6_1',
           hostId,
           data: 'before-unmount\n',
-          seq: 52,
+          seq: 500,
         },
         true,
       );
-      expect(writeSpy).toHaveBeenCalledTimes(2);
-      detach();
       expect(writeSpy).toHaveBeenCalledTimes(3);
-      expect(writeSpy.mock.calls[2][0]).toBe('before-unmount\n');
+      detach();
+      expect(writeSpy).toHaveBeenCalledTimes(4);
+      expect(writeSpy.mock.calls[3][0]).toBe('before-unmount\n');
 
       // 5. Disconnect caps rawTail at 4KB and disposes term
       entry.rawTail = 'X'.repeat(20_000);
