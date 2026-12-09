@@ -1065,9 +1065,6 @@ export default defineConfig({
       '@': path.resolve(__dirname, 'src'),
       '@bindings': bindingsDir,
       '@spec-tokens': path.resolve(__dirname, '../.spec/tokens.css'),
-      'rehype-raw': path.resolve(__dirname, 'src/lib/rehype-raw-noop.ts'),
-      'rehype-harden': path.resolve(__dirname, 'src/lib/rehype-harden-noop.ts'),
-      'remark-gfm': path.resolve(__dirname, 'src/lib/remark-gfm-parse-only.ts'),
     },
   },
   esbuild: {
@@ -1124,33 +1121,7 @@ export default defineConfig({
           ) {
             return 'vendor-icons';
           }
-          if (
-            norm.includes('/hast-util-to-html/') ||
-            norm.includes('/hast-util-whitespace/') ||
-            norm.includes('/property-information/') ||
-            norm.includes('/stringify-entities/') ||
-            norm.includes('/html-void-elements/') ||
-            norm.includes('/comma-separated-tokens/') ||
-            norm.includes('/space-separated-tokens/') ||
-            norm.includes('/character-entities') ||
-            norm.includes('/ccount/') ||
-            norm.includes('/zwitch/')
-          ) {
-            return 'vendor-hast';
-          }
-          if (
-            norm.includes('/streamdown/') ||
-            norm.includes('/remend/') ||
-            norm.includes('/remark-') ||
-            norm.includes('/rehype-') ||
-            norm.includes('/unified/') ||
-            norm.includes('/micromark') ||
-            norm.includes('/mdast-') ||
-            norm.includes('/hast-') ||
-            norm.includes('/unist-') ||
-            norm.includes('/marked/') ||
-            norm.includes('/vfile/')
-          ) {
+          if (norm.includes('/marked/')) {
             return 'vendor-markdown';
           }
           if (norm.includes('/@xterm/')) return 'vendor-xterm';

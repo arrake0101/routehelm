@@ -1375,4 +1375,18 @@ describe('Wave 10 Track 1: Streamdown Markdown + Offline Shiki + Stick-to-Bottom
     }
     expect(tokenizeOpsCode('plain text', 'text')).toBeNull();
   });
+
+  it('closes incomplete streaming links/emphasis safely without clickable partial anchors and decodes entities', () => {
+    const { container } = render(
+      <MarkdownMessage
+        text={'Check **live status &amp; [RouteHelm Docs](https://docs.routehelm.dev/gui'}
+        locale="en-US"
+        isStreaming={true}
+      />,
+    );
+    expect(container.querySelector('a')).toBeNull();
+    const unsafeLink = screen.getByTestId('agent-md-unsafe-link');
+    expect(unsafeLink.textContent).toBe('RouteHelm Docs');
+    expect(container.querySelector('strong')?.textContent).toContain('live status &');
+  });
 });
