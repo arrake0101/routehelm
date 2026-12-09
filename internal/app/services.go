@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"routehelm/internal/agent"
@@ -244,7 +245,7 @@ type Deps struct {
 	UpdaterSvc      *UpdaterService
 
 	mu                    sync.RWMutex
-	emitFns               []func(event string, data any)
+	emitFns               atomic.Pointer[[]func(event string, data any)]
 	pathPickerFn          func(mode string) (string, error)
 	pathPickerWithTitleFn func(mode, title string) (string, error)
 	minimizeToTrayFn      func() error
@@ -813,8 +814,15 @@ func (d *Deps) AddEmitter(fn func(event string, data any)) {
 		return
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.emitFns = append(d.emitFns, fn)
+	var prev []func(event string, data any)
+	if p := d.emitFns.Load(); p != nil {
+		prev = *p
+	}
+	next := make([]func(event string, data any), len(prev)+1)
+	copy(next, prev)
+	next[len(prev)] = fn
+	d.emitFns.Store(&next)
+	d.mu.Unlock()
 }
 
 func (d *Deps) SetLocalPathPicker(fn func(mode string) (string, error)) {
@@ -1081,6 +1089,9 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 				}
 			}
 			scrubbed = typed
+		case proxy.TrafficSample, *proxy.TrafficSample, proxy.MemorySample, *proxy.MemorySample:
+			// Pure numeric telemetry structs (int64 fields only); provably cannot carry secret strings.
+			scrubbed = typed
 		case ssh.StreamChunk:
 			// Fast typed path for high-frequency PTY chunks without reflection overhead.
 			if typed.Data != "" {
@@ -1113,12 +1124,10 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 		}
 	}
 
-	d.mu.RLock()
-	fns := append([]func(string, any){}, d.emitFns...)
-	d.mu.RUnlock()
-
-	for _, fn := range fns {
-		fn(event, scrubbed)
+	if fnsPtr := d.emitFns.Load(); fnsPtr != nil {
+		for _, fn := range *fnsPtr {
+			fn(event, scrubbed)
+		}
 	}
 	// In HTTP headless mode, PTY bytes stream over dedicated /api/ws/ssh/* WebSockets;
 	// do not flood the 512-slot SSE bus with ssh:data and starve agent:stream / hitl / settings events!

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 
 	"strconv"
 	"strings"
@@ -1853,15 +1854,38 @@ func (m *Manager) pipeProcessLogs(clash *ClashClient, r io.Reader, defaultLevel 
 
 func (m *Manager) buildScrubber(secrets []string) func(string) string {
 	baseFn := m.scrubFn
-	secretCopy := make([]string, len(secrets))
-	copy(secretCopy, secrets)
-	return func(s string) string {
-		out := s
-		for _, sec := range secretCopy {
-			if sec != "" {
-				out = strings.ReplaceAll(out, sec, "[REDACTED]")
-			}
+	seen := make(map[string]struct{}, len(secrets))
+	uniq := make([]string, 0, len(secrets))
+	for _, sec := range secrets {
+		if sec == "" {
+			continue
 		}
+		if _, ok := seen[sec]; ok {
+			continue
+		}
+		seen[sec] = struct{}{}
+		uniq = append(uniq, sec)
+	}
+	if len(uniq) == 0 {
+		if baseFn != nil {
+			return baseFn
+		}
+		return func(s string) string { return s }
+	}
+	// Longest secrets first so a shorter prefix secret cannot partially expose a longer one.
+	sort.Slice(uniq, func(i, j int) bool {
+		if len(uniq[i]) != len(uniq[j]) {
+			return len(uniq[i]) > len(uniq[j])
+		}
+		return uniq[i] < uniq[j]
+	})
+	pairs := make([]string, 0, len(uniq)*2)
+	for _, sec := range uniq {
+		pairs = append(pairs, sec, "[REDACTED]")
+	}
+	replacer := strings.NewReplacer(pairs...)
+	return func(s string) string {
+		out := replacer.Replace(s)
 		if baseFn != nil {
 			out = baseFn(out)
 		}
