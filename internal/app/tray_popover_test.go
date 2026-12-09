@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
@@ -414,4 +415,209 @@ func TestShouldUseNativeTrayMenuFallback(t *testing.T) {
 			t.Fatalf("shouldUseNativeTrayMenuFallback(%q) = %v, want %v", tc.goos, got, tc.want)
 		}
 	}
+}
+
+type fakeTrayPopoverWindow struct {
+	mu      sync.Mutex
+	hides   int
+	colours []application.RGBA
+}
+
+func (f *fakeTrayPopoverWindow) Hide() application.Window {
+	f.mu.Lock()
+	f.hides++
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeTrayPopoverWindow) SetBackgroundColour(colour application.RGBA) application.Window {
+	f.mu.Lock()
+	f.colours = append(f.colours, colour)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *fakeTrayPopoverWindow) stats() (hides int, colours []application.RGBA) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.hides, append([]application.RGBA(nil), f.colours...)
+}
+
+func TestLazyTrayPopoverControllerLifecycle(t *testing.T) {
+	t.Run("startup creates 0 windows and pre-creation calls are safe no-ops", func(t *testing.T) {
+		var createCalls, attachCalls, toggleCalls, visCalls atomic.Int32
+		var trayVisible atomic.Bool
+		ctrl := newLazyTrayPopoverController(lazyTrayPopoverControllerConfig{
+			TrayVisible: &trayVisible,
+			CreateWindow: func() trayPopoverWindow {
+				createCalls.Add(1)
+				return &fakeTrayPopoverWindow{}
+			},
+			AttachAndShow: func(_ trayPopoverWindow) { attachCalls.Add(1) },
+			ToggleShown:   func() { toggleCalls.Add(1) },
+			OnVisibility:  func() { visCalls.Add(1) },
+		})
+
+		if ctrl.Created() || createCalls.Load() != 0 {
+			t.Fatalf("expected 0 tray windows created on startup, got created=%v calls=%d", ctrl.Created(), createCalls.Load())
+		}
+
+		// Theme sync, hide, and shutdown before first right-click must be safe no-ops.
+		ctrl.SyncBackgroundColour(application.NewRGB(20, 20, 19))
+		ctrl.Hide()
+		if ctrl.Created() || createCalls.Load() != 0 || attachCalls.Load() != 0 || toggleCalls.Load() != 0 {
+			t.Fatalf("expected theme-sync and hide before first right-click not to create tray window")
+		}
+		if visCalls.Load() != 1 || trayVisible.Load() {
+			t.Fatalf("expected hide to sync visibility=false cleanly, visCalls=%d visible=%v", visCalls.Load(), trayVisible.Load())
+		}
+
+		ctrl.Shutdown()
+		ctrl.OnRightClick()
+		if ctrl.Created() || createCalls.Load() != 0 {
+			t.Fatalf("expected Shutdown before first right-click to remain a safe no-op and block late creation")
+		}
+	})
+
+	t.Run("first right-click creates once and subsequent right-clicks reuse window", func(t *testing.T) {
+		now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+		var nowMu sync.Mutex
+		getNow := func() time.Time {
+			nowMu.Lock()
+			defer nowMu.Unlock()
+			return now
+		}
+		advance := func(d time.Duration) {
+			nowMu.Lock()
+			now = now.Add(d)
+			nowMu.Unlock()
+		}
+
+		var createdWin *fakeTrayPopoverWindow
+		var createCalls, attachCalls, toggleCalls atomic.Int32
+		ctrl := newLazyTrayPopoverController(lazyTrayPopoverControllerConfig{
+			CreateWindow: func() trayPopoverWindow {
+				createCalls.Add(1)
+				createdWin = &fakeTrayPopoverWindow{}
+				return createdWin
+			},
+			AttachAndShow: func(_ trayPopoverWindow) { attachCalls.Add(1) },
+			ToggleShown:   func() { toggleCalls.Add(1) },
+			NowFn:         getNow,
+		})
+
+		// First right-click lazily creates, attaches, and shows once.
+		ctrl.OnRightClick()
+		if !ctrl.Created() || createCalls.Load() != 1 || attachCalls.Load() != 1 || toggleCalls.Load() != 0 {
+			t.Fatalf("unexpected state after first right-click: created=%v create=%d attach=%d toggle=%d",
+				ctrl.Created(), createCalls.Load(), attachCalls.Load(), toggleCalls.Load())
+		}
+
+		// Duplicate click within dedup window (50ms < 120ms) is ignored.
+		advance(50 * time.Millisecond)
+		ctrl.OnRightClick()
+		if createCalls.Load() != 1 || toggleCalls.Load() != 0 {
+			t.Fatalf("expected duplicate click within dedup window to be ignored")
+		}
+
+		// Subsequent right-clicks reuse existing window via ToggleShown.
+		advance(300 * time.Millisecond)
+		ctrl.OnRightClick()
+		advance(300 * time.Millisecond)
+		ctrl.OnRightClick()
+		if createCalls.Load() != 1 || attachCalls.Load() != 1 || toggleCalls.Load() != 2 {
+			t.Fatalf("expected reuse on subsequent right-clicks: create=%d attach=%d toggle=%d",
+				createCalls.Load(), attachCalls.Load(), toggleCalls.Load())
+		}
+
+		// Theme sync and hide after creation operate on the live window.
+		dark := application.NewRGB(20, 20, 19)
+		ctrl.SyncBackgroundColour(dark)
+		ctrl.Hide()
+		hides, colours := createdWin.stats()
+		if hides != 1 || len(colours) != 1 || colours[0] != dark {
+			t.Fatalf("unexpected post-creation window calls: hides=%d colours=%+v", hides, colours)
+		}
+
+		// Hide cooldown suppresses immediate reopen within 220ms.
+		advance(100 * time.Millisecond)
+		ctrl.OnRightClick()
+		if toggleCalls.Load() != 2 {
+			t.Fatalf("expected reopen within hide cooldown to be suppressed, got toggle=%d", toggleCalls.Load())
+		}
+	})
+
+	t.Run("concurrent first right-clicks create strictly one window and apply pending theme", func(t *testing.T) {
+		var createCalls, attachCalls atomic.Int32
+		startedCreate := make(chan struct{})
+		releaseCreate := make(chan struct{})
+		var win *fakeTrayPopoverWindow
+
+		// Advance clock per call so every concurrent caller passes toggleGuard and hits the mutex race path.
+		var tick atomic.Int64
+		base := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+
+		ctrl := newLazyTrayPopoverController(lazyTrayPopoverControllerConfig{
+			CreateWindow: func() trayPopoverWindow {
+				if createCalls.Add(1) == 1 {
+					close(startedCreate)
+					<-releaseCreate
+				}
+				w := &fakeTrayPopoverWindow{}
+				win = w
+				return w
+			},
+			AttachAndShow: func(_ trayPopoverWindow) { attachCalls.Add(1) },
+			NowFn: func() time.Time {
+				n := tick.Add(1)
+				return base.Add(time.Duration(n) * time.Second)
+			},
+		})
+
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctrl.OnRightClick()
+		}()
+
+		<-startedCreate
+		// Concurrent right-clicks and theme update while creation is in flight.
+		dark := application.NewRGB(20, 20, 19)
+		ctrl.SyncBackgroundColour(dark)
+		for i := 0; i < 6; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				ctrl.OnRightClick()
+			}()
+		}
+		time.Sleep(20 * time.Millisecond)
+		close(releaseCreate)
+		wg.Wait()
+
+		if createCalls.Load() != 1 || attachCalls.Load() != 1 {
+			t.Fatalf("expected strictly 1 lazy window creation under concurrency, got create=%d attach=%d",
+				createCalls.Load(), attachCalls.Load())
+		}
+		_, colours := win.stats()
+		if len(colours) != 1 || colours[0] != dark {
+			t.Fatalf("expected pending theme colour applied after concurrent creation, got %+v", colours)
+		}
+	})
+
+	t.Run("native linux menu fallback never creates tray webview window", func(t *testing.T) {
+		var createCalls atomic.Int32
+		ctrl := newLazyTrayPopoverController(lazyTrayPopoverControllerConfig{
+			UseNativeMenu: true,
+			CreateWindow: func() trayPopoverWindow {
+				createCalls.Add(1)
+				return &fakeTrayPopoverWindow{}
+			},
+		})
+		ctrl.OnRightClick()
+		if ctrl.Created() || createCalls.Load() != 0 {
+			t.Fatalf("expected 0 webview windows on native menu fallback")
+		}
+	})
 }
