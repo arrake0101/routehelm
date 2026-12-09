@@ -595,8 +595,8 @@ func TestFlowRepoTemplatesUndoAndExternalEdits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewRepo: %v", err)
 	}
-	if len(ListTemplates()) != 4 {
-		t.Fatalf("expected 4 official templates, got %d", len(ListTemplates()))
+	if len(ListTemplates()) != 3 {
+		t.Fatalf("expected 3 official templates, got %d", len(ListTemplates()))
 	}
 
 	det, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "my-5step", "我的五步上线", false)
@@ -608,13 +608,19 @@ func TestFlowRepoTemplatesUndoAndExternalEdits(t *testing.T) {
 	}
 	origDigest := det.Summary.CodeDigest
 
-	// Verify multi-file step 03 files exist on disk as ordinary editable files!
+	// Verify multi-file step 03 (singbox-deploy bundle) files exist on disk as ordinary editable files!
 	for _, rel := range []string{
 		"scripts/01-inspect/run.sh",
 		"scripts/02-ip-quality/run.sh",
 		"scripts/03-deploy-singbox/run.sh",
-		"scripts/03-deploy-singbox/lib-os.sh",
-		"scripts/03-deploy-singbox/config.json.tmpl",
+		"scripts/03-deploy-singbox/install.sh",
+		"scripts/03-deploy-singbox/lib/platform.sh",
+		"scripts/03-deploy-singbox/scripts/05-configure-server.sh",
+		"scripts/03-deploy-singbox/scripts/07-export-endpoints.sh",
+		"scripts/03-deploy-singbox/config/server.template.json",
+		"scripts/03-deploy-singbox/config/inbound-anytls.template.json",
+		"scripts/03-deploy-singbox/config/inbound-vless.template.json",
+		"scripts/03-deploy-singbox/config/inbound-hy2.template.json",
 		"scripts/05-install-probe/run.sh",
 	} {
 		content, rerr := repo.ReadFlowFile("my-5step", rel)
@@ -1611,44 +1617,40 @@ steps:
 		t.Fatalf("expected ErrPathEscape for NTFS ADS colon path, got %v", err)
 	}
 
-	// 6. Template 03-deploy-singbox: AnyTLS inbound uses standard TLS (zero bogus reality block) & zero secrets in sed -e argv!
+	// 6. Template 03-deploy-singbox (singbox-deploy bundle): modular inbound templates & zero secret leaks!
 	tplDet, err := repo.MaterializeTemplate(TemplateVPS5StepOnboarding, "tpl-audit-5step", "Audit 5Step", false)
 	if err != nil {
 		t.Fatalf("MaterializeTemplate 5step: %v", err)
 	}
-	cfgTmpl, err := repo.ReadFlowFile(tplDet.Summary.Slug, "scripts/03-deploy-singbox/config.json.tmpl")
-	if err != nil {
-		t.Fatalf("ReadFlowFile config.json.tmpl: %v", err)
-	}
-	var parsedTmpl map[string]any
-	cleanCfg := strings.NewReplacer("__ANYTLS_PORT__", "10443", "__VLESS_PORT__", "11443").Replace(cfgTmpl)
-	if err := json.Unmarshal([]byte(cleanCfg), &parsedTmpl); err != nil {
-		t.Fatalf("config.json.tmpl is not valid JSON after port substitution: %v", err)
-	}
-	inbounds, _ := parsedTmpl["inbounds"].([]any)
-	sawAnyTLS, sawVLESS := false, false
-	for _, rawIn := range inbounds {
-		inb, _ := rawIn.(map[string]any)
+	for _, ibCheck := range []struct {
+		rel          string
+		portToken    string
+		wantType     string
+		wantReality  bool
+	}{
+		{"scripts/03-deploy-singbox/config/inbound-anytls.template.json", `"@@ANYTLS_PORT@@"`, "anytls", true},
+		{"scripts/03-deploy-singbox/config/inbound-vless.template.json", `"@@VLESS_PORT@@"`, "vless", true},
+		{"scripts/03-deploy-singbox/config/inbound-hy2.template.json", `"@@HY2_PORT@@"`, "hysteria2", false},
+	} {
+		rawInb, rerr := repo.ReadFlowFile(tplDet.Summary.Slug, ibCheck.rel)
+		if rerr != nil {
+			t.Fatalf("ReadFlowFile %s: %v", ibCheck.rel, rerr)
+		}
+		var inb map[string]any
+		if uerr := json.Unmarshal([]byte(strings.ReplaceAll(rawInb, ibCheck.portToken, "10443")), &inb); uerr != nil {
+			t.Fatalf("%s is not valid JSON after port substitution: %v", ibCheck.rel, uerr)
+		}
+		if inb["type"] != ibCheck.wantType {
+			t.Fatalf("%s expected type=%s, got %v", ibCheck.rel, ibCheck.wantType, inb["type"])
+		}
 		tlsObj, _ := inb["tls"].(map[string]any)
 		realityObj, hasReality := tlsObj["reality"].(map[string]any)
-		switch inb["type"] {
-		case "anytls":
-			sawAnyTLS = true
-			if !hasReality || realityObj["enabled"] != true {
-				t.Fatalf("AnyTLS server inbound must use verified sing-box 1.14.3 REALITY block: %+v", tlsObj)
-			}
-			if inb["listen"] != "__LISTEN_ADDR__" {
-				t.Fatalf("expected dual-stack-capable __LISTEN_ADDR__ on anytls-in, got %v", inb["listen"])
-			}
-		case "vless":
-			sawVLESS = true
-			if !hasReality || realityObj["enabled"] != true {
-				t.Fatalf("VLESS server inbound must configure REALITY block: %+v", tlsObj)
-			}
+		if ibCheck.wantReality && (!hasReality || realityObj["enabled"] != true) {
+			t.Fatalf("%s must configure REALITY block: %+v", ibCheck.rel, tlsObj)
 		}
-	}
-	if !sawAnyTLS || !sawVLESS {
-		t.Fatalf("expected both anytls and vless inbounds in config.json.tmpl")
+		if !ibCheck.wantReality && tlsObj["enabled"] != true {
+			t.Fatalf("%s must enable TLS: %+v", ibCheck.rel, tlsObj)
+		}
 	}
 	runSh, err := repo.ReadFlowFile(tplDet.Summary.Slug, "scripts/03-deploy-singbox/run.sh")
 	if err != nil {
@@ -1657,8 +1659,8 @@ steps:
 	if strings.Contains(runSh, `-e "s|__VLESS_UUID__`) || strings.Contains(runSh, `-e "s|__ANYTLS_PASSWORD__`) {
 		t.Fatalf("SECURITY: 03-deploy-singbox/run.sh must not pass secrets in sed -e argv")
 	}
-	if !strings.Contains(runSh, `sed -f "$TMP_SED"`) {
-		t.Fatalf("expected 03-deploy-singbox/run.sh to render config via 0600 sed -f temp file")
+	if !strings.Contains(runSh, `sh "${SCRIPT_DIR}/install.sh"`) || !strings.Contains(runSh, `07-export-endpoints.sh" --redacted`) {
+		t.Fatalf("expected 03-deploy-singbox/run.sh to invoke bundled singbox-deploy install.sh & redacted export")
 	}
 }
 
@@ -1674,12 +1676,20 @@ func TestVPS5StepTemplatesNATPodmanAndCFProbeContract(t *testing.T) {
 		t.Fatalf("MaterializeTemplate: %v", err)
 	}
 
-	// 1. Verify all 5 shell scripts exist, satisfy container/NAT/cf-probe contracts, and pass POSIX `sh -n` if bash/sh is installed.
+	// 1. Verify all shell scripts in the flow (including singbox-deploy bundle) exist, satisfy contracts, and pass POSIX `sh -n`.
 	scriptPaths := []string{
 		"scripts/01-inspect/run.sh",
 		"scripts/02-ip-quality/run.sh",
-		"scripts/03-deploy-singbox/lib-os.sh",
 		"scripts/03-deploy-singbox/run.sh",
+		"scripts/03-deploy-singbox/install.sh",
+		"scripts/03-deploy-singbox/lib/platform.sh",
+		"scripts/03-deploy-singbox/scripts/01-inspect.sh",
+		"scripts/03-deploy-singbox/scripts/02-download-core.sh",
+		"scripts/03-deploy-singbox/scripts/03-install-core.sh",
+		"scripts/03-deploy-singbox/scripts/04-install-service.sh",
+		"scripts/03-deploy-singbox/scripts/05-configure-server.sh",
+		"scripts/03-deploy-singbox/scripts/06-start-service.sh",
+		"scripts/03-deploy-singbox/scripts/07-export-endpoints.sh",
 		"scripts/05-install-probe/run.sh",
 	}
 	bashPf := CheckLocalBashPreflight()
@@ -1697,16 +1707,21 @@ func TestVPS5StepTemplatesNATPodmanAndCFProbeContract(t *testing.T) {
 		}
 	}
 
-	libOS, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/lib-os.sh")
-	for _, want := range []string{"detect_libc", "detect_listen_addr", "expected_singbox_sha256", "cadbaded70a635d0c37bf52614d8e3116542243247211e0b441328595c62acb6", "wait_dual_ports", "/proc/net/tcp"} {
-		if !strings.Contains(libOS, want) {
-			t.Fatalf("lib-os.sh missing expected helper/digest %q", want)
+	dl02, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/scripts/02-download-core.sh")
+	platSh, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/lib/platform.sh")
+	start06, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/scripts/06-start-service.sh")
+	for _, want := range []string{"cadbaded70a635d0c37bf52614d8e3116542243247211e0b441328595c62acb6", "e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee"} {
+		if !strings.Contains(dl02, want) {
+			t.Fatalf("02-download-core.sh missing expected SHA-256 digest %q", want)
 		}
 	}
+	if !strings.Contains(platSh, "sb_normalize_protocols") || !strings.Contains(start06, "/proc/net/tcp") || !strings.Contains(start06, "/proc/net/udp") {
+		t.Fatalf("singbox-deploy bundle missing protocol normalization or TCP/UDP listener checks")
+	}
 	run03, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/run.sh")
-	for _, want := range []string{"RH_PARAM_VLESS_PUBLIC_PORT", "RH_PARAM_ANYTLS_PUBLIC_PORT", "99-singbox-bbr.conf", "nohup /usr/local/bin/sing-box", "</dev/null", `"vlessPublicPort"`, `"anytlsPublicPort"`} {
+	for _, want := range []string{"RH_PARAM_PROTOCOLS", "RH_PARAM_VLESS_PUBLIC_PORT", "RH_PARAM_ANYTLS_PUBLIC_PORT", "RH_PARAM_HY2_PUBLIC_PORT", "nohup /usr/local/bin/sing-box", "</dev/null", `"vlessPublicPort"`, `"anytlsPublicPort"`, `"hy2PublicPort"`} {
 		if !strings.Contains(run03, want) {
-			t.Fatalf("03-deploy-singbox/run.sh missing expected NAT/podman contract %q", want)
+			t.Fatalf("03-deploy-singbox/run.sh missing expected NAT/protocol contract %q", want)
 		}
 	}
 	run05, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/05-install-probe/run.sh")
@@ -1829,7 +1844,7 @@ func TestVPS5StepTemplatesNATPodmanAndCFProbeContract(t *testing.T) {
 		t.Fatalf("expected Step 5 unconfigured panel to tag host probe=待装探针, got %+v", hosts.autoTags["edge-nat-01"])
 	}
 
-	// 3. If local sing-box binary is available on PATH, validate rendered config.json.tmpl via real `sing-box check`!
+	// 3. If local sing-box binary is available on PATH, validate rendered server.template.json + inbound-anytls.template.json via real `sing-box check`!
 	if sbPath, lerr := exec.LookPath("sing-box"); lerr == nil && sbPath != "" {
 		kpOut, kerr := exec.Command(sbPath, "generate", "reality-keypair").CombinedOutput()
 		if kerr == nil {
@@ -1840,23 +1855,22 @@ func TestVPS5StepTemplatesNATPodmanAndCFProbeContract(t *testing.T) {
 				}
 			}
 			if privKey != "" {
-				rawTmpl, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/config.json.tmpl")
-				rendered := strings.NewReplacer(
-					"__LISTEN_ADDR__", "::",
-					"__ANYTLS_PORT__", "10443",
-					"__VLESS_PORT__", "11443",
-					"__REALITY_SERVER__", "www.apple.com",
-					"__REALITY_PRIVATE_KEY__", privKey,
-					"__REALITY_SHORT_ID__", "a1b2c3d4",
-					"__VLESS_UUID__", "11111111-2222-3333-4444-555555555555",
-					"__ANYTLS_PASSWORD__", "test-anytls-pass-1234",
-				).Replace(rawTmpl)
+				srvTmpl, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/config/server.template.json")
+				anyInb, _ := repo.ReadFlowFile(det.Summary.Slug, "scripts/03-deploy-singbox/config/inbound-anytls.template.json")
+				renderedInb := strings.NewReplacer(
+					`"@@ANYTLS_PORT@@"`, "10443",
+					"@@ANYTLS_PASSWORD@@", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+					"@@REALITY_SERVER@@", "www.apple.com",
+					"@@REALITY_PRIVATE_KEY@@", privKey,
+					"@@REALITY_SHORT_ID@@", "0123456789abcdef",
+				).Replace(strings.TrimRight(anyInb, "\r\n"))
+				rendered := strings.Replace(srvTmpl, "@@INBOUNDS@@", renderedInb, 1)
 				cfgPath := filepath.Join(t.TempDir(), "config.json")
 				if werr := os.WriteFile(cfgPath, []byte(rendered), 0o600); werr != nil {
 					t.Fatalf("WriteFile config.json: %v", werr)
 				}
 				if chkOut, cerr := exec.Command(sbPath, "check", "-c", cfgPath).CombinedOutput(); cerr != nil {
-					t.Fatalf("real `sing-box check` rejected rendered config.json.tmpl: %v\n%s", cerr, string(chkOut))
+					t.Fatalf("real `sing-box check` rejected rendered server.template.json: %v\n%s", cerr, string(chkOut))
 				}
 			}
 		}

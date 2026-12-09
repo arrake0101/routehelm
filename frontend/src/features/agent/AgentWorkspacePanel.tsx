@@ -21,6 +21,7 @@ import {
   AgentSessionStoreProvider,
   useAgentSessionStore,
   useAgentStoreSelector,
+  type SessionDateGroup,
 } from './agentSessionStore';
 
 export interface AgentWorkspacePanelProps {
@@ -215,6 +216,46 @@ function AgentWorkspacePanelInner({
     [runSessionAction],
   );
 
+  const handleArchiveGroup = useCallback(
+    async (group: SessionDateGroup) => {
+      await runSessionAction(`group:${group.id}`, async () => {
+        await drawerRef.current?.batchArchiveSessions(group.items, true);
+      });
+    },
+    [runSessionAction],
+  );
+
+  const handleUnarchiveGroup = useCallback(
+    async (group: SessionDateGroup) => {
+      await runSessionAction(`group:${group.id}`, async () => {
+        await drawerRef.current?.batchArchiveSessions(group.items, false);
+      });
+    },
+    [runSessionAction],
+  );
+
+  const handleUnpinGroup = useCallback(
+    async (group: SessionDateGroup) => {
+      await runSessionAction(`group:${group.id}`, async () => {
+        await drawerRef.current?.batchUnpinSessions(group.items);
+      });
+    },
+    [runSessionAction],
+  );
+
+  const handleDeleteGroup = useCallback(async (group: SessionDateGroup) => {
+    setBusySessionId(`group:${group.id}`);
+    setSidebarError('');
+    try {
+      await drawerRef.current?.batchDeleteSessions(group.items.map((s) => s.id));
+    } catch (e) {
+      setSidebarError(e instanceof Error ? e.message : String(e));
+      throw e;
+    } finally {
+      setBusySessionId('');
+    }
+  }, []);
+
   const handleExport = useCallback(
     async (sid: string, format: 'md' | 'json') => {
       await runSessionAction(sid, async () => {
@@ -315,6 +356,10 @@ function AgentWorkspacePanelInner({
           onRename={handleRename}
           onArchiveToggle={handleArchiveToggle}
           onDelete={handleDelete}
+          onArchiveGroup={handleArchiveGroup}
+          onUnarchiveGroup={handleUnarchiveGroup}
+          onUnpinGroup={handleUnpinGroup}
+          onDeleteGroup={handleDeleteGroup}
           onExport={handleExport}
           onDismissError={() => setSidebarError('')}
           onSelectHost={handleSelectSidebarHost}
@@ -357,6 +402,10 @@ function AgentWorkspacePanelInner({
               onRename={handleRename}
               onArchiveToggle={handleArchiveToggle}
               onDelete={handleDelete}
+              onArchiveGroup={handleArchiveGroup}
+              onUnarchiveGroup={handleUnarchiveGroup}
+              onUnpinGroup={handleUnpinGroup}
+              onDeleteGroup={handleDeleteGroup}
               onExport={handleExport}
               onDismissError={() => setSidebarError('')}
               onSelectHost={handleSelectSidebarHost}

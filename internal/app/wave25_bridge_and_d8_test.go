@@ -358,8 +358,8 @@ func TestWave29ReadFlowFileAndInspectFlowRoundTripNoCorruption(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFlowFile %s: %v", targetRel, err)
 	}
-	if !strings.Contains(origScript, "${REALITY_PRIVATE_KEY:-}") || !strings.Contains(origScript, "awk '/PrivateKey:/{print $2}'") {
-		t.Fatalf("expected shell variable & awk PrivateKey syntax in %s", targetRel)
+	if !strings.Contains(origScript, "${RH_SECRETS_FILE:-}") || !strings.Contains(origScript, "awk -F= -v k=") {
+		t.Fatalf("expected shell variable & awk read_cred_key syntax in %s", targetRel)
 	}
 	edited := origScript + "\n# wave29-live-qa-diff-marker\n"
 	if _, err := deps.FlowSvc.WriteFlowFile(WriteFlowFileRequest{

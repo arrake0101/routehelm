@@ -193,19 +193,22 @@ func TestResolveReusePublicPortAndProbeKeyParsing(t *testing.T) {
 		t.Fatalf("expected public ports 33260/24831, got %d/%d", probe.VLESSPublicPort, probe.AnyTLSPublicPort)
 	}
 
-	if got := resolveReusePublicPort(0, 33260, 24831, 443); got != 0 {
+	if got := resolveReusePublicPort(0, 33260, 24831, 22083, 443); got != 0 {
 		t.Fatalf("inactive protocol (listenPort=0) must resolve to 0, got %d", got)
 	}
-	if got := resolveReusePublicPort(11443, 40001, 33260, 33000); got != 40001 {
+	if got := resolveReusePublicPort(11443, 40001, 33260, 28431, 33000); got != 40001 {
 		t.Fatalf("explicit param public port should take priority, got %d", got)
 	}
-	if got := resolveReusePublicPort(11443, 0, 33260, 33000); got != 33260 {
-		t.Fatalf("credentials.env public port should beat stored port, got %d", got)
+	if got := resolveReusePublicPort(11443, 0, 33260, 28431, 33000); got != 33260 {
+		t.Fatalf("credentials.env public port should beat mapped/stored port, got %d", got)
 	}
-	if got := resolveReusePublicPort(11443, 0, 0, 33260); got != 33260 {
+	if got := resolveReusePublicPort(11443, 0, 0, 28431, 33000); got != 28431 {
+		t.Fatalf("explicit host port_range mapping should beat stored port, got %d", got)
+	}
+	if got := resolveReusePublicPort(11443, 0, 0, 0, 33260); got != 33260 {
 		t.Fatalf("stored NAT public port should beat internal listen_port, got %d", got)
 	}
-	if got := resolveReusePublicPort(11443, 0, 0, 0); got != 11443 {
+	if got := resolveReusePublicPort(11443, 0, 0, 0, 0); got != 11443 {
 		t.Fatalf("public-IP host should fall back to listen_port, got %d", got)
 	}
 }

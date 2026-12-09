@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"routehelm/internal/config"
+	"routehelm/internal/flow"
 	"routehelm/internal/probe"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -361,5 +363,136 @@ func TestSpeedtestService_GlobalSingleFlightQuotaAndBareHostRouteTrace(t *testin
 	bareAfter, err := deps.Store.GetHost(ctx, "host-bare-new")
 	if err != nil || !bareAfter.ZeroWrite {
 		t.Fatalf("expected bare host ZeroWrite=true preserved, got err=%v zeroWrite=%v", err, bareAfter.ZeroWrite)
+	}
+}
+
+func TestFlowOnboardingStep4UsesSpeedtestServiceV2AndPersistsRuns(t *testing.T) {
+	paths, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	ctx := context.Background()
+	if err := deps.Store.UpsertHost(ctx, store.HostRecord{
+		ID:          "host-nat-sg",
+		Name:        "SG-NAT",
+		Host:        "154.49.152.2",
+		Port:        20020,
+		Username:    "root",
+		Region:      "SG",
+		NetworkMode: "nat",
+		PortRange:   "22083→10443(AnyTLS)",
+	}); err != nil {
+		t.Fatalf("UpsertHost: %v", err)
+	}
+	anytlsCred, err := deps.VaultSvc.StoreCredential(StoreCredentialInput{
+		Scope:  vault.ScopeNode,
+		Label:  "host-nat-sg/03/anytls_password",
+		Kind:   vault.KindNodeSecret,
+		Secret: "super-secret-anytls-pass",
+	})
+	if err != nil {
+		t.Fatalf("StoreCredential: %v", err)
+	}
+	anytlsSec := anytlsCred.Ref
+
+	var v2Called atomic.Int32
+	probe.SetSpeedtestV2RunnerForTest(func(rctx context.Context, req probe.SpeedtestV2Request) (probe.SpeedtestV2Result, error) {
+		v2Called.Add(1)
+		if req.TriggerSource != "flow_onboarding" || req.Mode != probe.SpeedtestModeSingle {
+			t.Errorf("unexpected v2 req trigger=%q mode=%q", req.TriggerSource, req.Mode)
+		}
+		if req.CompileConfig == nil {
+			t.Errorf("expected CompileConfig callback for isolated AnyTLS config")
+		} else {
+			cfgBytes, extraSecs, cerr := req.CompileConfig(rctx, 10808, "WLAN", net.ParseIP("192.168.31.18"))
+			if cerr != nil {
+				t.Errorf("CompileConfig failed: %v", cerr)
+			}
+			cfgStr := string(cfgBytes)
+			if !strings.Contains(cfgStr, `"type":"anytls"`) || !strings.Contains(cfgStr, `"server":"154.49.152.2"`) || !strings.Contains(cfgStr, `"server_port":22083`) {
+				t.Errorf("unexpected compiled isolated sing-box config: %s", cfgStr)
+			}
+			if len(extraSecs) == 0 || extraSecs[0] != "super-secret-anytls-pass" {
+				t.Errorf("expected password tracked in extraSecrets for scrubbing, got %+v", extraSecs)
+			}
+		}
+		return probe.SpeedtestV2Result{
+			Reachable:         true,
+			PhysicalNIC:       "WLAN",
+			PhysicalIP:        "192.168.31.18",
+			TunBypassVerified: true,
+			Mode:              probe.SpeedtestModeSingle,
+			TargetGroup:       probe.SpeedtestTargetCloudflare,
+			IdleRTTMs:         41.2,
+			JitterMs:          2.4,
+			ColdTTFBMs:        58,
+			SustainedDownMbps: 186.4,
+			LoadedDownRTTMs:   52.0,
+			Pings:             []float64{40.1, 41.2, 42.0},
+			DownTrend:         []float64{170.0, 185.0, 188.0},
+			BytesUsed:         48 * 1024 * 1024,
+			DurationMs:        7400,
+		}, nil
+	})
+	defer probe.SetSpeedtestV2RunnerForTest(nil)
+
+	anytlsReality := true
+	probeAdapter := flowProbeAdapter{deps: deps}
+	res, err := probeAdapter.RunManagedSingBoxSpeedtest(ctx, flow.ManagedSpeedtestRequest{
+		DataDir:                paths.DataDir,
+		HostID:                 "host-nat-sg",
+		HostName:               "SG-NAT",
+		PublicHost:             "154.49.152.2",
+		AnyTLSPort:             22083,
+		AnyTLSSNI:              "www.apple.com",
+		AnyTLSReality:          &anytlsReality,
+		AnyTLSRealityPublicKey: "PUBKEY_DEMO",
+		AnyTLSRealityShortID:   "a1b2c3d4",
+		AnyTLSPassRef:          anytlsSec,
+	})
+	if err != nil {
+		t.Fatalf("RunManagedSingBoxSpeedtest via SpeedtestService v2 failed: %v", err)
+	}
+	if v2Called.Load() != 1 {
+		t.Fatalf("expected SpeedtestService v2 runner invoked once, got %d", v2Called.Load())
+	}
+	if !res.Reachable || res.RecommendedPrimary != "anytls" || res.DownloadMbps != 186.4 || res.PhysicalNIC != "WLAN" {
+		t.Fatalf("unexpected v2 onboarding speedtest result: %+v", res)
+	}
+	if res.AnyTLSURI == "" || !strings.Contains(res.AnyTLSURI, "154.49.152.2:22083") {
+		t.Fatalf("expected AnyTLS share URI pointing to 154.49.152.2:22083, got %q", res.AnyTLSURI)
+	}
+
+	subAdapter := flowSubscriptionAdapter{deps: deps}
+	_, err = subAdapter.UpsertFlowNode(ctx, "host-nat-sg", map[string]any{
+		"hostName":               "SG-NAT",
+		"publicHost":             "154.49.152.2",
+		"recommendedPrimary":     res.RecommendedPrimary,
+		"anytlsPublicPort":       22083,
+		"anytlsSni":              "www.apple.com",
+		"anytlsReality":          true,
+		"anytlsRealityPublicKey": "PUBKEY_DEMO",
+		"anytlsRealityShortId":   "a1b2c3d4",
+		"anytlsPassRef":          anytlsSec,
+		"downloadMbps":           res.DownloadMbps,
+		"latencyMs":              res.LatencyMs,
+		"protocols":              res.Protocols,
+		"v2Results":              res.Details["v2Results"],
+	})
+	if err != nil {
+		t.Fatalf("UpsertFlowNode failed: %v", err)
+	}
+	runs, err := deps.SpeedtestSvc.ListSpeedtestRuns(store.SpeedtestRunFilter{HostID: "host-nat-sg", Limit: 10})
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("expected 1 persisted onboarding speedtest_run, got err=%v len=%d", err, len(runs))
+	}
+	if runs[0].TriggerSource != "flow_onboarding" || runs[0].SustainedDownMbps != 186.4 || runs[0].IdleRTTMs != 41.2 {
+		t.Fatalf("unexpected persisted onboarding speedtest_run: %+v", runs[0])
 	}
 }

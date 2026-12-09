@@ -13,6 +13,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as probe$0 from "../probe/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as store$0 from "../store/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -80,6 +83,14 @@ export function ListSpeedtestRuns(filter: store$0.SpeedtestRunFilter): $Cancella
 
 export function ListSpeedtestSchedules(): $CancellablePromise<$models.SpeedtestScheduleDTO[] | null> {
     return $Call.ByID(3050141507);
+}
+
+/**
+ * RunAdHocProtocolSpeedtest executes a single ad-hoc isolated sing-box v2 speedtest (e.g. from Flow onboarding Step 4)
+ * through the exact same single-flight NIC worker loop and speed.skk.moe engine used by the Speedtest workbench.
+ */
+export function RunAdHocProtocolSpeedtest(req: probe$0.SpeedtestV2Request): $CancellablePromise<probe$0.SpeedtestV2Result> {
+    return $Call.ByID(2672420649, req);
 }
 
 /**

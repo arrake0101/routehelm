@@ -878,10 +878,25 @@ func TestWaveB1RunbookReconcileHardening(t *testing.T) {
 			Hosts:  newMemHostPort(HostInfo{ID: "nat1", Name: "NAT-1Port", Host: "198.51.100.7", Port: 2222, Username: "root", NetworkMode: "nat", PortRange: "30100-30100"}),
 			Probes: &mockRunbookProbes{},
 		})
+		// Default fresh deploy (protocols=anytls) on 1-port NAT assigns 30100 to AnyTLS-Reality!
+		resAny, err := runner.Execute(ctx, RunOptions{
+			Slug:       "vps-onboarding",
+			HostIDs:    []string{"nat1"},
+			OnlyStepID: "03-reconcile-singbox",
+		})
+		if err != nil || resAny.Run.Status != RunStatusSucceeded {
+			t.Fatalf("default anytls 1-port NAT step failed: err=%v res=%+v", err, resAny)
+		}
+		if gotAnytlsParam != "30100" || gotVlessParam != "0" {
+			t.Fatalf("expected default protocols=anytls on 1-port NAT to pass ANYTLS=30100 & VLESS=0, got anytls=%q vless=%q", gotAnytlsParam, gotVlessParam)
+		}
+
+		// When dual TCP protocols (anytls,vless) are requested on 1-port NAT, gracefully degrades to 1 protocol on port 30100!
 		res, err := runner.Execute(ctx, RunOptions{
 			Slug:       "vps-onboarding",
 			HostIDs:    []string{"nat1"},
 			OnlyStepID: "03-reconcile-singbox",
+			Params:     map[string]any{"protocols": "anytls,vless"},
 		})
 		if err != nil || res.Run.Status != RunStatusSucceeded {
 			t.Fatalf("K-10: 1-port NAT VLESS-only step failed: err=%v res=%+v", err, res)
@@ -1057,4 +1072,78 @@ func TestWaveB1RunbookReconcileHardening(t *testing.T) {
 			assertNoCJK(t, "fixNoteEn("+tc.wantCode+")", en)
 		}
 	})
+}
+
+func TestNATPublicHostExplicitPortMappingAndStep4Diagnostics(t *testing.T) {
+	// 1. NAT container host with SNAT egress IP != inbound SSH/NAT host MUST dial state.host.Host.
+	natState := newHostExecState(HostInfo{
+		ID:          "vps_nat_1",
+		Name:        "SG-NAT-Container",
+		Host:        "154.49.152.2",
+		Port:        20020,
+		NetworkMode: "",
+	})
+	natState.mergeHostFacts(map[string]any{
+		"isNatEgress": true,
+		"networkMode": "nat",
+		"publicIpv4":  "64.120.92.167",
+		"publicIp":    "64.120.92.167",
+	})
+	if got := resolveEndpointPublicHost(nil, natState); got != "154.49.152.2" {
+		t.Fatalf("NAT host should dial inbound host 154.49.152.2 (not SNAT egress 64.120.92.167), got %q", got)
+	}
+	if got := resolveEndpointPublicHost(map[string]any{"public_host": "custom.nat.example"}, natState); got != "custom.nat.example" {
+		t.Fatalf("explicit public_host override failed, got %q", got)
+	}
+
+	// 2. Dedicated IP host prefers detected publicIpv4.
+	dedState := newHostExecState(HostInfo{
+		ID:          "vps_ded_1",
+		Name:        "HK-Dedicated",
+		Host:        "hk.example.com",
+		Port:        22,
+		NetworkMode: "dedicated",
+	})
+	dedState.mergeHostFacts(map[string]any{
+		"isNatEgress": false,
+		"publicIpv4":  "203.0.113.10",
+	})
+	if got := resolveEndpointPublicHost(nil, dedState); got != "203.0.113.10" {
+		t.Fatalf("dedicated host should prefer detected publicIpv4 203.0.113.10, got %q", got)
+	}
+
+	// 3. Explicit EXT→INT / EXT->INT port mapping parser.
+	portSpec := "22083→10443(AnyTLS) / 28431→11443(VLESS) / 44939->22(SSH)"
+	if got := parseExplicitMappedPublicPort(portSpec, 10443); got != 22083 {
+		t.Fatalf("expected AnyTLS mapped port 22083, got %d", got)
+	}
+	if got := parseExplicitMappedPublicPort(portSpec, 11443); got != 28431 {
+		t.Fatalf("expected VLESS mapped port 28431, got %d", got)
+	}
+	if got := parseExplicitMappedPublicPort(portSpec, 12443); got != 0 {
+		t.Fatalf("expected unmapped port 0, got %d", got)
+	}
+
+	// 4. Step 4 local speedtest failure diagnostics (NAT, dedicated, missing binary) + pure-English fixNoteEn.
+	runner := NewRunner(RunnerDeps{})
+	natDiag := runner.buildStepDiagnostics("04-speedtest", 1, "[speedtest] ANYTLS 154.49.152.2:10443 -> FAIL | general SOCKS server failure", natState)
+	if got := toStringValue(natDiag["fixCode"]); got != "speedtest_nat_port_unreachable" {
+		t.Fatalf("expected speedtest_nat_port_unreachable, got %q (%+v)", got, natDiag)
+	}
+	if toStringValue(natDiag["suggestedDiff"]) != "" {
+		t.Fatalf("expected empty suggestedDiff for local speedtest NAT failure, got %q", natDiag["suggestedDiff"])
+	}
+	assertNoCJK(t, "fixNoteEn(speedtest_nat_port_unreachable)", toStringValue(natDiag["fixNoteEn"]))
+
+	dedDiag := runner.buildStepDiagnostics("04-speedtest", 1, "[speedtest] ANYTLS 203.0.113.10:10443 -> FAIL | connection refused", dedState)
+	if got := toStringValue(dedDiag["fixCode"]); got != "speedtest_unreachable" {
+		t.Fatalf("expected speedtest_unreachable, got %q (%+v)", got, dedDiag)
+	}
+	assertNoCJK(t, "fixNoteEn(speedtest_unreachable)", toStringValue(dedDiag["fixNoteEn"]))
+
+	missDiag := runner.buildStepDiagnostics("04-speedtest", 1, "managed sing-box binary missing: expected at /tmp/sing-box", dedState)
+	if got := toStringValue(missDiag["fixCode"]); got != "speedtest_singbox_missing" {
+		t.Fatalf("expected speedtest_singbox_missing, got %q (%+v)", got, missDiag)
+	}
+	assertNoCJK(t, "fixNoteEn(speedtest_singbox_missing)", toStringValue(missDiag["fixNoteEn"]))
 }

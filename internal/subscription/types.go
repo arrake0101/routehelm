@@ -375,7 +375,7 @@ type ImportNodesResult struct {
 // SelfHostedNodeSpec describes one protocol endpoint deployed on a RouteHelm-managed host.
 type SelfHostedNodeSpec struct {
 	Name             string
-	Protocol         string // "vless" | "anytls"
+	Protocol         string // "vless" | "anytls" | "hysteria2"
 	Server           string
 	Port             int
 	UUID             string
@@ -384,6 +384,8 @@ type SelfHostedNodeSpec struct {
 	RealityServer    string
 	RealityPublicKey string
 	RealityShortID   string
+	CertPEM          string
+	CertSHA256       string
 	IsPrimary        bool
 	Region           string
 	Tier             string // optional initial tier for self-hosted node (default "quality")

@@ -20,6 +20,7 @@ import (
 var errWaitingSingBoxChoice = errors.New("waiting_choice: existing sing-box detected")
 
 var rePortRangeSpan = regexp.MustCompile(`(\d{2,5})\s*[-~:]\s*(\d{2,5})`)
+var reExplicitPortMap = regexp.MustCompile(`(\d{1,5})\s*(?:→|->|=>)\s*(\d{1,5})`)
 
 // SingBoxInboundSummary describes one non-secret inbound entry parsed from /etc/sing-box/config.json.
 type SingBoxInboundSummary struct {
@@ -370,6 +371,128 @@ func ParseExistingSingBoxConfig(rawJSON []byte) (SingBoxParsedConfig, error) {
 	return out, nil
 }
 
+// NormalizeDeployProtocols normalizes a comma/space-separated protocol selector
+// (default "anytls"; choices: "anytls", "vless", "hy2") matching singbox-deploy's sb_normalize_protocols.
+func NormalizeDeployProtocols(raw string) (canonical string, hasAnyTLS, hasVLESS, hasHy2 bool, err error) {
+	cleaned := strings.NewReplacer(",", " ", ";", " ").Replace(strings.TrimSpace(raw))
+	if cleaned == "" {
+		return "anytls", true, false, false, nil
+	}
+	tokens := strings.Fields(cleaned)
+	if len(tokens) == 0 {
+		return "anytls", true, false, false, nil
+	}
+	for _, tok := range tokens {
+		switch strings.ToLower(tok) {
+		case "anytls", "anytls-reality":
+			hasAnyTLS = true
+		case "vless", "vless-reality", "vless-vision":
+			hasVLESS = true
+		case "hy2", "hysteria2":
+			hasHy2 = true
+		default:
+			return "", false, false, false, fmt.Errorf("unsupported deploy protocol %q (expected anytls, vless or hy2)", tok)
+		}
+	}
+	var parts []string
+	if hasAnyTLS {
+		parts = append(parts, "anytls")
+	}
+	if hasVLESS {
+		parts = append(parts, "vless")
+	}
+	if hasHy2 {
+		parts = append(parts, "hy2")
+	}
+	return strings.Join(parts, ","), hasAnyTLS, hasVLESS, hasHy2, nil
+}
+
+// AllocateNATSafeProtocolPorts resolves enabled protocol ports against an optional NAT port range.
+// Disabled protocols return 0; on a single-port NAT host with multiple TCP protocols requested,
+// gracefully falls back to a single protocol rather than failing with a port conflict.
+func AllocateNATSafeProtocolPorts(portRange, protocols string, reqAnyTLS, reqVLESS, reqHy2 int) (canonicalProtos string, anytlsPort, vlessPort, hy2Port int, err error) {
+	canonicalProtos, hasAnyTLS, hasVLESS, hasHy2, err := NormalizeDeployProtocols(protocols)
+	if err != nil {
+		return "", 0, 0, 0, err
+	}
+	trimmedRange := strings.TrimSpace(portRange)
+	m := rePortRangeSpan.FindStringSubmatch(trimmedRange)
+	hasNATBounds := trimmedRange != "" && len(m) >= 3
+	var lo, hi int
+	if hasNATBounds {
+		var err1, err2 error
+		lo, err1 = strconv.Atoi(m[1])
+		hi, err2 = strconv.Atoi(m[2])
+		if err1 != nil || err2 != nil || lo <= 0 || hi < lo || hi > 65535 {
+			return "", 0, 0, 0, fmt.Errorf("invalid host NAT port range %q", portRange)
+		}
+		if hasAnyTLS && reqAnyTLS > 0 && (reqAnyTLS < lo || reqAnyTLS > hi) {
+			return "", 0, 0, 0, fmt.Errorf("AnyTLS port %d is outside host NAT port range %d-%d", reqAnyTLS, lo, hi)
+		}
+		if hasVLESS && reqVLESS > 0 && (reqVLESS < lo || reqVLESS > hi) {
+			return "", 0, 0, 0, fmt.Errorf("VLESS port %d is outside host NAT port range %d-%d", reqVLESS, lo, hi)
+		}
+		if hasHy2 && reqHy2 > 0 && (reqHy2 < lo || reqHy2 > hi) {
+			return "", 0, 0, 0, fmt.Errorf("Hysteria2 port %d is outside host NAT port range %d-%d", reqHy2, lo, hi)
+		}
+	}
+
+	if hasAnyTLS && hasVLESS {
+		vp, ap, aerr := AllocateNATSafePorts(portRange, reqVLESS, reqAnyTLS)
+		if aerr != nil {
+			return "", 0, 0, 0, aerr
+		}
+		vlessPort = vp
+		anytlsPort = ap
+		if anytlsPort == 0 {
+			hasAnyTLS = false
+		}
+	} else if hasAnyTLS {
+		if reqAnyTLS > 0 {
+			anytlsPort = reqAnyTLS
+		} else if hasNATBounds {
+			anytlsPort = lo
+		} else {
+			anytlsPort = 10443
+		}
+	} else if hasVLESS {
+		if reqVLESS > 0 {
+			vlessPort = reqVLESS
+		} else if hasNATBounds {
+			vlessPort = lo
+		} else {
+			vlessPort = 11443
+		}
+	}
+
+	if hasHy2 {
+		if reqHy2 > 0 {
+			hy2Port = reqHy2
+		} else if hasNATBounds {
+			hy2Port = lo
+			for cand := lo; cand <= hi; cand++ {
+				if cand != anytlsPort && cand != vlessPort {
+					hy2Port = cand
+					break
+				}
+			}
+		} else {
+			hy2Port = 12443
+		}
+	}
+
+	var active []string
+	if hasAnyTLS && anytlsPort > 0 {
+		active = append(active, "anytls")
+	}
+	if hasVLESS && vlessPort > 0 {
+		active = append(active, "vless")
+	}
+	if hasHy2 && hy2Port > 0 {
+		active = append(active, "hy2")
+	}
+	return strings.Join(active, ","), anytlsPort, vlessPort, hy2Port, nil
+}
 // AllocateNATSafePorts resolves VLESS & AnyTLS ports against an optional NAT port range (e.g. "30100-30120").
 // When requested ports are 0 (auto), selects two distinct ports inside the NAT range (or 11443/10443 on public IP).
 // When explicit non-zero ports fall outside an active NAT port range, returns a clear diagnostic error.
@@ -585,11 +708,122 @@ func parseProbeKeyLines(stdout string, out *SingBoxRemoteProbe) {
 	}
 }
 
-func resolveReusePublicPort(listenPort, paramPublicPort, probePublicPort, storedPublicPort int) int {
+// parseExplicitMappedPublicPort parses explicit NAT port-forwarding notation such as
+// "22083→10443(AnyTLS) / 28431→11443(VLESS)" or "22083->10443" and returns the external
+// public port mapped to listenPort (or 0 if no explicit mapping matches).
+func parseExplicitMappedPublicPort(portRange string, listenPort int) int {
+	if listenPort <= 0 || strings.TrimSpace(portRange) == "" {
+		return 0
+	}
+	for _, m := range reExplicitPortMap.FindAllStringSubmatch(portRange, -1) {
+		if len(m) < 3 {
+			continue
+		}
+		extPort, err1 := strconv.Atoi(strings.TrimSpace(m[1]))
+		intPort, err2 := strconv.Atoi(strings.TrimSpace(m[2]))
+		if err1 == nil && err2 == nil && intPort == listenPort && extPort > 0 && extPort <= 65535 {
+			return extPort
+		}
+	}
+	return 0
+}
+
+func isNATHostState(state *hostExecState) bool {
+	if state == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(state.host.NetworkMode), "nat") {
+		return true
+	}
+	if strings.EqualFold(state.factString("networkMode"), "nat") {
+		return true
+	}
+	if isTruthy(state.hostFacts["isNatEgress"]) {
+		return true
+	}
+	if insp, ok := state.stepData["01-inspect"]; ok && insp != nil {
+		if isTruthy(insp["isNatEgress"]) || strings.EqualFold(strings.TrimSpace(toStringValue(insp["networkMode"])), "nat") {
+			return true
+		}
+	}
+	if strings.TrimSpace(state.host.PortRange) != "" || state.factString("portRange") != "" {
+		return true
+	}
+	return false
+}
+
+// resolveEndpointPublicHost determines the real inbound address clients must dial.
+// On NAT hosts/containers, outbound SNAT egress IPs reported by ipinfo/ifconfig do NOT accept
+// inbound proxy connections, so the configured SSH/NAT entrance host (state.host.Host) wins
+// over outbound publicIpv4 facts unless explicitly overridden by stepParams["public_host"].
+func resolveEndpointPublicHost(stepParams map[string]any, state *hostExecState) string {
+	if explicit := strings.TrimSpace(toStringValue(stepParams["public_host"])); explicit != "" {
+		return explicit
+	}
+	if state == nil {
+		return ""
+	}
+	hostAddr := strings.TrimSpace(state.host.Host)
+	if isNATHostState(state) && hostAddr != "" {
+		ip := net.ParseIP(strings.Trim(hostAddr, "[]"))
+		if ip == nil || (!ip.IsLoopback() && !ip.IsPrivate()) {
+			return hostAddr
+		}
+	}
+	if pub := state.factString("publicIp", "publicIpv4", "publicIPv4"); pub != "" {
+		return pub
+	}
+	if insp, ok := state.stepData["01-inspect"]; ok && insp != nil {
+		if v4 := strings.TrimSpace(toStringValue(insp["publicIpv4"])); v4 != "" {
+			return v4
+		}
+	}
+	return hostAddr
+}
+
+func resolveEffectivePortRange(state *hostExecState) string {
+	if state == nil {
+		return ""
+	}
+	if pr := strings.TrimSpace(state.host.PortRange); pr != "" {
+		return pr
+	}
+	if pr := state.factString("portRange"); pr != "" {
+		return pr
+	}
+	if insp, ok := state.stepData["01-inspect"]; ok && insp != nil {
+		if pr := strings.TrimSpace(toStringValue(insp["portRange"])); pr != "" {
+			return pr
+		}
+	}
+	return ""
+}
+
+func formatSingBoxDeployCommand(protoCanonical string, anytlsPort, vlessPort, hy2Port int) string {
+	parts := make([]string, 0, 5)
+	if p := strings.TrimSpace(protoCanonical); p != "" {
+		parts = append(parts, "PROTOCOLS="+p)
+	} else {
+		parts = append(parts, "PROTOCOLS=anytls")
+	}
+	if anytlsPort > 0 {
+		parts = append(parts, fmt.Sprintf("ANYTLS_PORT=%d", anytlsPort))
+	}
+	if vlessPort > 0 {
+		parts = append(parts, fmt.Sprintf("VLESS_PORT=%d", vlessPort))
+	}
+	if hy2Port > 0 {
+		parts = append(parts, fmt.Sprintf("HY2_PORT=%d", hy2Port))
+	}
+	parts = append(parts, "sh install.sh")
+	return strings.Join(parts, " ")
+}
+
+func resolveReusePublicPort(listenPort, paramPublicPort, probePublicPort, mappedPublicPort, storedPublicPort int) int {
 	if listenPort <= 0 {
 		return 0
 	}
-	for _, candidate := range []int{paramPublicPort, probePublicPort, storedPublicPort, listenPort} {
+	for _, candidate := range []int{paramPublicPort, probePublicPort, mappedPublicPort, storedPublicPort, listenPort} {
 		if candidate > 0 && candidate <= 65535 {
 			return candidate
 		}
@@ -630,24 +864,13 @@ func (r *Runner) execSingBoxReconcileStep(
 		return nil, fmt.Errorf("probe remote sing-box failed: %w", probeErr)
 	}
 
-	publicHost := strings.TrimSpace(toStringValue(stepParams["public_host"]))
-	if publicHost == "" {
-		publicHost = state.factString("publicIp", "publicIpv4", "publicIPv4")
-	}
-	if publicHost == "" {
-		if insp, ok := state.stepData["01-inspect"]; ok {
-			if v4 := strings.TrimSpace(toStringValue(insp["publicIpv4"])); v4 != "" {
-				publicHost = v4
-			}
-		}
-	}
-	if publicHost == "" {
-		publicHost = state.host.Host
-	}
+	publicHost := resolveEndpointPublicHost(stepParams, state)
+	effectivePortRange := resolveEffectivePortRange(state)
 
 	hasActiveExisting := probeRes.Installed && probeRes.Running && len(probeRes.Parsed.Inbounds) > 0
 	cfgPath := normalizeRemoteSingBoxConfigPath(probeRes.ConfigPath)
 	snapPath := path.Join(path.Dir(cfgPath), "config.snapshot.json")
+	probeCmdLine := fmt.Sprintf("sing-box version && read %s", cfgPath)
 
 	// Phase 1A: Existing active sing-box detected -> reuse in-place, reject invalid reuse, or pause safely!
 	if hasActiveExisting && action != "reinstall" {
@@ -657,6 +880,7 @@ func (r *Runner) execSingBoxReconcileStep(
 				rec.Summary = "存量 sing-box 不含可直接复用的 VLESS/AnyTLS 凭据，已阻止覆盖并等待确认备份重装"
 				rec.LogText = fmt.Sprintf("[reconcile] 存量 sing-box (%s) 不可直接复用: %s\n", cfgPath, probeRes.Parsed.ProtocolSummary)
 				rec.Output = map[string]any{
+					"command":           probeCmdLine,
 					"reconcileState":    "non_reusable",
 					"existingInstalled": true,
 					"existingRunning":   true,
@@ -704,12 +928,14 @@ func (r *Runner) execSingBoxReconcileStep(
 				vlessPortOut,
 				toIntValue(stepParams["vless_public_port"], 0),
 				probeRes.VLESSPublicPort,
+				parseExplicitMappedPublicPort(effectivePortRange, vlessPortOut),
 				storedPorts["vless"],
 			)
 			anytlsPublicOut := resolveReusePublicPort(
 				anytlsPortOut,
 				toIntValue(stepParams["anytls_public_port"], 0),
 				probeRes.AnyTLSPublicPort,
+				parseExplicitMappedPublicPort(effectivePortRange, anytlsPortOut),
 				storedPorts["anytls"],
 			)
 			rec.SecretsRefs = refs
@@ -733,6 +959,7 @@ func (r *Runner) execSingBoxReconcileStep(
 			rec.Summary = fmt.Sprintf("已复用存量 sing-box v%s · %s", ver, reuseSummary)
 			rec.LogText = fmt.Sprintf("[reconcile] 复用存量 sing-box v%s (%s) -> %s\n", ver, cfgPath, reuseSummary)
 			rec.Output = map[string]any{
+				"command":                probeCmdLine,
 				"reconcileState":         "reused",
 				"reusedExisting":         true,
 				"version":                ver,
@@ -787,6 +1014,7 @@ func (r *Runner) execSingBoxReconcileStep(
 			rec.Summary = fmt.Sprintf("检测到运行中的 sing-box v%s（%s），等待确认复用或备份重装", ver, probeRes.Parsed.ProtocolSummary)
 			rec.LogText = fmt.Sprintf("[reconcile] 发现存量 sing-box v%s (%s): %s\n", ver, cfgPath, probeRes.Parsed.ProtocolSummary)
 			rec.Output = map[string]any{
+				"command":           probeCmdLine,
 				"reconcileState":    "waiting_choice",
 				"existingInstalled": true,
 				"existingRunning":   true,
@@ -802,38 +1030,52 @@ func (r *Runner) execSingBoxReconcileStep(
 	}
 
 	// Phase 2: Fresh provisioning or backup-and-reinstall!
-	effectivePortRange := strings.TrimSpace(state.host.PortRange)
-	if effectivePortRange == "" {
-		effectivePortRange = state.factString("portRange")
-	}
-	if effectivePortRange == "" {
-		if insp, ok := state.stepData["01-inspect"]; ok {
-			effectivePortRange = strings.TrimSpace(toStringValue(insp["portRange"]))
-		}
-	}
-
 	reqVLESS := toIntValue(stepParams["vless_port"], 0)
 	reqAnyTLS := toIntValue(stepParams["anytls_port"], 0)
-	vlessPort, anytlsPort, portErr := AllocateNATSafePorts(effectivePortRange, reqVLESS, reqAnyTLS)
+	reqHy2 := toIntValue(stepParams["hy2_port"], 0)
+	rawProtos := strings.TrimSpace(toStringValue(stepParams["protocols"]))
+	protoCanonical, anytlsPort, vlessPort, hy2Port, portErr := AllocateNATSafeProtocolPorts(effectivePortRange, rawProtos, reqAnyTLS, reqVLESS, reqHy2)
 	if portErr != nil {
 		rec.Summary = portErr.Error()
 		rec.Output = map[string]any{
+			"command":     formatSingBoxDeployCommand(rawProtos, reqAnyTLS, reqVLESS, reqHy2),
 			"diagnostics": r.buildStepDiagnostics(step.ID, 1, portErr.Error(), state),
 		}
 		return nil, portErr
 	}
 
-	vlessPubPort := toIntValue(stepParams["vless_public_port"], 0)
-	if vlessPubPort <= 0 {
-		vlessPubPort = vlessPort
+	vlessPubPort := 0
+	if vlessPort > 0 {
+		vlessPubPort = toIntValue(stepParams["vless_public_port"], 0)
+		if vlessPubPort <= 0 {
+			vlessPubPort = parseExplicitMappedPublicPort(effectivePortRange, vlessPort)
+		}
+		if vlessPubPort <= 0 {
+			vlessPubPort = vlessPort
+		}
 	}
 	anytlsPubPort := 0
 	if anytlsPort > 0 {
 		anytlsPubPort = toIntValue(stepParams["anytls_public_port"], 0)
 		if anytlsPubPort <= 0 {
+			anytlsPubPort = parseExplicitMappedPublicPort(effectivePortRange, anytlsPort)
+		}
+		if anytlsPubPort <= 0 {
 			anytlsPubPort = anytlsPort
 		}
 	}
+	hy2PubPort := 0
+	if hy2Port > 0 {
+		hy2PubPort = toIntValue(stepParams["hy2_public_port"], 0)
+		if hy2PubPort <= 0 {
+			hy2PubPort = parseExplicitMappedPublicPort(effectivePortRange, hy2Port)
+		}
+		if hy2PubPort <= 0 {
+			hy2PubPort = hy2Port
+		}
+	}
+
+	deployCmdLine := formatSingBoxDeployCommand(protoCanonical, anytlsPort, vlessPort, hy2Port)
 
 	sbVer := strings.TrimSpace(toStringValue(stepParams["singbox_version"]))
 	if sbVer == "" {
@@ -843,22 +1085,33 @@ func (r *Runner) execSingBoxReconcileStep(
 	if realityServer == "" {
 		realityServer = "www.apple.com"
 	}
+	hy2SNI := strings.TrimSpace(toStringValue(stepParams["hy2_sni"]))
+	if hy2SNI == "" {
+		hy2SNI = "www.bing.com"
+	}
 	svcMgrOverride := strings.ToLower(strings.TrimSpace(toStringValue(stepParams["service_manager"])))
 	if svcMgrOverride == "auto" {
 		svcMgrOverride = ""
+	}
+	if svcMgrOverride == "background" {
+		svcMgrOverride = "pidfile"
 	}
 
 	hasSnapshotBackup := hasActiveExisting
 	provBundle := buildReconcileProvisionBundle(hasSnapshotBackup, svcMgrOverride, cfgPath)
 
 	provParams := map[string]any{
+		"protocols":           protoCanonical,
 		"singbox_version":     sbVer,
 		"singbox_config_path": cfgPath,
 		"vless_port":          vlessPort,
 		"vless_public_port":   vlessPubPort,
 		"anytls_port":         anytlsPort,
 		"anytls_public_port":  anytlsPubPort,
+		"hy2_port":            hy2Port,
+		"hy2_public_port":     hy2PubPort,
 		"reality_server":      realityServer,
+		"hy2_sni":             hy2SNI,
 	}
 
 	arts, execErr := r.execInlineBundleScript(ctx, runID, det.Summary.Slug, step, state, provParams, provBundle, rec)
@@ -866,6 +1119,7 @@ func (r *Runner) execSingBoxReconcileStep(
 		if rec.Output == nil {
 			rec.Output = map[string]any{}
 		}
+		rec.Output["command"] = deployCmdLine
 		if _, hasDiag := rec.Output["diagnostics"]; !hasDiag {
 			errDetail := strings.TrimSpace(rec.LogText)
 			if errDetail == "" {
@@ -890,6 +1144,7 @@ func (r *Runner) execSingBoxReconcileStep(
 			if rec.Output == nil {
 				rec.Output = map[string]any{}
 			}
+			rec.Output["command"] = deployCmdLine
 			var rollbackErr error
 			if rbErr != nil {
 				rec.Output["rolledBack"] = false
@@ -913,6 +1168,7 @@ func (r *Runner) execSingBoxReconcileStep(
 	if rec.Output == nil {
 		rec.Output = map[string]any{}
 	}
+	rec.Output["command"] = deployCmdLine
 	if hasSnapshotBackup {
 		rec.Output["reconcileState"] = "reinstalled_with_backup"
 		rec.Output["backupPath"] = snapPath
@@ -928,10 +1184,16 @@ func (r *Runner) execSingBoxReconcileStep(
 	if strings.TrimSpace(toStringValue(rec.Output["publicHost"])) == "" {
 		rec.Output["publicHost"] = publicHost
 	}
+	if strings.TrimSpace(toStringValue(rec.Output["protocols"])) == "" {
+		rec.Output["protocols"] = protoCanonical
+	}
 	rec.Output["portsListening"] = true
 	pubKeyOut := strings.TrimSpace(toStringValue(rec.Output["realityPublicKey"]))
 	shortIDOut := strings.TrimSpace(toStringValue(rec.Output["shortId"]))
-	if vlessPort > 0 {
+	if vlessPort <= 0 {
+		rec.Output["vlessPort"] = 0
+		rec.Output["vlessPublicPort"] = 0
+	} else {
 		rec.Output["vlessFlow"] = "xtls-rprx-vision"
 		rec.Output["vlessFlowExplicit"] = true
 		rec.Output["vlessSni"] = realityServer
@@ -949,28 +1211,44 @@ func (r *Runner) execSingBoxReconcileStep(
 		rec.Output["anytlsRealityPublicKey"] = pubKeyOut
 		rec.Output["anytlsRealityShortId"] = shortIDOut
 	}
+	if hy2Port <= 0 {
+		rec.Output["hy2Port"] = 0
+		rec.Output["hy2PublicPort"] = 0
+	} else if strings.TrimSpace(toStringValue(rec.Output["hy2Sni"])) == "" {
+		rec.Output["hy2Sni"] = hy2SNI
+	}
 	if _, hasInbounds := rec.Output["inbounds"]; !hasInbounds {
-		deployedInbounds := make([]SingBoxInboundSummary, 0, 2)
+		deployedInbounds := make([]SingBoxInboundSummary, 0, 3)
 		var protoParts []string
-		if vlessPort > 0 {
+		if anytlsPort > 0 {
+			deployedInbounds = append(deployedInbounds, SingBoxInboundSummary{
+				Type:           "anytls",
+				Tag:            "anytls-in",
+				ListenPort:     anytlsPort,
+				SNI:            realityServer,
+				RealityEnabled: true,
+			})
+			protoParts = append(protoParts, fmt.Sprintf("AnyTLS + Reality :%d (sni: %s)", anytlsPubPort, realityServer))
+		}
+		if vlessPort > 0 && vlessPort != anytlsPort {
 			deployedInbounds = append(deployedInbounds, SingBoxInboundSummary{
 				Type:           "vless",
-				Tag:            "vless-reality",
+				Tag:            "vless-in",
 				ListenPort:     vlessPort,
 				SNI:            realityServer,
 				RealityEnabled: true,
 			})
 			protoParts = append(protoParts, fmt.Sprintf("VLESS + Reality :%d (sni: %s)", vlessPubPort, realityServer))
 		}
-		if anytlsPort > 0 && anytlsPort != vlessPort {
+		if hy2Port > 0 {
 			deployedInbounds = append(deployedInbounds, SingBoxInboundSummary{
-				Type:           "anytls",
-				Tag:            "anytls-reality",
-				ListenPort:     anytlsPort,
-				SNI:            realityServer,
-				RealityEnabled: true,
+				Type:           "hysteria2",
+				Tag:            "hy2-in",
+				ListenPort:     hy2Port,
+				SNI:            hy2SNI,
+				RealityEnabled: false,
 			})
-			protoParts = append(protoParts, fmt.Sprintf("AnyTLS + Reality :%d (sni: %s)", anytlsPubPort, realityServer))
+			protoParts = append(protoParts, fmt.Sprintf("Hysteria2 (UDP) :%d (sni: %s)", hy2PubPort, hy2SNI))
 		}
 		if len(deployedInbounds) > 0 {
 			rec.Output["inbounds"] = deployedInbounds
@@ -1146,19 +1424,17 @@ func buildReconcileProvisionBundle(backupExisting bool, svcMgrOverride, configPa
 		snapPath := path.Join(path.Dir(cfgPath), "config.snapshot.json")
 		credSnapPath := path.Join(path.Dir(cfgPath), "credentials.snapshot.env")
 		backupHook := fmt.Sprintf(
-			"\n# Snapshot existing config & rotate credentials.env before clean reinstall\nif [ -f %s ]; then\n  cp -f %s %s\n  chmod 0600 %s\nfi\nif [ -f /etc/sing-box/credentials.env ]; then\n  cp -f /etc/sing-box/credentials.env %s\n  chmod 0600 %s\n  rm -f /etc/sing-box/credentials.env\nfi\n",
+			"# Snapshot existing config & rotate credentials.env before clean reinstall\nif [ -f %s ]; then\n  cp -f %s %s\n  chmod 0600 %s\nfi\nif [ -f /etc/sing-box/credentials.env ]; then\n  cp -f /etc/sing-box/credentials.env %s\n  chmod 0600 %s\n  rm -f /etc/sing-box/credentials.env\nfi",
 			cfgPath, cfgPath, snapPath, snapPath, credSnapPath, credSnapPath,
 		)
-		runScript = strings.Replace(runScript, "install_singbox_if_needed \"$SB_VERSION\" \"$ARCH\" \"$LIBC\"\n", "install_singbox_if_needed \"$SB_VERSION\" \"$ARCH\" \"$LIBC\"\n"+backupHook, 1)
+		runScript = strings.Replace(runScript, "# __RH_SNAPSHOT_HOOK__", backupHook, 1)
 	}
 	if svcMgrOverride != "" {
-		runScript = strings.Replace(runScript, "SVC_MGR=\"$(detect_service_manager)\"", "SVC_MGR="+ShellQuote(svcMgrOverride), 1)
+		runScript = strings.Replace(runScript, "SVC_MGR=\"$SB_SERVICE_RUNTIME\"", "SVC_MGR="+ShellQuote(svcMgrOverride), 1)
 	}
-	return map[string][]byte{
-		"run.sh":           []byte(runScript),
-		"lib-os.sh":        []byte(script03DeployLibOS),
-		"config.json.tmpl": []byte(script03DeployConfigTmpl),
-	}
+	bundle := loadSingboxDeployBundleFiles("")
+	bundle["run.sh"] = []byte(runScript)
+	return bundle
 }
 
 func (r *Runner) execInlineBundleScript(
@@ -1372,11 +1648,20 @@ func (r *Runner) buildStepDiagnostics(stepID string, exitCode int, stderrOrLog s
 	if netMode == "" && state != nil {
 		netMode = strings.TrimSpace(state.host.NetworkMode)
 	}
+	if netMode == "" && isTruthy(facts["isNatEgress"]) {
+		netMode = "nat"
+	}
 	portRange := diagFactStr(facts, "portRange")
 	if portRange == "" && state != nil {
 		portRange = strings.TrimSpace(state.host.PortRange)
 	}
-	publicIP := diagFactStr(facts, "publicIp", "publicIpv4", "publicIPv4")
+	publicIP := ""
+	if strings.EqualFold(netMode, "nat") && state != nil && strings.TrimSpace(state.host.Host) != "" {
+		publicIP = strings.TrimSpace(state.host.Host)
+	}
+	if publicIP == "" {
+		publicIP = diagFactStr(facts, "publicIp", "publicIpv4", "publicIPv4")
+	}
 	if publicIP == "" && state != nil {
 		publicIP = strings.TrimSpace(state.host.Host)
 	}
@@ -1438,6 +1723,42 @@ func synthesizeStepFixDiagnosis(
 			"现有 sing-box 配置不包含可直接复用的 VLESS/AnyTLS 凭据。为避免破坏现有服务，请选择「备份并重新部署」后再继续。",
 			"Existing sing-box config has no directly reusable VLESS/AnyTLS credentials. Choose Backup & Reinstall to snapshot it safely before provisioning.",
 			""
+	}
+
+	// 0b. Local direct speedtest failures (Step 4) — diagnose NAT port forwarding / connectivity directly
+	// instead of falling through to remote SSH shell error hints.
+	lowerStep := strings.ToLower(strings.TrimSpace(stepID))
+	if strings.Contains(lowerStep, "speedtest") ||
+		strings.Contains(lower, "[speedtest]") ||
+		strings.Contains(lower, "managed sing-box speedtest failed") ||
+		strings.Contains(lower, "protocols unreachable") ||
+		strings.Contains(lower, "general socks server failure") {
+		if strings.Contains(lower, "sing-box") &&
+			(strings.Contains(lower, "missing") || strings.Contains(lower, "not found") || strings.Contains(lower, "expected at")) {
+			return "speedtest_singbox_missing",
+				"本机未找到受管 sing-box 测速内核，无法执行隔离直连测速。请先在系统设置中下载或指定本机 sing-box 可执行文件后重试本步。",
+				"Local managed sing-box binary not found. Download or configure the local sing-box binary in Settings before retrying this step.",
+				""
+		}
+		targetLabel := publicIP
+		targetLabelEn := publicIP
+		if targetLabel == "" {
+			targetLabel = "目标节点"
+			targetLabelEn = "target node"
+		}
+		if strings.EqualFold(strings.TrimSpace(netMode), "nat") {
+			if portRange != "" {
+				fixNote = fmt.Sprintf("本机直连测速未能连通目标节点（%s，NAT 端口配置：%s）。请确认服务商面板已将外网映射端口正确转发到容器内监听端口，且对应端口已放行后重试本步。", targetLabel, portRange)
+				fixNoteEn = fmt.Sprintf("Local direct speedtest could not reach the NAT endpoint (%s, port config: %s). Verify provider NAT port forwarding maps the external port to the listening port and retry.", targetLabelEn, portRange)
+			} else {
+				fixNote = fmt.Sprintf("本机直连测速未能连通 NAT 主机（%s），且当前主机尚未配置外网到内网的端口映射。请先在主机配置中填写端口映射（例如 22083→10443）或确认服务商面板已转发端口后重试本步。", targetLabel)
+				fixNoteEn = fmt.Sprintf("Local direct speedtest could not reach the NAT host (%s) and no port mapping is configured. Add the external-to-internal port mapping in host settings (e.g. 22083->10443) or verify provider port forwarding, then retry.", targetLabelEn)
+			}
+			return "speedtest_nat_port_unreachable", fixNote, fixNoteEn, ""
+		}
+		fixNote = fmt.Sprintf("本机直连测速未能连通目标节点（%s）。请检查服务器防火墙或云安全组是否已放行监听端口，以及远端 sing-box 服务是否正常运行，然后重试本步。", targetLabel)
+		fixNoteEn = fmt.Sprintf("Local direct speedtest could not reach the node (%s). Check firewall/security-group rules for the listening port and confirm sing-box is running, then retry.", targetLabelEn)
+		return "speedtest_unreachable", fixNote, fixNoteEn, ""
 	}
 
 	// 1. Missing systemctl / non-systemd host (OpenRC / Alpine / container / procd)

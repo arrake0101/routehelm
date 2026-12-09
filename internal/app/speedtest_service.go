@@ -221,10 +221,17 @@ type speedtestJob struct {
 	customProbeURL string
 	quotaBreakPct  float64
 	doneCh         chan speedtestJobOutcome
+	adHocReq       *probe.SpeedtestV2Request
+	adHocDoneCh    chan adHocSpeedtestOutcome
 }
 
 type speedtestJobOutcome struct {
 	dto SpeedtestRunDTO
+	err error
+}
+
+type adHocSpeedtestOutcome struct {
+	res probe.SpeedtestV2Result
 	err error
 }
 
@@ -285,6 +292,10 @@ func (s *SpeedtestService) Close() {
 		if j.doneCh != nil {
 			j.doneCh <- speedtestJobOutcome{err: context.Canceled}
 			close(j.doneCh)
+		}
+		if j.adHocDoneCh != nil {
+			j.adHocDoneCh <- adHocSpeedtestOutcome{err: context.Canceled}
+			close(j.adHocDoneCh)
 		}
 	}
 }
@@ -536,6 +547,87 @@ func (s *SpeedtestService) RunSpeedtestContext(ctx context.Context, req RunSpeed
 	}
 }
 
+// RunAdHocProtocolSpeedtest executes a single ad-hoc isolated sing-box v2 speedtest (e.g. from Flow onboarding Step 4)
+// through the exact same single-flight NIC worker loop and speed.skk.moe engine used by the Speedtest workbench.
+func (s *SpeedtestService) RunAdHocProtocolSpeedtest(ctx context.Context, req probe.SpeedtestV2Request) (probe.SpeedtestV2Result, error) {
+	if s == nil || s.deps == nil {
+		return probe.SpeedtestV2Result{}, errors.New("speedtest service unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req.Mode = normalizeSpeedtestMode(req.Mode)
+	req.TargetGroup = normalizeSpeedtestTargetGroup(req.TargetGroup, req.CustomProbeURL)
+	if _, err := probe.ResolveSpeedtestEndpoints(req.TargetGroup, req.CustomProbeURL); err != nil {
+		return probe.SpeedtestV2Result{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if strings.TrimSpace(req.JobID) == "" {
+		req.JobID = "spdj_" + uuid.NewString()[:10]
+	}
+	if strings.TrimSpace(req.TriggerSource) == "" {
+		req.TriggerSource = "flow_onboarding"
+	}
+	if strings.TrimSpace(req.DataDir) == "" {
+		req.DataDir = strings.TrimSpace(s.deps.Paths.DataDir)
+		if req.DataDir == "" {
+			req.DataDir = s.deps.Paths.HomeDir
+		}
+	}
+	if strings.TrimSpace(req.CustomSingBoxPath) == "" && s.deps.Config != nil {
+		req.CustomSingBoxPath = strings.TrimSpace(s.deps.Config.Get().LocalProxy.CustomBinPath)
+	}
+	userProgress := req.OnProgress
+	req.OnProgress = func(ev probe.SpeedtestV2Progress) {
+		s.deps.Emit("speedtest:progress", ev)
+		if userProgress != nil {
+			userProgress(ev)
+		}
+	}
+
+	reqCopy := req
+	doneCh := make(chan adHocSpeedtestOutcome, 1)
+	job := &speedtestJob{
+		item: SpeedtestQueueItemDTO{
+			JobID:         reqCopy.JobID,
+			ToolCallID:    strings.TrimSpace(reqCopy.ToolCallID),
+			NodeID:        strings.TrimSpace(reqCopy.NodeID),
+			NodeName:      strings.TrimSpace(reqCopy.NodeName),
+			HostID:        strings.TrimSpace(reqCopy.HostID),
+			Protocol:      strings.TrimSpace(reqCopy.Protocol),
+			TriggerSource: reqCopy.TriggerSource,
+			Mode:          reqCopy.Mode,
+			TargetGroup:   reqCopy.TargetGroup,
+			UploadEnabled: reqCopy.UploadEnabled,
+			Status:        "queued",
+			EnqueuedAt:    time.Now().UTC().Format(time.RFC3339),
+		},
+		adHocReq:    &reqCopy,
+		adHocDoneCh: doneCh,
+	}
+
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return probe.SpeedtestV2Result{}, errors.New("speedtest service is shutting down")
+	}
+	s.queue = append(s.queue, job)
+	s.mu.Unlock()
+
+	s.emitQueueState()
+	select {
+	case s.wakeCh <- struct{}{}:
+	default:
+	}
+
+	select {
+	case <-ctx.Done():
+		_, _ = s.CancelSpeedtest(job.item.JobID)
+		return probe.SpeedtestV2Result{}, ctx.Err()
+	case out := <-doneCh:
+		return out.res, s.deps.scrubErr(out.err)
+	}
+}
+
 // CancelSpeedtest aborts an active speedtest or removes a queued job (pass "" or "all" to cancel everything).
 func (s *SpeedtestService) CancelSpeedtest(jobOrNodeID string) (SpeedtestQueueStateDTO, error) {
 	if s == nil {
@@ -546,6 +638,7 @@ func (s *SpeedtestService) CancelSpeedtest(jobOrNodeID string) (SpeedtestQueueSt
 
 	var cancelFn context.CancelFunc
 	var cancelledWaiters []chan speedtestJobOutcome
+	var cancelledAdHoc []chan adHocSpeedtestOutcome
 
 	s.mu.Lock()
 	if cancelAll {
@@ -553,6 +646,9 @@ func (s *SpeedtestService) CancelSpeedtest(jobOrNodeID string) (SpeedtestQueueSt
 		for _, q := range s.queue {
 			if q.doneCh != nil {
 				cancelledWaiters = append(cancelledWaiters, q.doneCh)
+			}
+			if q.adHocDoneCh != nil {
+				cancelledAdHoc = append(cancelledAdHoc, q.adHocDoneCh)
 			}
 		}
 		s.queue = nil
@@ -565,6 +661,9 @@ func (s *SpeedtestService) CancelSpeedtest(jobOrNodeID string) (SpeedtestQueueSt
 			if q.item.JobID == target || q.item.NodeID == target {
 				if q.doneCh != nil {
 					cancelledWaiters = append(cancelledWaiters, q.doneCh)
+				}
+				if q.adHocDoneCh != nil {
+					cancelledAdHoc = append(cancelledAdHoc, q.adHocDoneCh)
 				}
 				continue
 			}
@@ -579,6 +678,10 @@ func (s *SpeedtestService) CancelSpeedtest(jobOrNodeID string) (SpeedtestQueueSt
 	}
 	for _, ch := range cancelledWaiters {
 		ch <- speedtestJobOutcome{err: context.Canceled}
+		close(ch)
+	}
+	for _, ch := range cancelledAdHoc {
+		ch <- adHocSpeedtestOutcome{err: context.Canceled}
 		close(ch)
 	}
 	return s.emitQueueState(), nil
@@ -612,6 +715,27 @@ func (s *SpeedtestService) workerLoop(bgCtx context.Context) {
 			s.mu.Unlock()
 
 			s.emitQueueState()
+
+			if job.adHocReq != nil {
+				runCtx, runCancel := context.WithTimeout(jobCtx, 55*time.Second)
+				res, err := probe.RunIsolatedNodeSpeedtestV2(runCtx, s.deps.Vault, *job.adHocReq)
+				runCancel()
+				jobCancel()
+
+				s.mu.Lock()
+				s.active = nil
+				s.activeCancel = nil
+				close(busyCh)
+				s.mu.Unlock()
+
+				s.emitQueueState()
+
+				if job.adHocDoneCh != nil {
+					job.adHocDoneCh <- adHocSpeedtestOutcome{res: res, err: err}
+					close(job.adHocDoneCh)
+				}
+				continue
+			}
 
 			dto, err := s.executeSingleJob(jobCtx, job)
 			jobCancel()

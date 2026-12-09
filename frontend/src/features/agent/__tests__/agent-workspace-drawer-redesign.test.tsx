@@ -12,6 +12,7 @@ import { AgentApi, HostsApi, LogsApi, SettingsApi, type HostRecord } from '@/lib
 import { hasCjk } from '@/lib/i18n';
 import { defaultSettings } from '@/lib/settings-schema';
 import { AgentBatchHitlCard } from '../AgentBatchHitlCard';
+import { AgentDateGroupHeader } from '../AgentDateGroupHeader';
 import { AgentDrawer } from '../AgentDrawer';
 import { AgentWorkspacePanel } from '../AgentWorkspacePanel';
 import {
@@ -1411,5 +1412,60 @@ describe('AI Workspace Panel & Right-Side Agent Drawer Redesign', () => {
       expect(/[^\x00-\x7f]/.test(el.textContent || '')).toBe(false);
     }
     view.unmount();
+  });
+
+  it('opens a right-click context menu on date group headers supporting archive and confirmed batch delete', async () => {
+    const onToggle = vi.fn();
+    const onArchiveGroup = vi.fn().mockResolvedValue(undefined);
+    const onDeleteGroup = vi.fn().mockResolvedValue(undefined);
+    const sess1 = makeSession({
+      id: 'sess-d-1',
+      title: 'Dec 6 Task A',
+      pinned: true,
+      updatedAt: '2026-12-06T09:00:00.000Z',
+    });
+    const sess2 = makeSession({
+      id: 'sess-d-2',
+      title: 'Dec 6 Task B',
+      updatedAt: '2026-12-06T12:00:00.000Z',
+    });
+    const group = {
+      id: 'date:2026-12-06',
+      kind: 'date' as const,
+      dateKey: '2026-12-06',
+      items: [sess1, sess2],
+    };
+
+    render(
+      <AgentDateGroupHeader
+        group={group}
+        isCollapsed={true}
+        hasRunning={false}
+        hasUnread={false}
+        locale="zh-CN"
+        onToggle={onToggle}
+        onArchiveGroup={onArchiveGroup}
+        onDeleteGroup={onDeleteGroup}
+      />,
+    );
+
+    const trigger = screen.getByTestId('agent-date-group-toggle-date:2026-12-06');
+    fireEvent.contextMenu(trigger);
+
+    const archiveItem = await screen.findByTestId('agent-date-group-ctx-archive-date:2026-12-06');
+    expect(archiveItem.textContent).toContain('归档全部会话 (2)');
+    fireEvent.click(archiveItem);
+    await waitFor(() => expect(onArchiveGroup).toHaveBeenCalledWith(group));
+
+    fireEvent.contextMenu(trigger);
+    const deleteItem = await screen.findByTestId('agent-date-group-ctx-delete-date:2026-12-06');
+    expect(deleteItem.textContent).toContain('删除全部会话 (2)');
+    fireEvent.click(deleteItem);
+
+    const dialog = await screen.findByTestId('agent-date-group-delete-dialog-date:2026-12-06');
+    expect(dialog.textContent).toContain('2026-12-06');
+    expect(dialog.textContent).toContain('其中包含 1 条置顶会话');
+    fireEvent.click(screen.getByTestId('agent-date-group-delete-dialog-date:2026-12-06-confirm'));
+    await waitFor(() => expect(onDeleteGroup).toHaveBeenCalledWith(group));
   });
 });

@@ -517,8 +517,8 @@ describe('Desktop Shell Frame, Palette & Live Log Bar', () => {
     expect(wsBtn).toBeDisabled();
     expect(wsBtn).toHaveAttribute('aria-pressed', 'false');
     expect(wsBtn).toHaveAttribute('data-agent-state', 'workspace');
-    expect(wsBtn.getAttribute('title')).toContain('Agent Ops workspace');
-    expect(wsBtn.getAttribute('aria-label')).toContain('Agent Ops workspace');
+    expect(wsBtn.getAttribute('title')).toContain('Chat workspace');
+    expect(wsBtn.getAttribute('aria-label')).toContain('Chat workspace');
     expect(screen.queryByTestId('titlebar-agent-running-dot')).not.toBeInTheDocument();
     expect(screen.queryByTestId('titlebar-agent-unread-dot')).not.toBeInTheDocument();
     onToggleAgentDrawer.mockClear();

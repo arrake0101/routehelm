@@ -84,6 +84,9 @@ export interface AgentDrawerHandle {
   renameSession: (sessionId: string, title: string) => Promise<void>;
   toggleArchiveSession: (session: AgentSession) => Promise<void>;
   deleteSession: (sessionId: string) => Promise<void>;
+  batchArchiveSessions: (sessions: AgentSession[], archived: boolean) => Promise<void>;
+  batchUnpinSessions: (sessions: AgentSession[]) => Promise<void>;
+  batchDeleteSessions: (sessionIds: string[]) => Promise<void>;
   exportSession: (sessionId: string, format: 'md' | 'json') => Promise<void>;
   compactActiveSession: () => Promise<void>;
   refreshHistorySessions: (override?: {
@@ -1865,6 +1868,89 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     [discardPendingStreamDeltas, refreshSessions, setActiveSessionIdSynced, store],
   );
 
+  const performBatchArchive = useCallback(
+    async (sessions: AgentSession[], archived: boolean) => {
+      const targets = sessions.filter((s) => Boolean(s.archived) !== archived);
+      if (targets.length === 0) return;
+      let firstErr: unknown = null;
+      for (const s of targets) {
+        try {
+          const updated = await AgentApi.updateSession({ sessionId: s.id, archived });
+          store.patchSessionMeta(s.id, {
+            archived: updated.archived,
+            updatedAt: updated.updatedAt,
+          });
+        } catch (e) {
+          if (!firstErr) firstErr = e;
+        }
+      }
+      await refreshSessions();
+      if (firstErr) throw firstErr;
+    },
+    [refreshSessions, store],
+  );
+
+  const performBatchUnpin = useCallback(
+    async (sessions: AgentSession[]) => {
+      const targets = sessions.filter((s) => Boolean(s.pinned));
+      if (targets.length === 0) return;
+      let firstErr: unknown = null;
+      for (const s of targets) {
+        try {
+          const updated = await AgentApi.updateSession({ sessionId: s.id, pinned: false });
+          store.patchSessionMeta(s.id, {
+            pinned: updated.pinned,
+            updatedAt: updated.updatedAt,
+          });
+        } catch (e) {
+          if (!firstErr) firstErr = e;
+        }
+      }
+      await refreshSessions();
+      if (firstErr) throw firstErr;
+    },
+    [refreshSessions, store],
+  );
+
+  const performBatchDelete = useCallback(
+    async (sessionIds: string[]) => {
+      const uniqueIds = Array.from(new Set(sessionIds.filter(Boolean)));
+      if (uniqueIds.length === 0) return;
+      const deletingActive = uniqueIds.includes(activeSessionIdRef.current);
+      if (deletingActive) {
+        discardPendingStreamDeltas();
+        sendEpochRef.current += 1;
+        pendingNewChatSendRef.current = false;
+        interruptingSendRef.current = false;
+        streamingRunIdRef.current = '';
+        setStreamingRunId('');
+        sendingRef.current = false;
+        setSending(false);
+      }
+      let firstErr: unknown = null;
+      let activeDeleted = false;
+      for (const sid of uniqueIds) {
+        try {
+          await AgentApi.deleteSession(sid);
+          store.removeSessionMeta(sid);
+          if (sid === activeSessionIdRef.current) {
+            activeDeleted = true;
+          }
+        } catch (e) {
+          if (!firstErr) firstErr = e;
+        }
+      }
+      if (activeDeleted) {
+        lastHydratedSharedSessionIdRef.current = '';
+        setActiveSessionIdSynced('');
+        store.setSessionMessages('', []);
+      }
+      await refreshSessions();
+      if (firstErr) throw firstErr;
+    },
+    [discardPendingStreamDeltas, refreshSessions, setActiveSessionIdSynced, store],
+  );
+
   const performExport = useCallback(
     async (sid: string, fmt: 'md' | 'json') => {
       const res = await AgentApi.exportSession(sid, fmt);
@@ -1896,6 +1982,9 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       renameSession: performRename,
       toggleArchiveSession: performArchiveToggle,
       deleteSession: performDelete,
+      batchArchiveSessions: performBatchArchive,
+      batchUnpinSessions: performBatchUnpin,
+      batchDeleteSessions: performBatchDelete,
       exportSession: performExport,
       compactActiveSession: handleCompactActive,
       refreshHistorySessions: refreshSessionsWithFilter,
@@ -1904,6 +1993,9 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
       handleCompactActive,
       loadSession,
       performArchiveToggle,
+      performBatchArchive,
+      performBatchDelete,
+      performBatchUnpin,
       performDelete,
       performExport,
       performPinToggle,
@@ -2100,6 +2192,63 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
                       setStreamError(msg);
                     })
                     .finally(() => setBusyHistorySessionId(''));
+                }}
+                onArchiveGroup={async (grp) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(`group:${grp.id}`);
+                  setHistoryError('');
+                  try {
+                    await performBatchArchive(grp.items, true);
+                  } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setHistoryError(msg);
+                    setStreamError(msg);
+                  } finally {
+                    setBusyHistorySessionId('');
+                  }
+                }}
+                onUnarchiveGroup={async (grp) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(`group:${grp.id}`);
+                  setHistoryError('');
+                  try {
+                    await performBatchArchive(grp.items, false);
+                  } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setHistoryError(msg);
+                    setStreamError(msg);
+                  } finally {
+                    setBusyHistorySessionId('');
+                  }
+                }}
+                onUnpinGroup={async (grp) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(`group:${grp.id}`);
+                  setHistoryError('');
+                  try {
+                    await performBatchUnpin(grp.items);
+                  } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setHistoryError(msg);
+                    setStreamError(msg);
+                  } finally {
+                    setBusyHistorySessionId('');
+                  }
+                }}
+                onDeleteGroup={async (grp) => {
+                  if (busyHistorySessionId) return;
+                  setBusyHistorySessionId(`group:${grp.id}`);
+                  setHistoryError('');
+                  try {
+                    await performBatchDelete(grp.items.map((s) => s.id));
+                  } catch (e) {
+                    const msg = e instanceof Error ? e.message : String(e);
+                    setHistoryError(msg);
+                    setStreamError(msg);
+                    throw e;
+                  } finally {
+                    setBusyHistorySessionId('');
+                  }
                 }}
                 onExport={async (sid, fmt) => {
                   if (busyHistorySessionId) return;

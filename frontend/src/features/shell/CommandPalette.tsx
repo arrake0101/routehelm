@@ -352,8 +352,8 @@ function mergeAgentWorkspaceNavItem(
   const title = tPalette(
     locale,
     'core.shell.nav.agentWorkspace',
-    'AI 运维台',
-    'AI Ops',
+    '对话',
+    'Chat',
   );
   const subtitle = tPalette(
     locale,

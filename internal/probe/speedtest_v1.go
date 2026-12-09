@@ -31,7 +31,7 @@ const (
 
 // SpeedtestProtocolTarget specifies one deployed protocol endpoint for local physical-NIC isolated quick test.
 type SpeedtestProtocolTarget struct {
-	Protocol          string `json:"protocol"` // vless | anytls
+	Protocol          string `json:"protocol"` // vless | anytls | hysteria2
 	Host              string `json:"host"`
 	Port              int    `json:"port"`
 	Flow              string `json:"flow,omitempty"`
@@ -39,6 +39,8 @@ type SpeedtestProtocolTarget struct {
 	ServerName        string `json:"serverName,omitempty"`
 	RealityPublicKey  string `json:"realityPublicKey,omitempty"`
 	RealityShortID    string `json:"realityShortId,omitempty"`
+	CertPEM           string `json:"certPem,omitempty"`
+	CertSHA256        string `json:"certSha256,omitempty"`
 	UUID              string `json:"uuid,omitempty"`
 	UUIDSecretRef     string `json:"uuidSecretRef,omitempty"`
 	Password          string `json:"password,omitempty"`
@@ -149,6 +151,56 @@ func SetSpeedtestRunnerForTest(fn SpeedtestRunnerFunc) {
 	speedtestRunnerMu.Lock()
 	speedtestRunnerFn = fn
 	speedtestRunnerMu.Unlock()
+}
+
+// HasSpeedtestRunnerForTest reports whether a legacy v1 mock speedtest runner is installed.
+func HasSpeedtestRunnerForTest() bool {
+	speedtestRunnerMu.RLock()
+	defer speedtestRunnerMu.RUnlock()
+	return speedtestRunnerFn != nil
+}
+
+// ResolveProtocolTargetSecrets resolves Vault secret references on a protocol target into in-memory fields.
+// Callers MUST clear tgt.UUID and tgt.Password once finished.
+func ResolveProtocolTargetSecrets(ctx context.Context, v *vault.Vault, in SpeedtestProtocolTarget) (SpeedtestProtocolTarget, string, error) {
+	return resolveProtocolTargetSecrets(ctx, v, in)
+}
+
+// CanBuildSingBoxOutbound validates whether a resolved protocol target has the required endpoint and credential fields.
+func CanBuildSingBoxOutbound(t SpeedtestProtocolTarget) bool {
+	return canBuildSingBoxOutbound(t)
+}
+
+// BuildIsolatedSingBoxConfigJSON builds an isolated sing-box config JSON bound to the physical NIC (bypassing OS TUN)
+// and returns the config bytes plus any plaintext secrets to scrub from error/log messages.
+func BuildIsolatedSingBoxConfigJSON(ctx context.Context, tgt SpeedtestProtocolTarget, socksPort int, nicName string, localIP net.IP) ([]byte, []string, error) {
+	if !canBuildSingBoxOutbound(tgt) {
+		return nil, nil, fmt.Errorf("incomplete %s credentials or endpoint parameters for sing-box outbound", tgt.Protocol)
+	}
+	resolvedIP := resolveDirectTargetHostIP(ctx, tgt.Host, localIP)
+	sbCfg := buildIsolatedSingBoxConfig(tgt, socksPort, nicName, localIP, resolvedIP)
+	cfgBytes, err := json.Marshal(sbCfg)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal isolated sing-box config: %w", err)
+	}
+	var secrets []string
+	if u := strings.TrimSpace(tgt.UUID); u != "" {
+		secrets = append(secrets, u)
+	}
+	if p := strings.TrimSpace(tgt.Password); p != "" {
+		secrets = append(secrets, p)
+	}
+	return cfgBytes, secrets, nil
+}
+
+// BuildProtocolShareURIs renders offline share URI and redacted URI for a resolved protocol target.
+func BuildProtocolShareURIs(tgt SpeedtestProtocolTarget, nodeName string) (fullURI, redactedURI string) {
+	return buildProtocolShareURIs(tgt, nodeName)
+}
+
+// FormatProtocolNodeLabel returns the canonical display label ("<HostName>-<Protocol>") for a protocol node.
+func FormatProtocolNodeLabel(nodeName, protocol string) string {
+	return formatProtocolNodeLabel(nodeName, protocol)
 }
 
 // RunManagedSingBoxSpeedtest executes Flow v2 real proxy speedtest through an isolated local sing-box binary
@@ -478,6 +530,8 @@ func resolveProtocolTargetSecrets(ctx context.Context, v *vault.Vault, in Speedt
 	tgt.Protocol = strings.ToLower(strings.TrimSpace(tgt.Protocol))
 	if tgt.Protocol == "" {
 		tgt.Protocol = "vless"
+	} else if tgt.Protocol == "hy2" {
+		tgt.Protocol = "hysteria2"
 	}
 	tgt.Host = CanonicalizeHost(tgt.Host)
 	secretRef := ""
@@ -495,14 +549,14 @@ func resolveProtocolTargetSecrets(ctx context.Context, v *vault.Vault, in Speedt
 			tgt.UUID = strings.TrimSpace(p.Secret)
 			secretRef = ref
 		}
-	case "anytls":
+	case "anytls", "hysteria2":
 		if ref := strings.TrimSpace(tgt.PasswordSecretRef); ref != "" {
 			if v == nil {
-				return tgt, ref, errors.New("vault unavailable to resolve anytls passwordSecretRef")
+				return tgt, ref, fmt.Errorf("vault unavailable to resolve %s passwordSecretRef", tgt.Protocol)
 			}
 			p, _, err := v.Resolve(ctx, ref)
 			if err != nil {
-				return tgt, ref, fmt.Errorf("resolve anytls passwordSecretRef: %w", err)
+				return tgt, ref, fmt.Errorf("resolve %s passwordSecretRef: %w", tgt.Protocol, err)
 			}
 			tgt.Password = strings.TrimSpace(p.Secret)
 			secretRef = ref
@@ -523,10 +577,24 @@ func scrubSpeedtestError(v *vault.Vault, msg string) string {
 }
 
 func formatProtocolNodeLabel(nodeName, protocol string) string {
-	if strings.EqualFold(protocol, "anytls") {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "anytls":
 		return nodeName + "-AnyTLS"
+	case "hysteria2", "hy2":
+		return nodeName + "-Hysteria2"
+	default:
+		return nodeName + "-VLESS"
 	}
-	return nodeName + "-VLESS"
+}
+
+func splitNonEmptyPEMLines(pem string) []string {
+	var out []string
+	for _, line := range strings.Split(strings.TrimSpace(pem), "\n") {
+		if trimmed := strings.TrimSpace(line); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func buildProtocolShareURIs(tgt SpeedtestProtocolTarget, nodeName string) (fullURI, redactedURI string) {
@@ -581,6 +649,22 @@ func buildProtocolShareURIs(tgt SpeedtestProtocolTarget, nodeName string) (fullU
 		frag := url.PathEscape(formatProtocolNodeLabel(nodeName, "anytls"))
 		fullURI = fmt.Sprintf("anytls://%s@%s:%d?%s#%s", url.PathEscape(strings.TrimSpace(tgt.Password)), hostForURI, tgt.Port, q.Encode(), frag)
 		redactedURI = fmt.Sprintf("anytls://%s@%s:%d?%s#%s", "[REDACTED]", hostForURI, tgt.Port, q.Encode(), frag)
+	case "hysteria2", "hy2":
+		hy2SNI := strings.TrimSpace(tgt.ServerName)
+		if hy2SNI == "" {
+			hy2SNI = "www.bing.com"
+		}
+		q := url.Values{}
+		q.Set("sni", hy2SNI)
+		if pin := strings.TrimSpace(tgt.CertSHA256); pin != "" {
+			q.Set("pinSHA256", pin)
+			q.Set("insecure", "1")
+		} else if tgt.Insecure || strings.TrimSpace(tgt.CertPEM) != "" {
+			q.Set("insecure", "1")
+		}
+		frag := url.PathEscape(formatProtocolNodeLabel(nodeName, "hysteria2"))
+		fullURI = fmt.Sprintf("hysteria2://%s@%s:%d?%s#%s", url.PathEscape(strings.TrimSpace(tgt.Password)), hostForURI, tgt.Port, q.Encode(), frag)
+		redactedURI = fmt.Sprintf("hysteria2://%s@%s:%d?%s#%s", "[REDACTED]", hostForURI, tgt.Port, q.Encode(), frag)
 	}
 	return fullURI, redactedURI
 }
@@ -594,26 +678,36 @@ func canBuildSingBoxOutbound(t SpeedtestProtocolTarget) bool {
 		return strings.TrimSpace(t.UUID) != "" &&
 			strings.TrimSpace(t.RealityPublicKey) != "" &&
 			strings.TrimSpace(t.RealityShortID) != ""
-	case "anytls":
+	case "anytls", "hysteria2", "hy2":
 		return strings.TrimSpace(t.Password) != ""
 	default:
 		return false
 	}
 }
 
-// buildSingBoxOutbound constructs the sing-box 1.12+ / 1.14.3 outbound config for VLESS-Reality or AnyTLS.
+// buildSingBoxOutbound constructs the sing-box 1.12+ / 1.14.3 outbound config for VLESS-Reality, AnyTLS, or Hysteria2.
 // AnyTLS supports both AnyTLS+REALITY (when RealityPublicKey & RealityShortID are provided) and standard TLS.
+// Hysteria2 uses native QUIC TLS (no uTLS) and pins the server's self-signed PEM certificate via tls.certificate when provided.
 func buildSingBoxOutbound(tgt SpeedtestProtocolTarget, nicName string, localIP net.IP) map[string]any {
 	proto := strings.ToLower(strings.TrimSpace(tgt.Protocol))
+	if proto == "hy2" {
+		proto = "hysteria2"
+	}
 	sni := strings.TrimSpace(tgt.ServerName)
 	if sni == "" {
-		sni = DefaultRealityServer
+		if proto == "hysteria2" {
+			sni = "www.bing.com"
+		} else {
+			sni = DefaultRealityServer
+		}
 	}
 
 	tlsCfg := map[string]any{
 		"enabled":     true,
 		"server_name": sni,
-		"utls":        map[string]any{"enabled": true, "fingerprint": "chrome"},
+	}
+	if proto != "hysteria2" {
+		tlsCfg["utls"] = map[string]any{"enabled": true, "fingerprint": "chrome"}
 	}
 	outbound := map[string]any{
 		"type":        proto,
@@ -645,6 +739,13 @@ func buildSingBoxOutbound(tgt SpeedtestProtocolTarget, nicName string, localIP n
 				"public_key": pbk,
 				"short_id":   sid,
 			}
+		} else if tgt.Insecure {
+			tlsCfg["insecure"] = true
+		}
+		outbound["password"] = strings.TrimSpace(tgt.Password)
+	} else if proto == "hysteria2" {
+		if certLines := splitNonEmptyPEMLines(tgt.CertPEM); len(certLines) > 0 {
+			tlsCfg["certificate"] = certLines
 		} else if tgt.Insecure {
 			tlsCfg["insecure"] = true
 		}
@@ -750,7 +851,7 @@ func buildIsolatedSingBoxConfig(tgt SpeedtestProtocolTarget, socksPort int, nicN
 	dialTgt := tgt
 	origHost := CanonicalizeHost(tgt.Host)
 	if resolvedIP != "" && net.ParseIP(origHost) == nil {
-		if strings.TrimSpace(dialTgt.ServerName) == "" && strings.EqualFold(dialTgt.Protocol, "anytls") {
+		if strings.TrimSpace(dialTgt.ServerName) == "" && (strings.EqualFold(dialTgt.Protocol, "anytls") || strings.EqualFold(dialTgt.Protocol, "hysteria2") || strings.EqualFold(dialTgt.Protocol, "hy2")) {
 			dialTgt.ServerName = origHost
 		}
 		dialTgt.Host = resolvedIP

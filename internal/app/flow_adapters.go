@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -1419,6 +1420,9 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 	}
 
 	recPrimary := strings.ToLower(strings.TrimSpace(mapStr(nodePayload, "recommendedPrimary")))
+	if recPrimary == "hy2" {
+		recPrimary = "hysteria2"
+	}
 	vlessPort := mapInt(nodePayload, "vlessPublicPort")
 	if vlessPort <= 0 {
 		vlessPort = mapInt(nodePayload, "vlessPort")
@@ -1426,6 +1430,10 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 	anytlsPort := mapInt(nodePayload, "anytlsPublicPort")
 	if anytlsPort <= 0 {
 		anytlsPort = mapInt(nodePayload, "anytlsPort")
+	}
+	hy2Port := mapInt(nodePayload, "hy2PublicPort")
+	if hy2Port <= 0 {
+		hy2Port = mapInt(nodePayload, "hy2Port")
 	}
 	realityServer := strings.TrimSpace(mapStr(nodePayload, "realityServer"))
 	realityPub := strings.TrimSpace(mapStr(nodePayload, "realityPublicKey"))
@@ -1479,7 +1487,7 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 				RealityServer:    vlessSNI,
 				RealityPublicKey: vlessPub,
 				RealityShortID:   vlessShort,
-				IsPrimary:        recPrimary == "" || recPrimary == "vless",
+				IsPrimary:        recPrimary == "vless",
 				Region:           region,
 				Tier:             "quality",
 				IPQualitySummary: ipQualitySummary,
@@ -1501,7 +1509,30 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 				RealityServer:    anytlsSNI,
 				RealityPublicKey: anytlsPub,
 				RealityShortID:   anytlsShort,
-				IsPrimary:        recPrimary == "anytls" || len(specs) == 0,
+				IsPrimary:        recPrimary == "anytls",
+				Region:           region,
+				Tier:             "quality",
+				IPQualitySummary: ipQualitySummary,
+			})
+		}
+	}
+	if hy2Port > 0 && strings.TrimSpace(mapStr(nodePayload, "hy2PassRef")) != "" {
+		hy2PassVal, err := resolveRef(mapStr(nodePayload, "hy2PassRef"))
+		if err != nil {
+			return nil, fmt.Errorf("resolve hy2PassRef: %w", err)
+		}
+		if hy2PassVal != "" {
+			hy2SNI := firstNonEmptyStr(mapStr(nodePayload, "hy2Sni"), "www.bing.com")
+			specs = append(specs, subscription.SelfHostedNodeSpec{
+				Name:             hostName + "-Hysteria2",
+				Protocol:         "hysteria2",
+				Server:           publicHost,
+				Port:             hy2Port,
+				Password:         hy2PassVal,
+				RealityServer:    hy2SNI,
+				CertPEM:          strings.TrimSpace(mapStr(nodePayload, "hy2CertPem")),
+				CertSHA256:       strings.TrimSpace(mapStr(nodePayload, "hy2CertSha256")),
+				IsPrimary:        recPrimary == "hysteria2",
 				Region:           region,
 				Tier:             "quality",
 				IPQualitySummary: ipQualitySummary,
@@ -1510,6 +1541,16 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 	}
 	if len(specs) == 0 {
 		return nil, errors.New("no valid protocol specs found in nodePayload")
+	}
+	hasPrimary := false
+	for _, sp := range specs {
+		if sp.IsPrimary {
+			hasPrimary = true
+			break
+		}
+	}
+	if !hasPrimary {
+		specs[0].IsPrimary = true
 	}
 
 	nodes, err := a.deps.Subscription.UpsertSelfHostedNodes(ctx, cleanHostID, specs)
@@ -1583,6 +1624,67 @@ func (a flowSubscriptionAdapter) UpsertFlowNode(ctx context.Context, hostID stri
 		}
 		if len(metrics) > 0 {
 			_ = a.deps.Subscription.SyncSpeedtestMetricsToNodes(ctx, metrics)
+		}
+	}
+
+	// Persist onboarding speedtest_v2 runs into speedtest_runs history so Speedtest workbench immediately reflects them.
+	if a.deps.Store != nil {
+		if v2Map, ok := nodePayload["v2Results"].(map[string]probe.SpeedtestV2Result); ok && len(v2Map) > 0 {
+			nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+			for _, n := range nodes {
+				v2Res, exists := v2Map[strings.ToLower(strings.TrimSpace(n.Protocol))]
+				if !exists {
+					continue
+				}
+				pingsBytes, _ := json.Marshal(nonNilFloats(v2Res.Pings))
+				downBytes, _ := json.Marshal(nonNilFloats(v2Res.DownTrend))
+				upBytes, _ := json.Marshal(nonNilFloats(v2Res.UpTrend))
+				mode := v2Res.Mode
+				if mode == "" {
+					mode = probe.SpeedtestModeSingle
+				}
+				tg := v2Res.TargetGroup
+				if tg == "" {
+					tg = probe.SpeedtestTargetCloudflare
+				}
+				_, _ = a.deps.Store.InsertSpeedtestRun(ctx, a.deps.Vault, store.SpeedtestRunRecord{
+					NodeID:            n.ID,
+					NodeName:          n.Name,
+					HostID:            cleanHostID,
+					SourceType:        n.SourceType,
+					Protocol:          n.Protocol,
+					ChainSummary:      fmt.Sprintf("%s (%s)", n.Name, strings.ToUpper(n.Protocol)),
+					TriggerSource:     "flow_onboarding",
+					Mode:              mode,
+					TargetGroup:       tg,
+					UploadEnabled:     v2Res.UploadEnabled,
+					PhysicalNIC:       v2Res.PhysicalNIC,
+					PhysicalIP:        v2Res.PhysicalIP,
+					Reachable:         v2Res.Reachable,
+					IdleRTTMs:         v2Res.IdleRTTMs,
+					JitterMs:          v2Res.JitterMs,
+					LossPct:           v2Res.LossPct,
+					ColdTTFBMs:        v2Res.ColdTTFBMs,
+					WarmTTFBMs:        v2Res.WarmTTFBMs,
+					SustainedDownMbps: v2Res.SustainedDownMbps,
+					LoadedDownRTTMs:   v2Res.LoadedDownRTTMs,
+					SustainedUpMbps:   v2Res.SustainedUpMbps,
+					LoadedUpRTTMs:     v2Res.LoadedUpRTTMs,
+					BytesUsed:         v2Res.BytesUsed,
+					DurationMs:        v2Res.DurationMs,
+					PingsJSON:         string(pingsBytes),
+					DownTrendJSON:     string(downBytes),
+					UpTrendJSON:       string(upBytes),
+					Error:             v2Res.Error,
+					CreatedAt:         nowStr,
+				})
+				rttInt := int(math.Round(v2Res.IdleRTTMs))
+				if rttInt <= 0 && v2Res.ColdTTFBMs > 0 {
+					rttInt = v2Res.ColdTTFBMs
+				}
+				_ = a.deps.Store.UpdateProxyNodeSpeedtestMetrics(ctx, n.ID, v2Res.Reachable, rttInt, v2Res.SustainedDownMbps, nowStr)
+			}
+			a.deps.Emit("subscription:updated", map[string]any{"kind": "node", "action": "speedtest", "hostId": cleanHostID})
 		}
 	}
 
@@ -1672,7 +1774,7 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 		}
 	}
 
-	targets := make([]probe.SpeedtestProtocolTarget, 0, 2)
+	targets := make([]probe.SpeedtestProtocolTarget, 0, 3)
 	if req.VLESSPort > 0 && strings.TrimSpace(req.VLESSUUIDRef) != "" {
 		targets = append(targets, probe.SpeedtestProtocolTarget{
 			Protocol:         "vless",
@@ -1715,11 +1817,32 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 			NodeName:          req.HostName,
 		})
 	}
+	if req.Hy2Port > 0 && strings.TrimSpace(req.Hy2PassRef) != "" {
+		hy2Cert := strings.TrimSpace(req.Hy2CertPEM)
+		targets = append(targets, probe.SpeedtestProtocolTarget{
+			Protocol:          "hysteria2",
+			Host:              req.PublicHost,
+			Port:              req.Hy2Port,
+			ServerName:        firstNonEmptyStr(req.Hy2SNI, "www.bing.com"),
+			CertPEM:           hy2Cert,
+			CertSHA256:        strings.TrimSpace(req.Hy2CertSHA256),
+			PasswordSecretRef: req.Hy2PassRef,
+			Insecure:          hy2Cert == "",
+			NodeName:          req.HostName,
+		})
+	}
 
 	customBin := ""
 	if a.deps != nil && a.deps.Config != nil {
 		customBin = strings.TrimSpace(a.deps.Config.Get().LocalProxy.CustomBinPath)
 	}
+
+	// Prefer the unified local SpeedtestService (speed.skk.moe 1:1 v2 engine + single-flight NIC worker)
+	// whenever available and no legacy v1 unit-test mock runner is installed.
+	if a.deps != nil && a.deps.SpeedtestSvc != nil && !probe.HasSpeedtestRunnerForTest() {
+		return a.runManagedSpeedtestViaV2Service(ctx, v, req, targets, dataDir, customBin)
+	}
+
 	rep, err := probe.RunManagedSingBoxSpeedtest(ctx, v, probe.ManagedSpeedtestRequest{
 		HostID:            req.HostID,
 		HostName:          req.HostName,
@@ -1789,16 +1912,20 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 			out.VLESSURI = sn.ShareURI
 		case "anytls":
 			out.AnyTLSURI = sn.ShareURI
+		case "hysteria2", "hy2":
+			out.Hy2URI = sn.ShareURI
 		}
 		if sn.Recommended && sn.QRPayload != "" {
 			out.QRPayload = sn.QRPayload
 		}
 	}
 	if out.QRPayload == "" {
-		if out.VLESSURI != "" {
-			out.QRPayload = out.VLESSURI
-		} else if out.AnyTLSURI != "" {
+		if out.AnyTLSURI != "" {
 			out.QRPayload = out.AnyTLSURI
+		} else if out.VLESSURI != "" {
+			out.QRPayload = out.VLESSURI
+		} else if out.Hy2URI != "" {
+			out.QRPayload = out.Hy2URI
 		}
 	}
 
@@ -1807,6 +1934,306 @@ func (a flowProbeAdapter) RunManagedSingBoxSpeedtest(ctx context.Context, req fl
 		_, _ = a.deps.Store.MergeHostProbeDimensions(
 			ctx, a.deps.Vault, req.HostID, "", -1, "",
 			map[string]any{"speedtest": rep.SpeedtestV1Report}, -1,
+		)
+		if hr, gerr := a.deps.Store.GetHost(ctx, req.HostID); gerr == nil {
+			a.deps.Emit("vps:updated", hr)
+		}
+	}
+
+	return out, nil
+}
+
+func (a flowProbeAdapter) runManagedSpeedtestViaV2Service(
+	ctx context.Context,
+	v *vault.Vault,
+	req flow.ManagedSpeedtestRequest,
+	targets []probe.SpeedtestProtocolTarget,
+	dataDir string,
+	customBin string,
+) (flow.ManagedSpeedtestResult, error) {
+	if len(targets) == 0 {
+		return flow.ManagedSpeedtestResult{}, errors.New("no protocol targets supplied for managed speedtest")
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339)
+	out := flow.ManagedSpeedtestResult{
+		Protocols: make([]map[string]any, 0, len(targets)),
+		Details: map[string]any{
+			"engine": "speedtest-v2",
+		},
+	}
+
+	v2Results := make(map[string]probe.SpeedtestV2Result, len(targets))
+	hostProbeResults := make([]probe.SpeedtestProtocolResult, 0, len(targets))
+	shareByProto := make(map[string]string, len(targets))
+	summaryParts := make([]string, 0, len(targets))
+
+	bestProto := ""
+	bestScore := -1.0
+	bestMbps := 0.0
+	bestLat := 0.0
+	physNIC := ""
+	physIP := ""
+	tunVerified := false
+
+	for _, rawTgt := range targets {
+		tgt, _, rerr := probe.ResolveProtocolTargetSecrets(ctx, v, rawTgt)
+		if rerr != nil {
+			errMsg := a.deps.scrubErr(rerr).Error()
+			protoName := strings.ToLower(strings.TrimSpace(rawTgt.Protocol))
+			out.Protocols = append(out.Protocols, map[string]any{
+				"protocol":  protoName,
+				"port":      rawTgt.Port,
+				"reachable": false,
+				"ttfbMs":    -1,
+				"latencyMs": -1,
+				"error":     errMsg,
+			})
+			hostProbeResults = append(hostProbeResults, probe.SpeedtestProtocolResult{
+				Protocol: protoName,
+				Host:     probe.CanonicalizeHost(rawTgt.Host),
+				Port:     rawTgt.Port,
+				TTFBMs:   -1,
+				Error:    errMsg,
+			})
+			summaryParts = append(summaryParts, fmt.Sprintf("%s=unreachable", strings.ToUpper(protoName)))
+			continue
+		}
+
+		var fatalErr error
+		func() {
+			defer func() {
+				tgt.UUID = ""
+				tgt.Password = ""
+			}()
+
+			nodeName := strings.TrimSpace(tgt.NodeName)
+			if nodeName == "" {
+				nodeName = strings.TrimSpace(req.HostName)
+			}
+			if nodeName == "" {
+				nodeName = tgt.Host
+			}
+			fullURI, _ := probe.BuildProtocolShareURIs(tgt, nodeName)
+			if fullURI != "" {
+				shareByProto[tgt.Protocol] = fullURI
+				switch tgt.Protocol {
+				case "vless":
+					out.VLESSURI = fullURI
+				case "anytls":
+					out.AnyTLSURI = fullURI
+				case "hysteria2", "hy2":
+					out.Hy2URI = fullURI
+				}
+			}
+
+			if !probe.CanBuildSingBoxOutbound(tgt) {
+				errMsg := fmt.Sprintf("incomplete %s credentials or endpoint parameters for sing-box outbound", tgt.Protocol)
+				out.Protocols = append(out.Protocols, map[string]any{
+					"protocol":  tgt.Protocol,
+					"port":      tgt.Port,
+					"reachable": false,
+					"ttfbMs":    -1,
+					"latencyMs": -1,
+					"error":     errMsg,
+				})
+				hostProbeResults = append(hostProbeResults, probe.SpeedtestProtocolResult{
+					Protocol: tgt.Protocol,
+					Host:     tgt.Host,
+					Port:     tgt.Port,
+					TTFBMs:   -1,
+					Error:    errMsg,
+				})
+				summaryParts = append(summaryParts, fmt.Sprintf("%s=unreachable", strings.ToUpper(tgt.Protocol)))
+				return
+			}
+
+			label := probe.FormatProtocolNodeLabel(nodeName, tgt.Protocol)
+			v2Res, v2Err := a.deps.SpeedtestSvc.RunAdHocProtocolSpeedtest(ctx, probe.SpeedtestV2Request{
+				NodeID:            fmt.Sprintf("onboarding:%s:%s", req.HostID, tgt.Protocol),
+				NodeName:          label,
+				HostID:            req.HostID,
+				Protocol:          tgt.Protocol,
+				EntryServer:       tgt.Host,
+				ChainSummary:      fmt.Sprintf("%s (%s)", label, strings.ToUpper(tgt.Protocol)),
+				TriggerSource:     "flow_onboarding",
+				Mode:              probe.SpeedtestModeSingle,
+				TargetGroup:       probe.SpeedtestTargetCloudflare,
+				UploadEnabled:     false,
+				DataDir:           dataDir,
+				CustomSingBoxPath: customBin,
+				PreferredNIC:      req.PreferredNIC,
+				CompileConfig: func(cctx context.Context, socksPort int, nicName string, localIP net.IP) ([]byte, []string, error) {
+					return probe.BuildIsolatedSingBoxConfigJSON(cctx, tgt, socksPort, nicName, localIP)
+				},
+			})
+			if errors.Is(v2Err, probe.ErrManagedSingBoxMissing) || (v2Err != nil && ctx.Err() != nil) {
+				fatalErr = v2Err
+				return
+			}
+
+			if v2Res.PhysicalNIC != "" && physNIC == "" {
+				physNIC = v2Res.PhysicalNIC
+			}
+			if v2Res.PhysicalIP != "" && physIP == "" {
+				physIP = v2Res.PhysicalIP
+			}
+			if v2Res.TunBypassVerified {
+				tunVerified = true
+			}
+
+			v2Results[tgt.Protocol] = v2Res
+
+			errMsg := strings.TrimSpace(v2Res.Error)
+			if errMsg == "" && v2Err != nil {
+				errMsg = a.deps.scrubErr(v2Err).Error()
+			}
+			downMbps := math.Round(v2Res.SustainedDownMbps*10) / 10
+			rttMs := int(math.Round(v2Res.IdleRTTMs))
+			if rttMs <= 0 && v2Res.ColdTTFBMs > 0 {
+				rttMs = v2Res.ColdTTFBMs
+			}
+			if !v2Res.Reachable {
+				rttMs = -1
+			}
+			bbDownMs := 0.0
+			if v2Res.LoadedDownRTTMs > 0 && v2Res.IdleRTTMs > 0 {
+				bbDownMs = math.Max(0, math.Round((v2Res.LoadedDownRTTMs-v2Res.IdleRTTMs)*10)/10)
+			}
+
+			if v2Res.Reachable {
+				out.Reachable = true
+				score := downMbps
+				if score <= 0 && rttMs > 0 {
+					score = 1000.0 / float64(rttMs)
+				}
+				if score > bestScore {
+					bestScore = score
+					bestProto = tgt.Protocol
+					bestMbps = downMbps
+					if v2Res.IdleRTTMs > 0 {
+						bestLat = math.Round(v2Res.IdleRTTMs*10) / 10
+					} else {
+						bestLat = float64(rttMs)
+					}
+				}
+				if downMbps > 0 {
+					summaryParts = append(summaryParts, fmt.Sprintf("%s=%dms/%.1fMbps", strings.ToUpper(tgt.Protocol), rttMs, downMbps))
+				} else {
+					summaryParts = append(summaryParts, fmt.Sprintf("%s=%dms", strings.ToUpper(tgt.Protocol), rttMs))
+				}
+			} else {
+				summaryParts = append(summaryParts, fmt.Sprintf("%s=unreachable", strings.ToUpper(tgt.Protocol)))
+			}
+
+			out.Protocols = append(out.Protocols, map[string]any{
+				"protocol":          tgt.Protocol,
+				"port":              tgt.Port,
+				"reachable":         v2Res.Reachable,
+				"ttfbMs":            rttMs,
+				"latencyMs":         rttMs,
+				"idleRttMs":         math.Round(v2Res.IdleRTTMs*10) / 10,
+				"jitterMs":          math.Round(v2Res.JitterMs*10) / 10,
+				"lossPct":           math.Round(v2Res.LossPct*10) / 10,
+				"coldTtfbMs":        v2Res.ColdTTFBMs,
+				"loadedDownRttMs":   math.Round(v2Res.LoadedDownRTTMs*10) / 10,
+				"bufferbloatDownMs": bbDownMs,
+				"singleMbps":        downMbps,
+				"multiMbps":         downMbps,
+				"singleStreamMbps":  downMbps,
+				"concurrentMbps":    downMbps,
+				"recommended":       false,
+				"error":             errMsg,
+			})
+			hostProbeResults = append(hostProbeResults, probe.SpeedtestProtocolResult{
+				Protocol:         tgt.Protocol,
+				Host:             tgt.Host,
+				Port:             tgt.Port,
+				Reachable:        v2Res.Reachable,
+				TTFBMs:           rttMs,
+				SingleStreamMbps: downMbps,
+				SingleMbps:       downMbps,
+				ConcurrentMbps:   downMbps,
+				MultiMbps:        downMbps,
+				Error:            errMsg,
+			})
+		}()
+		if fatalErr != nil {
+			return flow.ManagedSpeedtestResult{}, fatalErr
+		}
+	}
+
+	if bestProto != "" {
+		out.RecommendedPrimary = bestProto
+		for i := range out.Protocols {
+			if strings.EqualFold(mapStr(out.Protocols[i], "protocol"), bestProto) && anyToBool(out.Protocols[i]["reachable"]) {
+				out.Protocols[i]["recommended"] = true
+				break
+			}
+		}
+		for i := range hostProbeResults {
+			if strings.EqualFold(hostProbeResults[i].Protocol, bestProto) && hostProbeResults[i].Reachable {
+				hostProbeResults[i].Recommended = true
+				break
+			}
+		}
+		if uri := shareByProto[bestProto]; uri != "" {
+			out.QRPayload = uri
+		}
+	}
+	if out.QRPayload == "" {
+		if out.AnyTLSURI != "" {
+			out.QRPayload = out.AnyTLSURI
+		} else if out.VLESSURI != "" {
+			out.QRPayload = out.VLESSURI
+		} else if out.Hy2URI != "" {
+			out.QRPayload = out.Hy2URI
+		}
+	}
+
+	out.PhysicalNIC = physNIC
+	out.TunBypassVerified = tunVerified
+	out.DownloadMbps = bestMbps
+	out.LatencyMs = bestLat
+	if out.Reachable {
+		switch {
+		case bestMbps >= 100:
+			out.SpeedTag = "高速"
+		case bestMbps >= 20:
+			out.SpeedTag = "中速"
+		default:
+			out.SpeedTag = "低速"
+		}
+	}
+
+	nicTag := "direct"
+	if physNIC != "" && physIP != "" {
+		nicTag = fmt.Sprintf("%s/%s", physNIC, physIP)
+	} else if physNIC != "" {
+		nicTag = physNIC
+	}
+	out.Summary = fmt.Sprintf("[speedtest-v2 | %s] %s", nicTag, strings.Join(summaryParts, ", "))
+	out.Details["physicalIp"] = physIP
+	out.Details["v2Results"] = v2Results
+
+	if a.deps != nil && a.deps.Store != nil && strings.TrimSpace(req.HostID) != "" {
+		probeRep := probe.SpeedtestV1Report{
+			HostID:            strings.TrimSpace(req.HostID),
+			PhysicalNicName:   physNIC,
+			PhysicalLocalIP:   physIP,
+			TunBypassVerified: tunVerified,
+			RunnerMode:        "speedtest-v2",
+			Results:           hostProbeResults,
+			Protocols:         append([]probe.SpeedtestProtocolResult(nil), hostProbeResults...),
+			RecommendedProto:  bestProto,
+			Degraded:          !tunVerified,
+			Summary:           out.Summary,
+			TestedAt:          now,
+			ProbedAt:          now,
+		}
+		_, _ = a.deps.Store.MergeHostProbeDimensions(
+			ctx, a.deps.Vault, req.HostID, "", -1, "",
+			map[string]any{"speedtest": probeRep}, -1,
 		)
 		if hr, gerr := a.deps.Store.GetHost(ctx, req.HostID); gerr == nil {
 			a.deps.Emit("vps:updated", hr)

@@ -80,9 +80,9 @@ export function isHostOnlineStatus(status?: string): boolean {
 
 const TEMPLATE_EN_MAP: Record<string, { name: string; description: string }> = {
   'vps-onboarding': {
-    name: '4-Step Host Onboarding',
+    name: 'Host Onboarding & Speedtest',
     description:
-      'State-reconciling 4-step onboarding: inspect host environment & NAT ports, assess IP risk & unlock, probe/reconcile sing-box (reuse existing or backup & reinstall, auto-provision on clean hosts), and run local direct speedtest.',
+      'State-reconciling 4-step onboarding: inspect host environment & NAT ports, assess IP risk & unlock, probe/deploy singbox-deploy (default AnyTLS+REALITY, optional VLESS / Hysteria2 self-signed TLS), and run local direct speedtest.',
   },
   'vps-5step-onboarding': {
     name: '5-Step Host Onboarding',
@@ -98,9 +98,9 @@ const TEMPLATE_EN_MAP: Record<string, { name: string; description: string }> = {
 
 const TEMPLATE_ZH_MAP: Record<string, { name: string; description: string }> = {
   'vps-onboarding': {
-    name: '新主机四步上线',
+    name: '节点上线与测速',
     description:
-      '状态调谐的四步标准上线流程：采集主机环境与 NAT 端口池、评估 IP 风险与流媒体/AI 解锁、探测存量 sing-box（询问复用测速或快照重装，空机自动部署）、本机直连测速并入池。',
+      '状态调谐的四步标准上线流程：采集主机环境与 NAT 端口池、评估 IP 风险与流媒体/AI 解锁、探测存量 sing-box 或调用 singbox-deploy（默认 AnyTLS+REALITY，可选 VLESS / Hysteria2 自签 TLS）、本机直连测速并入池。',
   },
   'vps-5step-onboarding': {
     name: '新主机五步上线（验机 · 验 IP · sing-box · 测速入池 · 装探针）',
@@ -375,32 +375,77 @@ export function getStepScopeLabel(step: FlowStep, locale: string): string {
   return 'SSH';
 }
 
+export function buildStepEntryCommand(step: FlowStep, primaryScriptPath?: string): string {
+  if (step.kind === 'script' || step.kind === 'local_script') {
+    const normDir = normalizeRelPath(step.scriptDir).replace(/\/+$/, '');
+    const normEntry = normalizeRelPath(step.entry);
+    const fullEntry =
+      normalizeRelPath(primaryScriptPath) ||
+      (normDir && normEntry && !normEntry.startsWith(`${normDir}/`)
+        ? `${normDir}/${normEntry}`
+        : normEntry);
+    if (!fullEntry) return '';
+    if (fullEntry.endsWith('.ps1')) return `pwsh -File ${fullEntry}`;
+    if (fullEntry.endsWith('.py')) return `python3 ${fullEntry}`;
+    return `sh ${fullEntry}`;
+  }
+  if (step.kind === 'app') {
+    const uses = (step.uses || '').trim();
+    if (uses === 'app.singbox_reconcile') {
+      const rawProtos = step.params?.protocols;
+      const protos =
+        typeof rawProtos === 'string' && rawProtos.trim() && !rawProtos.includes('{{')
+          ? rawProtos.trim()
+          : 'anytls';
+      return `PROTOCOLS=${protos} sh install.sh`;
+    }
+    if (uses === 'app.speedtest_and_register') {
+      return 'speedtest-v2 --mode=single --target=cloudflare --bypass-tun';
+    }
+    if (uses === 'app.speedtest') {
+      return 'speedtest-v2 --mode=single --target=cloudflare --scheduled';
+    }
+    return uses || 'app';
+  }
+  if (step.kind === 'agent') {
+    return `agent-judge --scope=${step.agentScope || 'per_host'}`;
+  }
+  return '';
+}
+
+export function getStepEntryHint(step: FlowStep, locale: string): string {
+  if (step.kind === 'app') {
+    const uses = (step.uses || '').trim();
+    if (uses === 'app.singbox_reconcile') {
+      return translateWithFallback(
+        locale,
+        'flow.runbook.entryHintReconcile',
+        '内置 singbox-deploy 部署入口，检测到远端已有服务时会先询问复用或备份重装',
+        'Built-in singbox-deploy entry; probes existing sing-box before provisioning',
+      );
+    }
+    if (uses === 'app.speedtest_and_register') {
+      return translateWithFallback(
+        locale,
+        'flow.runbook.entryHintSpeedtest',
+        '调用本机测速引擎（与测速页共用单飞队列），绕过系统代理直连测速并同步节点池',
+        'Runs the local speedtest engine (shared single-flight queue), bypassing system proxy',
+      );
+    }
+    if (uses === 'app.speedtest') {
+      return translateWithFallback(
+        locale,
+        'flow.runbook.entryHintSpeedtestScheduled',
+        '调用本机测速引擎按单飞队列顺序测速',
+        'Runs the local speedtest engine sequentially through the single-flight queue',
+      );
+    }
+  }
+  return '';
+}
+
 export function buildBuiltinAppScriptPreview(step: FlowStep): string {
-  const uses = (step.uses || '').trim();
-  if (uses === 'app.singbox_reconcile') {
-    return [
-      '# Built-in state reconciler: app.singbox_reconcile',
-      'if command -v sing-box >/dev/null 2>&1 && [ -f /etc/sing-box/config.json ]; then',
-      '  sing-box version | head -n1',
-      "  jq -c '.inbounds[] | {type, listen_port}' /etc/sing-box/config.json",
-      '  # Follow policy: auto (prompt) | unattended (reuse) | reinstall (snapshot + deploy)',
-      '  exit 0',
-      'fi',
-      '# Allocate NAT-safe ports & deploy dual-protocol sing-box (VLESS+Reality / AnyTLS)',
-    ].join('\n');
-  }
-  if (uses === 'app.speedtest_and_register') {
-    return [
-      '# Built-in local speedtest: app.speedtest_and_register',
-      '# Binds local interface bypassing system proxy; benchmarks protocols & registers node',
-      'routehelm.localSpeedtest({ bypassSystemProxy: true })',
-    ].join('\n');
-  }
-  const paramKeys = step.params ? Object.keys(step.params) : [];
-  return [
-    `# Built-in capability: ${uses || step.kind}`,
-    ...(paramKeys.length > 0 ? [`# Params: ${paramKeys.join(', ')}`] : []),
-  ].join('\n');
+  return buildStepEntryCommand(step);
 }
 
 export type ReconcilePolicy = 'auto' | 'unattended';

@@ -40,6 +40,7 @@ import {
   isImeComposingKeyEvent,
   useAgentSessionStore,
   useAgentStoreSelector,
+  type SessionDateGroup,
   type SessionDateGroupKind,
 } from './agentSessionStore';
 
@@ -71,6 +72,10 @@ export interface AgentSessionSidebarProps {
   onRename: (sessionId: string, newTitle: string) => void;
   onArchiveToggle: (session: AgentSession) => void;
   onDelete: (sessionId: string) => void;
+  onArchiveGroup?: (group: SessionDateGroup) => void | Promise<void>;
+  onUnarchiveGroup?: (group: SessionDateGroup) => void | Promise<void>;
+  onUnpinGroup?: (group: SessionDateGroup) => void | Promise<void>;
+  onDeleteGroup?: (group: SessionDateGroup) => void | Promise<void>;
   onExport: (sessionId: string, format: 'md' | 'json') => Promise<void>;
   onDismissError: () => void;
   onSelectHost: (host: HostRecord) => void;
@@ -156,6 +161,10 @@ function AgentSessionSidebarImpl({
   onRename,
   onArchiveToggle,
   onDelete,
+  onArchiveGroup,
+  onUnarchiveGroup,
+  onUnpinGroup,
+  onDeleteGroup,
   onExport,
   onDismissError,
   onSelectHost,
@@ -426,10 +435,15 @@ function AgentSessionSidebarImpl({
                   isCollapsed={isCollapsed}
                   hasRunning={hasRunning}
                   hasUnread={hasUnread}
+                  runningRunsBySession={runningRunsBySession}
                   locale={locale}
                   variant="sidebar"
                   showTopDivider={showTopDivider}
                   onToggle={() => handleToggleDateGroup(grp.id)}
+                  onArchiveGroup={onArchiveGroup}
+                  onUnarchiveGroup={onUnarchiveGroup}
+                  onUnpinGroup={onUnpinGroup}
+                  onDeleteGroup={onDeleteGroup}
                 />
                 {!isCollapsed &&
                   (grp.kind === 'pinned' && grp.items.length === 0 ? (

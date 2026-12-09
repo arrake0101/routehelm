@@ -51,6 +51,10 @@ export interface AgentHistoryViewProps {
   onRename: (sessionId: string, newTitle: string) => void;
   onArchiveToggle: (session: AgentSession) => void;
   onDelete: (sessionId: string) => void;
+  onArchiveGroup?: (group: SessionDateGroup) => void | Promise<void>;
+  onUnarchiveGroup?: (group: SessionDateGroup) => void | Promise<void>;
+  onUnpinGroup?: (group: SessionDateGroup) => void | Promise<void>;
+  onDeleteGroup?: (group: SessionDateGroup) => void | Promise<void>;
   onExport: (sessionId: string, format: 'md' | 'json') => Promise<void>;
   onJumpBack: (session: AgentSession) => string | void | Promise<string | void>;
   onDismissError?: () => void;
@@ -78,6 +82,10 @@ export function AgentHistoryView({
   onRename,
   onArchiveToggle,
   onDelete,
+  onArchiveGroup,
+  onUnarchiveGroup,
+  onUnpinGroup,
+  onDeleteGroup,
   onExport,
   onJumpBack,
   onDismissError,
@@ -689,10 +697,15 @@ export function AgentHistoryView({
                     isCollapsed={isCollapsed}
                     hasRunning={hasRunning}
                     hasUnread={hasUnread}
+                    runningRunsBySession={runningRunsBySession}
                     locale={locale}
                     variant="history"
                     showTopDivider={showTopDivider}
                     onToggle={() => handleToggleDateGroup(grp.id)}
+                    onArchiveGroup={onArchiveGroup}
+                    onUnarchiveGroup={onUnarchiveGroup}
+                    onUnpinGroup={onUnpinGroup}
+                    onDeleteGroup={onDeleteGroup}
                   />
                   {!isCollapsed &&
                     (grp.kind === 'pinned' && grp.items.length === 0 ? (

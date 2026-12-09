@@ -942,6 +942,17 @@ func (m *Manager) UpsertSelfHostedNodes(ctx context.Context, hostID string, spec
 				pub["shortId"] = strings.TrimSpace(sp.RealityShortID)
 			}
 			secMap["password"] = sp.Password
+		} else if proto == "hysteria2" {
+			pub["sni"] = firstNonEmpty(sp.RealityServer, "www.bing.com")
+			if certPem := strings.TrimSpace(sp.CertPEM); certPem != "" {
+				pub["certPem"] = certPem
+			} else {
+				pub["insecure"] = true
+			}
+			if certSha := strings.TrimSpace(sp.CertSHA256); certSha != "" {
+				pub["certSha256"] = certSha
+			}
+			secMap["password"] = sp.Password
 		}
 		pruneEmptyStrings(pub)
 		cfgBytes, _ := json.Marshal(pub)

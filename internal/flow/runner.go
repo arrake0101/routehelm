@@ -2481,26 +2481,69 @@ func (r *Runner) execAppStep(
 		}
 		defer unlockNIC()
 
-		publicHost := strings.TrimSpace(toStringValue(stepParams["public_host"]))
-		if publicHost == "" {
-			publicHost = state.factString("publicIp", "publicIpv4", "publicIPv4")
-		}
-		if publicHost == "" {
-			publicHost = state.host.Host
-		}
-		portRange := strings.TrimSpace(state.host.PortRange)
-		if portRange == "" {
-			portRange = state.factString("portRange")
-		}
+		publicHost := resolveEndpointPublicHost(stepParams, state)
+		portRange := resolveEffectivePortRange(state)
 		vlessUUIDRef := strings.TrimSpace(toStringValue(stepParams["vless_uuid_ref"]))
 		anytlsPassRef := strings.TrimSpace(toStringValue(stepParams["anytls_pass_ref"]))
+		hy2PassRef := strings.TrimSpace(toStringValue(stepParams["hy2_pass_ref"]))
+
+		var priorSB map[string]any
+		var priorSBStepID string
+		if m, ok := state.stepData["03-reconcile-singbox"]; ok && len(m) > 0 {
+			priorSB = m
+			priorSBStepID = "03-reconcile-singbox"
+		} else if m, ok := state.stepData["03-deploy-singbox"]; ok && len(m) > 0 {
+			priorSB = m
+			priorSBStepID = "03-deploy-singbox"
+		} else {
+			for sid, m := range state.stepData {
+				if _, has := m["reconcileState"]; has {
+					priorSB = m
+					priorSBStepID = sid
+					break
+				}
+			}
+		}
+		if priorSBStepID != "" {
+			if secMap := state.stepSecrets[priorSBStepID]; len(secMap) > 0 {
+				if vlessUUIDRef == "" {
+					vlessUUIDRef = strings.TrimSpace(secMap["vless_uuid"])
+				}
+				if anytlsPassRef == "" {
+					anytlsPassRef = strings.TrimSpace(secMap["anytls_password"])
+				}
+				if hy2PassRef == "" {
+					hy2PassRef = strings.TrimSpace(secMap["hy2_password"])
+				}
+			}
+		}
+		pickSBInt := func(paramKey, priorKey string, fallback int) int {
+			if raw, ok := stepParams[paramKey]; ok && strings.TrimSpace(toStringValue(raw)) != "" {
+				return toIntValue(raw, fallback)
+			}
+			if priorSB != nil {
+				if raw, ok := priorSB[priorKey]; ok && strings.TrimSpace(toStringValue(raw)) != "" {
+					return toIntValue(raw, fallback)
+				}
+			}
+			return fallback
+		}
+		hasExplicitParam := func(paramKey string) bool {
+			raw, ok := stepParams[paramKey]
+			return ok && strings.TrimSpace(toStringValue(raw)) != "" && toIntValue(raw, 0) > 0
+		}
 
 		defaultVLESS := 0
 		if vlessUUIDRef != "" {
 			defaultVLESS = 11443
 		}
-		vlessListenPort := toIntValue(stepParams["vless_port"], defaultVLESS)
-		vlessPublicPort := toIntValue(stepParams["vless_public_port"], 0)
+		vlessListenPort := pickSBInt("vless_port", "vlessPort", defaultVLESS)
+		vlessPublicPort := pickSBInt("vless_public_port", "vlessPublicPort", 0)
+		if !hasExplicitParam("vless_public_port") && (vlessPublicPort <= 0 || vlessPublicPort == vlessListenPort) {
+			if mapped := parseExplicitMappedPublicPort(portRange, vlessListenPort); mapped > 0 {
+				vlessPublicPort = mapped
+			}
+		}
 		if vlessPublicPort <= 0 {
 			vlessPublicPort = vlessListenPort
 		}
@@ -2509,23 +2552,30 @@ func (r *Runner) execAppStep(
 		if anytlsPassRef != "" {
 			defaultAnyTLS = 10443
 		}
-		anytlsListenPort := toIntValue(stepParams["anytls_port"], defaultAnyTLS)
-		anytlsPublicPort := toIntValue(stepParams["anytls_public_port"], 0)
+		anytlsListenPort := pickSBInt("anytls_port", "anytlsPort", defaultAnyTLS)
+		anytlsPublicPort := pickSBInt("anytls_public_port", "anytlsPublicPort", 0)
+		if !hasExplicitParam("anytls_public_port") && (anytlsPublicPort <= 0 || anytlsPublicPort == anytlsListenPort) {
+			if mapped := parseExplicitMappedPublicPort(portRange, anytlsListenPort); mapped > 0 {
+				anytlsPublicPort = mapped
+			}
+		}
 		if anytlsPublicPort <= 0 {
 			anytlsPublicPort = anytlsListenPort
 		}
-		var priorSB map[string]any
-		if m, ok := state.stepData["03-reconcile-singbox"]; ok && len(m) > 0 {
-			priorSB = m
-		} else if m, ok := state.stepData["03-deploy-singbox"]; ok && len(m) > 0 {
-			priorSB = m
-		} else {
-			for _, m := range state.stepData {
-				if _, has := m["reconcileState"]; has {
-					priorSB = m
-					break
-				}
+
+		defaultHy2 := 0
+		if hy2PassRef != "" {
+			defaultHy2 = 12443
+		}
+		hy2ListenPort := pickSBInt("hy2_port", "hy2Port", defaultHy2)
+		hy2PublicPort := pickSBInt("hy2_public_port", "hy2PublicPort", 0)
+		if !hasExplicitParam("hy2_public_port") && (hy2PublicPort <= 0 || hy2PublicPort == hy2ListenPort) {
+			if mapped := parseExplicitMappedPublicPort(portRange, hy2ListenPort); mapped > 0 {
+				hy2PublicPort = mapped
 			}
+		}
+		if hy2PublicPort <= 0 {
+			hy2PublicPort = hy2ListenPort
 		}
 		pickSBStr := func(paramKey, priorKey string) string {
 			if s := strings.TrimSpace(toStringValue(stepParams[paramKey])); s != "" {
@@ -2576,23 +2626,125 @@ func (r *Runner) execAppStep(
 			AnyTLSReality:          anytlsRealityPtr,
 			AnyTLSRealityPublicKey: pickSBStr("anytls_reality_public_key", "anytlsRealityPublicKey"),
 			AnyTLSRealityShortID:   pickSBStr("anytls_reality_short_id", "anytlsRealityShortId"),
+			Hy2Port:                hy2PublicPort,
+			Hy2SNI:                 pickSBStr("hy2_sni", "hy2Sni"),
+			Hy2CertPEM:             pickSBStr("hy2_cert_pem", "hy2CertPem"),
+			Hy2CertSHA256:          pickSBStr("hy2_cert_sha256", "hy2CertSha256"),
 			VLESSUUIDRef:           vlessUUIDRef,
 			AnyTLSPassRef:          anytlsPassRef,
-			RealityServer:          strings.TrimSpace(toStringValue(stepParams["reality_server"])),
-			RealityPublicKey:       strings.TrimSpace(toStringValue(stepParams["reality_public_key"])),
-			RealityShortID:         strings.TrimSpace(toStringValue(stepParams["reality_short_id"])),
+			Hy2PassRef:             hy2PassRef,
+			RealityServer:          pickSBStr("reality_server", "realityServer"),
+			RealityPublicKey:       pickSBStr("reality_public_key", "realityPublicKey"),
+			RealityShortID:         pickSBStr("reality_short_id", "shortId"),
 			TimeoutSec:             toIntValue(stepParams["timeout_sec"], 60),
 		}
+		var cmdTargets []string
+		if anytlsPublicPort > 0 && anytlsPassRef != "" {
+			cmdTargets = append(cmdTargets, fmt.Sprintf("anytls://%s:%d", publicHost, anytlsPublicPort))
+		}
+		if vlessPublicPort > 0 && vlessUUIDRef != "" {
+			cmdTargets = append(cmdTargets, fmt.Sprintf("vless://%s:%d", publicHost, vlessPublicPort))
+		}
+		if hy2PublicPort > 0 && hy2PassRef != "" {
+			cmdTargets = append(cmdTargets, fmt.Sprintf("hy2://%s:%d", publicHost, hy2PublicPort))
+		}
+		speedtestCmdLine := "speedtest-v2 --mode=single --target=cloudflare --bypass-tun"
+		if len(cmdTargets) > 0 {
+			speedtestCmdLine += " " + strings.Join(cmdTargets, " ")
+		}
+
 		res, err := r.probes.RunManagedSingBoxSpeedtest(ctx, req)
 		if err != nil {
+			cleanErr := ScrubPlainValues(err.Error(), nil, r.vault)
+			rec.LogText = fmt.Sprintf("[speedtest] cmd=%s\n[speedtest] error=%s\n", speedtestCmdLine, cleanErr)
+			rec.Output = map[string]any{
+				"command":    speedtestCmdLine,
+				"publicHost": publicHost,
+			}
 			return nil, err
 		}
+		if res.PhysicalNIC != "" {
+			speedtestCmdLine = fmt.Sprintf("speedtest-v2 --mode=single --target=cloudflare --bypass-tun --nic=%s", res.PhysicalNIC)
+			if len(cmdTargets) > 0 {
+				speedtestCmdLine += " " + strings.Join(cmdTargets, " ")
+			}
+		}
+
+		var speedLog strings.Builder
+		engineTag := "speedtest-v2"
+		if res.Details != nil {
+			if eng := strings.TrimSpace(toStringValue(res.Details["engine"])); eng != "" {
+				engineTag = eng
+			}
+		}
+		fmt.Fprintf(&speedLog, "[speedtest] engine=%s mode=single target=cloudflare\n", engineTag)
+		if res.PhysicalNIC != "" {
+			physIP := ""
+			if res.Details != nil {
+				physIP = strings.TrimSpace(toStringValue(res.Details["physicalIp"]))
+			}
+			if physIP != "" {
+				fmt.Fprintf(&speedLog, "[speedtest] nic=%s (%s) tun_bypass=%v\n", res.PhysicalNIC, physIP, res.TunBypassVerified)
+			} else {
+				fmt.Fprintf(&speedLog, "[speedtest] nic=%s tun_bypass=%v\n", res.PhysicalNIC, res.TunBypassVerified)
+			}
+		}
+		for _, p := range res.Protocols {
+			protoName := strings.ToUpper(strings.TrimSpace(toStringValue(p["protocol"])))
+			if protoName == "" {
+				protoName = "PROXY"
+			}
+			pPort := toIntValue(p["port"], 0)
+			targetAddr := publicHost
+			if pPort > 0 {
+				targetAddr = fmt.Sprintf("%s:%d", publicHost, pPort)
+			}
+			if isTruthy(p["reachable"]) {
+				down := toFloat64Value(p["singleMbps"])
+				if down <= 0 {
+					down = toFloat64Value(p["singleStreamMbps"])
+				}
+				if down <= 0 {
+					down = toFloat64Value(p["concurrentMbps"])
+				}
+				rtt := toFloat64Value(p["idleRttMs"])
+				if rtt <= 0 {
+					rtt = toFloat64Value(p["ttfbMs"])
+				}
+				jitter := toFloat64Value(p["jitterMs"])
+				if jitter > 0 {
+					fmt.Fprintf(&speedLog, "[speedtest] %s %s -> OK | idle=%.1fms jitter=%.1fms down=%.1fMbps\n", protoName, targetAddr, rtt, jitter, down)
+				} else {
+					fmt.Fprintf(&speedLog, "[speedtest] %s %s -> OK | rtt=%.0fms down=%.1fMbps\n", protoName, targetAddr, rtt, down)
+				}
+			} else {
+				errTxt := strings.TrimSpace(toStringValue(p["error"]))
+				if errTxt == "" {
+					errTxt = "unreachable"
+				}
+				fmt.Fprintf(&speedLog, "[speedtest] %s %s -> FAIL | %s\n", protoName, targetAddr, errTxt)
+			}
+		}
+		rec.LogText = ScrubPlainValues(speedLog.String(), nil, r.vault)
+		if rec.LogText != "" {
+			r.emitEvent("flow:step_log", map[string]any{
+				"runId":  runID,
+				"slug":   det.Summary.Slug,
+				"hostId": state.host.ID,
+				"stepId": step.ID,
+				"stream": "stdout",
+				"chunk":  rec.LogText,
+			})
+		}
+
 		rec.Summary = res.Summary
 		if rec.Summary == "" {
 			rec.Summary = fmt.Sprintf("本机网卡直连测速完成: %.1f Mbps / %.0f ms (%s)", res.DownloadMbps, res.LatencyMs, res.RecommendedPrimary)
 		}
 		speedtestObj := buildStructuredSpeedtestOutput(res, vlessPublicPort, anytlsPublicPort)
 		rec.Output = map[string]any{
+			"command":            speedtestCmdLine,
+			"publicHost":         publicHost,
 			"reachable":          res.Reachable,
 			"recommendedPrimary": res.RecommendedPrimary,
 			"physicalNic":        res.PhysicalNIC,
@@ -2602,6 +2754,7 @@ func (r *Runner) execAppStep(
 			"speedTag":           res.SpeedTag,
 			"vlessPublicPort":    vlessPublicPort,
 			"anytlsPublicPort":   anytlsPublicPort,
+			"hy2PublicPort":      hy2PublicPort,
 			"protocols":          speedtestObj["protocols"],
 			"speedtest":          speedtestObj,
 		}
@@ -2619,10 +2772,13 @@ func (r *Runner) execAppStep(
 				"recommendedPrimary":     res.RecommendedPrimary,
 				"vlessPort":              vlessPublicPort,
 				"anytlsPort":             anytlsPublicPort,
+				"hy2Port":                hy2PublicPort,
 				"vlessListenPort":        vlessListenPort,
 				"anytlsListenPort":       anytlsListenPort,
+				"hy2ListenPort":          hy2ListenPort,
 				"vlessPublicPort":        vlessPublicPort,
 				"anytlsPublicPort":       anytlsPublicPort,
+				"hy2PublicPort":          hy2PublicPort,
 				"vlessFlow":              req.VLESSFlow,
 				"vlessFlowExplicit":      req.VLESSFlowExplicit,
 				"vlessSni":               req.VLESSSNI,
@@ -2631,14 +2787,23 @@ func (r *Runner) execAppStep(
 				"anytlsSni":              req.AnyTLSSNI,
 				"anytlsRealityPublicKey": req.AnyTLSRealityPublicKey,
 				"anytlsRealityShortId":   req.AnyTLSRealityShortID,
+				"hy2Sni":                 req.Hy2SNI,
+				"hy2CertPem":             req.Hy2CertPEM,
+				"hy2CertSha256":          req.Hy2CertSHA256,
 				"vlessUuidRef":           req.VLESSUUIDRef,
 				"anytlsPassRef":          req.AnyTLSPassRef,
+				"hy2PassRef":             req.Hy2PassRef,
 				"realityServer":          req.RealityServer,
 				"realityPublicKey":       req.RealityPublicKey,
 				"realityShortId":         req.RealityShortID,
 				"downloadMbps":           res.DownloadMbps,
 				"latencyMs":              res.LatencyMs,
 				"protocols":              res.Protocols,
+			}
+			if res.Details != nil {
+				if v2ResMap, ok := res.Details["v2Results"]; ok && v2ResMap != nil {
+					nodePayload["v2Results"] = v2ResMap
+				}
 			}
 			if req.AnyTLSReality != nil {
 				nodePayload["anytlsReality"] = *req.AnyTLSReality
@@ -2669,8 +2834,8 @@ func (r *Runner) execAppStep(
 			}
 		}
 
-		// Emit offline VLESS/AnyTLS URI & QR artifact
-		if res.VLESSURI != "" || res.AnyTLSURI != "" || res.QRPayload != "" {
+		// Emit offline VLESS/AnyTLS/Hysteria2 URI & QR artifact
+		if res.VLESSURI != "" || res.AnyTLSURI != "" || res.Hy2URI != "" || res.QRPayload != "" {
 			art := map[string]any{
 				"runId":  runID,
 				"slug":   det.Summary.Slug,
@@ -2681,6 +2846,7 @@ func (r *Runner) execAppStep(
 					"recommendedPrimary": res.RecommendedPrimary,
 					"vlessUri":           res.VLESSURI,
 					"anytlsUri":          res.AnyTLSURI,
+					"hy2Uri":             res.Hy2URI,
 					"qrPayload":          res.QRPayload,
 				},
 			}

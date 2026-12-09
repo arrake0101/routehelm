@@ -413,10 +413,16 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 		return nil, fmt.Errorf("init flow repo: %w", err)
 	}
 	d.FlowRepo = flowRepo
-	if rep, merr := flow.MigrateLegacyWorkflows(context.Background(), flowLegacyWorkflowAdapter{store: st}, flowRepo); merr == nil && len(rep.Migrated) > 0 {
-		d.Logs.Publish(CategoryWorkflow, "info", "flow.migrate", fmt.Sprintf("Migrated %d legacy workflow(s) to Flow v2 folder format", len(rep.Migrated)), map[string]any{
-			"migrated": rep.Migrated,
-		})
+	legacyMigratedMarker := filepath.Join(flowRepo.FlowsDir(), ".legacy_migrated")
+	if _, lerr := os.Stat(legacyMigratedMarker); os.IsNotExist(lerr) {
+		if rep, merr := flow.MigrateLegacyWorkflows(context.Background(), flowLegacyWorkflowAdapter{store: st}, flowRepo); merr == nil {
+			if len(rep.Migrated) > 0 {
+				d.Logs.Publish(CategoryWorkflow, "info", "flow.migrate", fmt.Sprintf("Migrated %d legacy workflow(s) to Flow v2 folder format", len(rep.Migrated)), map[string]any{
+					"migrated": rep.Migrated,
+				})
+			}
+			_ = os.WriteFile(legacyMigratedMarker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+		}
 	}
 	flowStorePort := flowStoreAdapter{store: st, vault: v}
 	flowConnRt := agent.NewConnectorRuntimeWithCacheDir(paths.CacheDir)
@@ -450,9 +456,6 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPSOnboarding, "vps-onboarding", "", false); merr == nil {
 				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
 			}
-			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPS5StepOnboarding, "vps-5step-onboarding", "", false); merr == nil {
-				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
-			}
 			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateReadOnlyInspect, "read-only-inspect", "", false); merr == nil {
 				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
 			}
@@ -460,10 +463,19 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
 			}
 			_ = os.WriteFile(seedMarker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
-		} else if _, gerr := flowRepo.GetFlow("vps-onboarding"); errors.Is(gerr, flow.ErrFlowNotFound) {
+		} else if cur, gerr := flowRepo.GetFlow("vps-onboarding"); errors.Is(gerr, flow.ErrFlowNotFound) {
 			// Upgrade path for existing workspaces created before vps-onboarding existed.
 			if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPSOnboarding, "vps-onboarding", "", false); merr == nil {
 				_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+			}
+		} else if gerr == nil && cur.Summary.Origin == "template" {
+			// Refresh untouched built-in vps-onboarding when the official template upgrades
+			// (strictly skipped if the user edited the flow on disk).
+			if tr, ok, terr := flowStorePort.GetTrust(context.Background(), "vps-onboarding"); terr == nil && ok &&
+				tr.TrustedBy == flow.TrustedByBuiltinTemplate && tr.CodeDigest == cur.Summary.CodeDigest {
+				if det, merr := flowRepo.MaterializeTemplate(flow.TemplateVPSOnboarding, "vps-onboarding", "", true); merr == nil && det.Summary.CodeDigest != cur.Summary.CodeDigest {
+					_, _ = d.FlowRunner.TrustFlowWithMeta(context.Background(), det.Summary.Slug, det.Summary.CodeDigest, flow.TrustedByBuiltinTemplate, flow.TrustModeDigest, flow.AppActorTemplate)
+				}
 			}
 		}
 	}
@@ -1092,13 +1104,13 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 	var items []PaletteItem
 	if isZh {
 		items = []PaletteItem{
-			{ID: "nav-agent", Group: "navigation", Title: "AI 运维台", Subtitle: "打开对话式 AI 运维工作台，执行主机建档、流程运行与智能排障", Action: "route:agent"},
+			{ID: "nav-agent", Group: "navigation", Title: "对话", Subtitle: "打开全屏对话工作区，执行主机建档、流程运行与智能排障", Action: "route:agent"},
 			{ID: "nav-hosts", Group: "navigation", Title: "主机与运维工作台", Subtitle: "切换至主机列表、SSH 终端与 SFTP 文件工作区", Action: "route:hosts"},
 			{ID: "act-add-host", Group: "action", Title: "添加主机", Subtitle: "添加新主机并在凭据保险箱中加密绑定 SSH 凭据", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "运维流程", Subtitle: "打开内置标准化上线 Runbook、自建脚本流程与定时调度", Action: "route:workflows"},
 			{ID: "nav-subscriptions", Group: "navigation", Title: "节点与订阅", Subtitle: "管理自建与外部节点池、分级路由与订阅发布", Action: "route:subscriptions"},
 			{ID: "nav-proxy", Group: "navigation", Title: "本机代理", Subtitle: "控制本机 sing-box 代理内核、切换节点、查看连接与路由规则", Action: "route:proxy"},
-			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成运维流程", Subtitle: "打开 AI 运维台并开始生成标准化脚本流程草案", Action: "workflow:generate"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "AI 生成运维流程", Subtitle: "打开对话工作区并开始生成标准化脚本流程草案", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "设置：外观与主题", Subtitle: "主题风格、界面密度、圆角与对比度检查", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "设置：模型与 AI 助手", Subtitle: "模型服务商、权限开关与默认模型路由", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "设置：凭据保险箱", Subtitle: "管理本地加密凭据与安全句柄引用", Action: "settings:vault"},
@@ -1114,13 +1126,13 @@ func (s *ShellService) SearchCommandPalette(query string) []PaletteItem {
 		}
 	} else {
 		items = []PaletteItem{
-			{ID: "nav-agent", Group: "navigation", Title: "Agent Ops", Subtitle: "Open the conversational AI Operations Workbench for host onboarding, runbooks, and troubleshooting", Action: "route:agent"},
+			{ID: "nav-agent", Group: "navigation", Title: "Chat", Subtitle: "Open the full-screen Chat workspace for host onboarding, runbooks, and troubleshooting", Action: "route:agent"},
 			{ID: "nav-hosts", Group: "navigation", Title: "Hosts Workbench", Subtitle: "Switch to hosts list, SSH terminal & SFTP workspace", Action: "route:hosts"},
 			{ID: "act-add-host", Group: "action", Title: "Add Host", Subtitle: "Add a new host and bind encrypted SSH credentials in Credential Vault", Action: "action:add-host"},
 			{ID: "nav-workflows", Group: "navigation", Title: "Flow Runbooks", Subtitle: "Open built-in onboarding runbooks, custom script flows & schedules", Action: "route:workflows"},
 			{ID: "nav-subscriptions", Group: "navigation", Title: "Nodes & Subscriptions", Subtitle: "Manage proxy node pools, tiered routing & subscription publishing", Action: "route:subscriptions"},
 			{ID: "nav-proxy", Group: "navigation", Title: "Local Proxy", Subtitle: "Control local sing-box proxy runtime, switch nodes, inspect connections & rules", Action: "route:proxy"},
-			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Flow Runbook with AI", Subtitle: "Open Agent Ops with runbook authoring context", Action: "workflow:generate"},
+			{ID: "act-workflow-generate", Group: "workflow", Title: "Generate Flow Runbook with AI", Subtitle: "Open Chat workspace with runbook authoring context", Action: "workflow:generate"},
 			{ID: "nav-settings-appearance", Group: "settings", Title: "Settings: Appearance & Theme", Subtitle: "Theme presets, density, corner radius & contrast checks", Action: "settings:appearance"},
 			{ID: "nav-settings-agent", Group: "settings", Title: "Settings: Models & AI", Subtitle: "Model providers, permissions & default routing", Action: "settings:agent"},
 			{ID: "nav-settings-vault", Group: "settings", Title: "Settings: Credential Vault", Subtitle: "Manage locally encrypted vault:// credentials", Action: "settings:vault"},
@@ -1273,9 +1285,9 @@ func localizeFlowTemplatePaletteItem(tpl flow.TemplateMeta, isZh bool) (string, 
 	switch tpl.ID {
 	case flow.TemplateVPSOnboarding:
 		if isZh {
-			return "主机四步标准上线（采集环境 · 评估 IP · 状态调谐 sing-box · 本机测速）", "幂等状态调谐的四步标准上线流程：采集主机环境与端口池、评估 IP 风险与流媒体解锁、自动探测并调谐存量 sing-box、本机直连测速入池"
+			return "节点上线与测速（采集环境 · 评估 IP · 部署 sing-box · 本机测速）", "四步标准上线流程：采集主机环境、评估 IP 风险与解锁、调用 singbox-deploy（默认 AnyTLS+REALITY，可选 VLESS / Hysteria2 自签 TLS）并做本机直连测速入池"
 		}
-		return "4-Step Host Onboarding (Inspect · IP Check · Reconcile sing-box · Speedtest)", "Idempotent 4-step host onboarding playbook: inspect environment, evaluate IP quality & unlock, reconcile existing sing-box, and run local direct speedtest"
+		return "Host Onboarding & Speedtest (Inspect · IP Check · sing-box · Speedtest)", "4-step host onboarding playbook: inspect environment, evaluate IP quality & unlock, reconcile/deploy singbox-deploy (default AnyTLS+REALITY, optional VLESS/Hysteria2), and run local direct speedtest"
 	case flow.TemplateVPS5StepOnboarding:
 		if isZh {
 			return "主机五步上线（巡检 · 验 IP · sing-box · 测速入池 · 装探针）", "可自由编辑的标准五步上线流程：环境巡检、隐私验 IP、部署 sing-box 双协议、本地直连测速入池与实时探针核验"

@@ -20,7 +20,7 @@ import {
   sanitizeCommercialFlowText,
   toStrictAsciiMono,
 } from '@/lib/runbook-utils';
-import { buildBuiltinAppScriptPreview, getStepScriptFiles } from './flowUtils';
+import { buildStepEntryCommand, getStepEntryHint, getStepScriptFiles } from './flowUtils';
 
 export type InlineSheetTabId = 'result' | 'script' | 'terminal';
 
@@ -150,6 +150,7 @@ function FlowRunbookStepDetailImpl({
 
   const [diskScriptContent, setDiskScriptContent] = useState<string>('');
   const [scriptLoading, setScriptLoading] = useState(false);
+  const [showFullScript, setShowFullScript] = useState(false);
   const [showFixDiff, setShowFixDiff] = useState(false);
 
   const outputObj =
@@ -159,7 +160,7 @@ function FlowRunbookStepDetailImpl({
 
   const inlineOutputScript = useMemo(() => {
     if (!outputObj) return '';
-    for (const k of ['script', 'command']) {
+    for (const k of ['command', 'script']) {
       const v = outputObj[k];
       if (typeof v === 'string' && v.trim()) return v.trim();
     }
@@ -168,11 +169,12 @@ function FlowRunbookStepDetailImpl({
 
   useEffect(() => {
     setDiskScriptContent('');
+    setShowFullScript(false);
     setShowFixDiff(false);
   }, [slug, primaryScriptPath, step.id]);
 
   useEffect(() => {
-    if (activeTab !== 'script' || inlineOutputScript || !primaryScriptPath || !slug) return;
+    if (activeTab !== 'script' || !showFullScript || !primaryScriptPath || !slug) return;
     let cancelled = false;
     setScriptLoading(true);
     void FlowApi.readFlowFile(slug, primaryScriptPath)
@@ -188,7 +190,7 @@ function FlowRunbookStepDetailImpl({
     return () => {
       cancelled = true;
     };
-  }, [activeTab, inlineOutputScript, primaryScriptPath, primaryScriptFingerprint, slug]);
+  }, [activeTab, showFullScript, primaryScriptPath, primaryScriptFingerprint, slug]);
 
   const speedRows = useMemo(() => extractSpeedtestRows(outputObj), [outputObj]);
   const choiceProtocols = useMemo(
@@ -228,15 +230,16 @@ function FlowRunbookStepDetailImpl({
       : `${base}\n${liveLogs}`;
   }, [stepRec?.logText, outputObj, liveLogs]);
 
-  const effectiveScriptText = useMemo(() => {
-    if (inlineOutputScript) return inlineOutputScript;
-    if (diskScriptContent) return diskScriptContent;
-    if (step.kind === 'app') return buildBuiltinAppScriptPreview(step);
-    if (step.kind === 'agent' && step.agentRule) {
-      return `# AI Judge (${step.agentScope || 'per_host'})\n${step.agentRule}`;
-    }
-    return '';
-  }, [inlineOutputScript, diskScriptContent, step]);
+  const entryCommand = useMemo(() => {
+    if (inlineOutputScript) return inlineOutputScript.split(/\r?\n/)[0]?.trim() || inlineOutputScript;
+    return buildStepEntryCommand(step, primaryScriptPath);
+  }, [inlineOutputScript, step, primaryScriptPath]);
+
+  const entryHint = useMemo(() => getStepEntryHint(step, locale), [step, locale]);
+  const hasExpandableSource = Boolean(primaryScriptPath || (step.kind === 'agent' && step.agentRule));
+  const isLocalSpeedtestStep =
+    step.kind === 'app' &&
+    (step.uses === 'app.speedtest_and_register' || step.uses === 'app.speedtest');
 
   const cleanSummary = sanitizeCommercialFlowText(stepRec?.summary, locale);
   const effectiveTab: InlineSheetTabId = !hasState && activeTab === 'result' ? 'script' : activeTab;
@@ -293,29 +296,77 @@ function FlowRunbookStepDetailImpl({
       </div>
 
       {effectiveTab === 'script' && (
-        <div data-testid={`flow-step-sheet-script-panel-${step.id}`}>
-          {scriptLoading ? (
-            <div className="flex items-center gap-1.5 py-2 text-[12px] text-[var(--rh-text-muted)]">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <span>
-                {translateWithFallback(
-                  locale,
-                  'flow.runbook.loadingScript',
-                  '读取脚本中…',
-                  'Loading script…',
-                )}
-              </span>
+        <div data-testid={`flow-step-sheet-script-panel-${step.id}`} className="space-y-2">
+          {entryCommand ? (
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2">
+              <code
+                data-testid={`flow-step-sheet-script-${step.id}`}
+                className="mono block min-w-0 flex-1 overflow-x-auto text-[12px] whitespace-nowrap text-[var(--rh-text-primary)] select-text"
+              >
+                {toStrictAsciiMono(entryCommand)}
+              </code>
+              {hasExpandableSource && (
+                <button
+                  type="button"
+                  data-testid={`flow-step-sheet-script-toggle-${step.id}`}
+                  onClick={() => setShowFullScript((v) => !v)}
+                  className="shrink-0 cursor-pointer text-[12px] text-[var(--rh-text-muted)] transition-colors hover:text-[var(--rh-text-primary)]"
+                >
+                  {showFullScript
+                    ? translateWithFallback(
+                        locale,
+                        'flow.runbook.hideScriptSource',
+                        '收起源码',
+                        'Hide source',
+                      )
+                    : translateWithFallback(
+                        locale,
+                        'flow.runbook.showScriptSource',
+                        '展开源码',
+                        'View source',
+                      )}
+                </button>
+              )}
             </div>
-          ) : effectiveScriptText ? (
-            <pre
-              data-testid={`flow-step-sheet-script-${step.id}`}
-              className="mono m-0 max-h-[220px] overflow-auto text-[12px] leading-relaxed whitespace-pre-wrap break-all text-[var(--rh-text-muted)] select-text"
-            >
-              {toStrictAsciiMono(effectiveScriptText)}
-            </pre>
           ) : (
             <div className="text-[12px] text-[var(--rh-text-muted)]">
               {t('flow.inspector.noScriptFiles')}
+            </div>
+          )}
+
+          {entryHint && (
+            <p className="m-0 text-[12px] leading-relaxed text-[var(--rh-text-muted)]">
+              {entryHint}
+            </p>
+          )}
+
+          {showFullScript && hasExpandableSource && (
+            <div data-testid={`flow-step-sheet-script-source-${step.id}`}>
+              {scriptLoading ? (
+                <div className="flex items-center gap-1.5 py-2 text-[12px] text-[var(--rh-text-muted)]">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  <span>
+                    {translateWithFallback(
+                      locale,
+                      'flow.runbook.loadingScript',
+                      '读取脚本中…',
+                      'Loading script…',
+                    )}
+                  </span>
+                </div>
+              ) : step.kind === 'agent' && step.agentRule ? (
+                <pre className="mono m-0 max-h-[220px] overflow-auto rounded-lg border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap break-all text-[var(--rh-text-muted)] select-text">
+                  {step.agentRule}
+                </pre>
+              ) : diskScriptContent ? (
+                <pre className="mono m-0 max-h-[240px] overflow-auto rounded-lg border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap break-all text-[var(--rh-text-muted)] select-text">
+                  {toStrictAsciiMono(diskScriptContent)}
+                </pre>
+              ) : (
+                <div className="text-[12px] text-[var(--rh-text-muted)]">
+                  {t('flow.inspector.noScriptFiles')}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -444,30 +495,37 @@ function FlowRunbookStepDetailImpl({
               )}
 
               <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  disabled={running}
-                  data-testid="flow-rescue-apply-btn"
-                  onClick={() => onApplyRescue(failureDiagnosis)}
-                  className="inline-flex h-8 cursor-pointer items-center rounded-lg bg-[var(--rh-text-primary)] px-3.5 text-[13px] font-medium text-[var(--rh-bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
-                >
-                  {translateWithFallback(
-                    locale,
-                    'flow.runbook.rescueApplyBtn',
-                    '应用适配并继续',
-                    'Apply Fix & Continue',
-                  )}
-                </button>
+                {!isLocalSpeedtestStep && (
+                  <button
+                    type="button"
+                    disabled={running}
+                    data-testid="flow-rescue-apply-btn"
+                    onClick={() => onApplyRescue(failureDiagnosis)}
+                    className="inline-flex h-8 cursor-pointer items-center rounded-lg bg-[var(--rh-text-primary)] px-3.5 text-[13px] font-medium text-[var(--rh-bg-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {translateWithFallback(
+                      locale,
+                      'flow.runbook.rescueApplyBtn',
+                      '应用适配并继续',
+                      'Apply Fix & Continue',
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={running}
                   data-testid="flow-retry-step-btn"
                   onClick={onRetryStep}
-                  className="inline-flex h-8 cursor-pointer items-center rounded-lg border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-3 text-[13px] text-[var(--rh-text-primary)] transition-colors hover:border-[var(--rh-border-strong)] disabled:opacity-50"
+                  className={cn(
+                    'inline-flex h-8 cursor-pointer items-center rounded-lg text-[13px] transition-colors disabled:opacity-50',
+                    isLocalSpeedtestStep
+                      ? 'bg-[var(--rh-text-primary)] px-3.5 font-medium text-[var(--rh-bg-canvas)] hover:opacity-90'
+                      : 'border border-[var(--rh-border-default)] bg-[var(--rh-bg-surface)] px-3 text-[var(--rh-text-primary)] hover:border-[var(--rh-border-strong)]',
+                  )}
                 >
                   {t('flow.step.retryBtn')}
                 </button>
-                {failureDiagnosis.diffText && (
+                {!isLocalSpeedtestStep && failureDiagnosis.diffText && (
                   <button
                     type="button"
                     data-testid="flow-rescue-diff-toggle"

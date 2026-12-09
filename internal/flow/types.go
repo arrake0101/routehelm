@@ -573,8 +573,13 @@ type ManagedSpeedtestRequest struct {
 	AnyTLSReality          *bool  `json:"anytlsReality,omitempty"`
 	AnyTLSRealityPublicKey string `json:"anytlsRealityPublicKey,omitempty"`
 	AnyTLSRealityShortID   string `json:"anytlsRealityShortId,omitempty"`
+	Hy2Port                int    `json:"hy2Port,omitempty"`
+	Hy2SNI                 string `json:"hy2Sni,omitempty"`
+	Hy2CertPEM             string `json:"hy2CertPem,omitempty"`
+	Hy2CertSHA256          string `json:"hy2CertSha256,omitempty"`
 	VLESSUUIDRef           string `json:"vlessUuidRef,omitempty"`
 	AnyTLSPassRef          string `json:"anytlsPassRef,omitempty"`
+	Hy2PassRef             string `json:"hy2PassRef,omitempty"`
 	RealityServer          string `json:"realityServer,omitempty"`
 	RealityPublicKey       string `json:"realityPublicKey,omitempty"`
 	RealityShortID         string `json:"realityShortId,omitempty"`
@@ -592,6 +597,7 @@ type ManagedSpeedtestResult struct {
 	SpeedTag           string           `json:"speedTag,omitempty"`
 	VLESSURI           string           `json:"vlessUri,omitempty"`
 	AnyTLSURI          string           `json:"anytlsUri,omitempty"`
+	Hy2URI             string           `json:"hy2Uri,omitempty"`
 	QRPayload          string           `json:"qrPayload,omitempty"`
 	Summary            string           `json:"summary"`
 	Details            map[string]any   `json:"details,omitempty"`

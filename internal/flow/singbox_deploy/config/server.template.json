@@ -1,0 +1,27 @@
+{
+  "log": {
+    "level": "warn",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "local",
+        "tag": "system-dns"
+      }
+    ]
+  },
+  "inbounds": [
+@@INBOUNDS@@
+  ],
+  "outbounds": [
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "default_domain_resolver": "system-dns",
+    "final": "direct"
+  }
+}

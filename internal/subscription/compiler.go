@@ -1905,7 +1905,17 @@ func buildSingBoxOutboundWithOpts(n ProxyNode, tag, detourTag string, secrets ma
 			if sni := strFromAny(pub["sni"]); sni != "" {
 				tlsObj["server_name"] = sni
 			}
-			if ins, _ := pub["insecure"].(bool); ins {
+			if certPem := strings.TrimSpace(strFromAny(pub["certPem"])); certPem != "" {
+				var certLines []string
+				for _, ln := range strings.Split(certPem, "\n") {
+					if trimmed := strings.TrimSpace(ln); trimmed != "" {
+						certLines = append(certLines, trimmed)
+					}
+				}
+				if len(certLines) > 0 {
+					tlsObj["certificate"] = certLines
+				}
+			} else if ins, _ := pub["insecure"].(bool); ins {
 				tlsObj["insecure"] = true
 			}
 			ob["tls"] = tlsObj

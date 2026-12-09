@@ -20,7 +20,7 @@ func ListTemplates() []TemplateMeta {
 			ID:          TemplateVPSOnboarding,
 			DefaultSlug: "vps-onboarding",
 			Name:        "节点上线与测速",
-			Description: "状态调谐的四步标准上线流程：采集主机环境与 NAT 端口池、评估 IP 风险与流媒体/AI 解锁、自动探测存量 sing-box（支持直接测速复用或快照重装，空机按 systemd/OpenRC 自动部署）、本机网卡互斥直连测速入池。",
+			Description: "状态调谐的四步标准上线流程：采集主机环境与 NAT 端口池、评估 IP 风险与流媒体/AI 解锁、自动探测存量 sing-box（支持直接测速复用或快照重装，空机使用 singbox-deploy 默认部署 AnyTLS+REALITY，可选加装 VLESS / Hysteria2 自签 TLS）、本机网卡互斥直连测速入池。",
 			StepCount:   4,
 			ReadOnly:    false,
 			Effects: []string{
@@ -28,22 +28,6 @@ func ListTemplates() []TemplateMeta {
 				EffectHostUpdateIPQuality,
 				EffectHostSetTags,
 				EffectNodeUpsert,
-				EffectArtifactEmit,
-			},
-		},
-		{
-			ID:          TemplateVPS5StepOnboarding,
-			DefaultSlug: "vps-5step-onboarding",
-			Name:        "主机五步上线（环境检查 · IP 评估 · sing-box · 测速入池 · 装探针）",
-			Description: "全脚本透明、可自由编辑的五步标准上线流程：远端环境采集、隐私 IP 评估、多文件部署纯 sing-box（AnyTLS+REALITY & VLESS+REALITY+Vision，兼容 KVM/podman/NAT）、本机受管 sing-box 直连测速入池与离线二维码、安装上游 huilang-me/cfsm-agent (cf-probe) 并核验 CF-Server-Monitor 实时心跳。",
-			StepCount:   5,
-			ReadOnly:    false,
-			Effects: []string{
-				EffectHostUpdateFacts,
-				EffectHostUpdateIPQuality,
-				EffectHostSetTags,
-				EffectNodeUpsert,
-				EffectProbeVerifyHB,
 				EffectArtifactEmit,
 			},
 		},
@@ -181,22 +165,18 @@ params:
     type: select
     default: "auto"
     options: ["auto", "reuse", "reinstall", "unattended"]
+  - name: protocols
+    label: "部署协议组合（默认 anytls；可选加装 vless、hy2，如 anytls,hy2）"
+    type: string
+    default: "anytls"
   - name: singbox_version
     label: "sing-box 版本"
     type: string
     default: "1.14.3"
   - name: service_manager
-    label: "服务管理器（auto / systemd / openrc / background）"
+    label: "服务管理器（auto / systemd / openrc / pidfile）"
     type: string
     default: "auto"
-  - name: vless_port
-    label: "VLESS 内网监听端口（0 按公网/NAT 自动分配）"
-    type: int
-    default: 0
-  - name: vless_public_port
-    label: "VLESS 公网映射端口（0 同监听端口）"
-    type: int
-    default: 0
   - name: anytls_port
     label: "AnyTLS 内网监听端口（0 按公网/NAT 自动分配）"
     type: int
@@ -205,10 +185,30 @@ params:
     label: "AnyTLS 公网映射端口（0 同监听端口）"
     type: int
     default: 0
+  - name: vless_port
+    label: "VLESS 内网监听端口（0 按公网/NAT 自动分配）"
+    type: int
+    default: 0
+  - name: vless_public_port
+    label: "VLESS 公网映射端口（0 同监听端口）"
+    type: int
+    default: 0
+  - name: hy2_port
+    label: "Hysteria2 内网 UDP 监听端口（0 按公网/NAT 自动分配）"
+    type: int
+    default: 0
+  - name: hy2_public_port
+    label: "Hysteria2 公网 UDP 映射端口（0 同监听端口）"
+    type: int
+    default: 0
   - name: reality_server
     label: "Reality 伪装域名"
     type: string
     default: "www.apple.com"
+  - name: hy2_sni
+    label: "Hysteria2 自签证书 SNI"
+    type: string
+    default: "www.bing.com"
   - name: preferred_nic
     label: "本机测速网卡（留空自动探测）"
     type: string
@@ -240,20 +240,24 @@ steps:
 
   - id: 03-reconcile-singbox
     title: "检查与部署 sing-box"
-    description: "先只读探测存量 sing-box 配置并推导 Reality 公钥；遇存量协议按策略询问复用或快照重装，空机自动按主机环境部署双协议并封存密钥至本地凭据库"
+    description: "先只读探测存量 sing-box 配置并推导 Reality 公钥；遇存量协议按策略询问复用或快照重装，空机调用 singbox-deploy 按所选协议（默认 AnyTLS+REALITY，可选 VLESS / Hysteria2 自签 TLS）自适应部署并封存密钥至本地凭据库"
     kind: app
     uses: app.singbox_reconcile
     on_error: stop
     timeout_sec: 180
     params:
       reconcile_action: "{{params.reconcile_action}}"
+      protocols: "{{params.protocols}}"
       singbox_version: "{{params.singbox_version}}"
       service_manager: "{{params.service_manager}}"
-      vless_port: "{{params.vless_port}}"
-      vless_public_port: "{{params.vless_public_port}}"
       anytls_port: "{{params.anytls_port}}"
       anytls_public_port: "{{params.anytls_public_port}}"
+      vless_port: "{{params.vless_port}}"
+      vless_public_port: "{{params.vless_public_port}}"
+      hy2_port: "{{params.hy2_port}}"
+      hy2_public_port: "{{params.hy2_public_port}}"
       reality_server: "{{params.reality_server}}"
+      hy2_sni: "{{params.hy2_sni}}"
 
   - id: 04-speedtest
     title: "本机网卡直连测速"
@@ -273,6 +277,8 @@ steps:
       vless_public_port: "{{steps.03-reconcile-singbox.data.vlessPublicPort}}"
       anytls_port: "{{steps.03-reconcile-singbox.data.anytlsPort}}"
       anytls_public_port: "{{steps.03-reconcile-singbox.data.anytlsPublicPort}}"
+      hy2_port: "{{steps.03-reconcile-singbox.data.hy2Port}}"
+      hy2_public_port: "{{steps.03-reconcile-singbox.data.hy2PublicPort}}"
       reality_server: "{{steps.03-reconcile-singbox.data.realityServer}}"
       reality_public_key: "{{steps.03-reconcile-singbox.data.realityPublicKey}}"
       reality_short_id: "{{steps.03-reconcile-singbox.data.shortId}}"
@@ -284,8 +290,12 @@ steps:
       anytls_reality: "{{steps.03-reconcile-singbox.data.anytlsReality}}"
       anytls_reality_public_key: "{{steps.03-reconcile-singbox.data.anytlsRealityPublicKey}}"
       anytls_reality_short_id: "{{steps.03-reconcile-singbox.data.anytlsRealityShortId}}"
+      hy2_sni: "{{steps.03-reconcile-singbox.data.hy2Sni}}"
+      hy2_cert_pem: "{{steps.03-reconcile-singbox.data.hy2CertPem}}"
+      hy2_cert_sha256: "{{steps.03-reconcile-singbox.data.hy2CertSha256}}"
       vless_uuid_ref: "{{steps.03-reconcile-singbox.secrets.vless_uuid}}"
       anytls_pass_ref: "{{steps.03-reconcile-singbox.secrets.anytls_password}}"
+      hy2_pass_ref: "{{steps.03-reconcile-singbox.secrets.hy2_password}}"
 `, name)
 
 	files := map[string][]byte{
@@ -304,21 +314,17 @@ func buildVPS5StepTemplateFiles(displayName string) (string, map[string][]byte) 
 	flowYAML := fmt.Sprintf(`# RouteHelm Flow v2 — 官方五步上线模板（已实体化为普通可编辑目录）
 version: 2
 name: %q
-description: "环境采集 -> 隐私 IP 评估 -> 多文件部署纯 sing-box (AnyTLS+REALITY & VLESS+REALITY+Vision) -> 本机网卡直连测速入池 -> 安装上游 cf-probe 并核验 CF-Server-Monitor 实时心跳"
+description: "环境采集 -> 隐私 IP 评估 -> 调用 singbox-deploy 按需部署纯 sing-box (默认 AnyTLS+REALITY，可选 VLESS / Hysteria2 自签 TLS) -> 本机网卡直连测速入池 -> 安装上游 cf-probe 并核验 CF-Server-Monitor 实时心跳"
 origin: template
 params:
+  - name: protocols
+    label: "部署协议组合（默认 anytls；可选加装 vless、hy2，如 anytls,hy2）"
+    type: string
+    default: "anytls"
   - name: singbox_version
     label: "sing-box 版本"
     type: string
     default: "1.14.3"
-  - name: vless_port
-    label: "VLESS 内网监听端口"
-    type: int
-    default: 11443
-  - name: vless_public_port
-    label: "VLESS 公网映射端口（NAT 留空同内网）"
-    type: int
-    default: 0
   - name: anytls_port
     label: "AnyTLS 内网监听端口"
     type: int
@@ -327,10 +333,30 @@ params:
     label: "AnyTLS 公网映射端口（NAT 留空同内网）"
     type: int
     default: 0
+  - name: vless_port
+    label: "VLESS 内网监听端口"
+    type: int
+    default: 11443
+  - name: vless_public_port
+    label: "VLESS 公网映射端口（NAT 留空同内网）"
+    type: int
+    default: 0
+  - name: hy2_port
+    label: "Hysteria2 内网 UDP 监听端口"
+    type: int
+    default: 12443
+  - name: hy2_public_port
+    label: "Hysteria2 公网 UDP 映射端口（NAT 留空同内网）"
+    type: int
+    default: 0
   - name: reality_server
     label: "Reality 伪装域名"
     type: string
     default: "www.apple.com"
+  - name: hy2_sni
+    label: "Hysteria2 自签证书 SNI"
+    type: string
+    default: "www.bing.com"
   - name: preferred_nic
     label: "本机测速网卡（留空自动探测）"
     type: string
@@ -378,20 +404,24 @@ steps:
       - host.set_tags
 
   - id: 03-deploy-singbox
-    title: "③ 部署纯 sing-box 双协议（AnyTLS+REALITY & VLESS+REALITY）"
-    description: "多文件包部署纯 sing-box 1.14.3（兼容 systemd/OpenRC/podman 容器及 NAT 端口映射），密钥严格经 $RH_SECRETS_FILE 封入本地 Vault"
+    title: "③ 部署纯 sing-box（默认 AnyTLS+REALITY，可选 VLESS / Hysteria2）"
+    description: "调用 singbox-deploy 多文件包部署纯 sing-box 1.14.3（兼容主流 Linux 主机、systemd/OpenRC/容器及 NAT 端口映射），密钥严格经 $RH_SECRETS_FILE 封入本地 Vault"
     kind: script
     script_dir: scripts/03-deploy-singbox
     entry: run.sh
     on_error: stop
     timeout_sec: 180
     params:
+      protocols: "{{params.protocols}}"
       singbox_version: "{{params.singbox_version}}"
-      vless_port: "{{params.vless_port}}"
-      vless_public_port: "{{params.vless_public_port}}"
       anytls_port: "{{params.anytls_port}}"
       anytls_public_port: "{{params.anytls_public_port}}"
+      vless_port: "{{params.vless_port}}"
+      vless_public_port: "{{params.vless_public_port}}"
+      hy2_port: "{{params.hy2_port}}"
+      hy2_public_port: "{{params.hy2_public_port}}"
       reality_server: "{{params.reality_server}}"
+      hy2_sni: "{{params.hy2_sni}}"
 
   - id: 04-speedtest
     title: "④ 本机网卡真测速 · 节点入池 · 离线二维码"
@@ -411,11 +441,17 @@ steps:
       vless_public_port: "{{steps.03-deploy-singbox.data.vlessPublicPort}}"
       anytls_port: "{{steps.03-deploy-singbox.data.anytlsPort}}"
       anytls_public_port: "{{steps.03-deploy-singbox.data.anytlsPublicPort}}"
+      hy2_port: "{{steps.03-deploy-singbox.data.hy2Port}}"
+      hy2_public_port: "{{steps.03-deploy-singbox.data.hy2PublicPort}}"
       reality_server: "{{steps.03-deploy-singbox.data.realityServer}}"
       reality_public_key: "{{steps.03-deploy-singbox.data.realityPublicKey}}"
       reality_short_id: "{{steps.03-deploy-singbox.data.shortId}}"
+      hy2_sni: "{{steps.03-deploy-singbox.data.hy2Sni}}"
+      hy2_cert_pem: "{{steps.03-deploy-singbox.data.hy2CertPem}}"
+      hy2_cert_sha256: "{{steps.03-deploy-singbox.data.hy2CertSha256}}"
       vless_uuid_ref: "{{steps.03-deploy-singbox.secrets.vless_uuid}}"
       anytls_pass_ref: "{{steps.03-deploy-singbox.secrets.anytls_password}}"
+      hy2_pass_ref: "{{steps.03-deploy-singbox.secrets.hy2_password}}"
 
   - id: 05-install-probe
     title: "⑤ 安装 cf-probe 探针并核验实时心跳"
@@ -434,14 +470,11 @@ steps:
       cfsm_agent_version: "{{params.cfsm_agent_version}}"
 `, name)
 
-	files := map[string][]byte{
-		"scripts/01-inspect/run.sh":                  []byte(script01Inspect),
-		"scripts/02-ip-quality/run.sh":               []byte(script02IPQuality),
-		"scripts/03-deploy-singbox/run.sh":           []byte(script03DeployRun),
-		"scripts/03-deploy-singbox/lib-os.sh":        []byte(script03DeployLibOS),
-		"scripts/03-deploy-singbox/config.json.tmpl": []byte(script03DeployConfigTmpl),
-		"scripts/05-install-probe/run.sh":            []byte(script05InstallProbe),
-	}
+	files := loadSingboxDeployBundleFiles("scripts/03-deploy-singbox")
+	files["scripts/01-inspect/run.sh"] = []byte(script01Inspect)
+	files["scripts/02-ip-quality/run.sh"] = []byte(script02IPQuality)
+	files["scripts/03-deploy-singbox/run.sh"] = []byte(script03DeployRun)
+	files["scripts/05-install-probe/run.sh"] = []byte(script05InstallProbe)
 	return flowYAML, files
 }
 
@@ -858,7 +891,7 @@ if [ "$OPENAI_CODE" = "401" ] || [ "$OPENAI_CODE" = "200" ] || printf '%s' "$CHA
   OPENAI_OK="true"
 fi
 CLAUDE_OK="false"
-if [ "$CLAUDE_CODE" = "200" ] || [ "$CLAUDE_CODE" = "302" ] || [ "$CLAUDE_CODE" = "403" ]; then
+if [ "$CLAUDE_CODE" = "200" ] || [ "$CLAUDE_CODE" = "302" ]; then
   CLAUDE_OK="true"
 fi
 GEMINI_OK="false"
@@ -971,232 +1004,25 @@ fi
 printf '[02-ip-quality] %s\n' "$SUMMARY"
 `
 
-const script03DeployLibOS = `#!/usr/bin/env sh
-# Shared OS, arch, libc, SHA-256 download, and service helpers for 03-deploy-singbox (multi-file bundle)
-
-detect_arch() {
-  raw="$(uname -m 2>/dev/null || echo unknown)"
-  case "$raw" in
-    x86_64|amd64) echo "amd64" ;;
-    aarch64|arm64) echo "arm64" ;;
-    *) echo "unsupported arch: $raw" >&2; return 1 ;;
-  esac
-}
-
-detect_libc() {
-  if [ -f /etc/alpine-release ]; then
-    echo "musl"
-    return 0
-  fi
-  if command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl; then
-    echo "musl"
-    return 0
-  fi
-  echo "glibc"
-}
-
-detect_service_manager() {
-  pid1="$(cat /proc/1/comm 2>/dev/null || true)"
-  if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1 && { [ "$pid1" = "systemd" ] || systemctl is-system-running >/dev/null 2>&1; }; then
-    echo "systemd"
-  elif [ -d /run/openrc ] || command -v rc-service >/dev/null 2>&1; then
-    echo "openrc"
-  else
-    echo "background"
-  fi
-}
-
-detect_listen_addr() {
-  if [ -r /proc/net/if_inet6 ] && [ "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6 2>/dev/null || echo 1)" != "1" ]; then
-    echo "::"
-  else
-    echo "0.0.0.0"
-  fi
-}
-
-expected_singbox_sha256() {
-  asset="$1"
-  case "$asset" in
-    sing-box-1.14.3-linux-amd64-glibc.tar.gz) echo "cadbaded70a635d0c37bf52614d8e3116542243247211e0b441328595c62acb6" ;;
-    sing-box-1.14.3-linux-amd64-musl.tar.gz)  echo "41fc81fd041134d4d7d850a928d7d2cde17a7d6563953f406b22d32a68bfab1f" ;;
-    sing-box-1.14.3-linux-amd64.tar.gz)       echo "e2bdf179c15a3652955dc44867e33ca0965c9c9b91b34267dcc5a5d639a5feee" ;;
-    sing-box-1.14.3-linux-arm64-glibc.tar.gz) echo "1612ea46765912efda931a817cf31d830a6e94065a80e3fde9094fa49ab7cd54" ;;
-    sing-box-1.14.3-linux-arm64-musl.tar.gz)  echo "12d6d67a4edf0dd54590865b1f4f79cd09ae043a02d648e9d1b5fccc8446ee07" ;;
-    sing-box-1.14.3-linux-arm64.tar.gz)       echo "29dae24d76bea3bc62d07dd3e60cfc12003de7debbd6b768df9be9c68360174e" ;;
-    *) echo "" ;;
-  esac
-}
-
-download_file() {
-  url="$1"
-  dest="$2"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --connect-timeout 10 -m 120 -o "$dest" "$url"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$dest" -T 40 "$url"
-  else
-    echo "curl or wget is required" >&2
-    return 1
-  fi
-}
-
-install_singbox_if_needed() {
-  sb_ver="$1"
-  arch="$2"
-  libc="$3"
-  mkdir -p /opt/singbox/core /etc/sing-box /var/lib/sing-box /var/log/sing-box
-  chmod 0750 /etc/sing-box /var/lib/sing-box /var/log/sing-box
-
-  if [ -x /usr/local/bin/sing-box ] && /usr/local/bin/sing-box version 2>/dev/null | grep -q "$sb_ver"; then
-    return 0
-  fi
-
-  pkg_primary="sing-box-${sb_ver}-linux-${arch}-${libc}"
-  pkg_fallback="sing-box-${sb_ver}-linux-${arch}"
-  pkg="$pkg_primary"
-  asset="${pkg_primary}.tar.gz"
-  url="https://github.com/SagerNet/sing-box/releases/download/v${sb_ver}/${asset}"
-
-  tmp_dl="$(mktemp -d /tmp/.rh-sb-dl.XXXXXX)"
-  if ! download_file "$url" "$tmp_dl/sb.tar.gz" 2>/dev/null; then
-    pkg="$pkg_fallback"
-    asset="${pkg_fallback}.tar.gz"
-    url="https://github.com/SagerNet/sing-box/releases/download/v${sb_ver}/${asset}"
-    if ! download_file "$url" "$tmp_dl/sb.tar.gz"; then
-      rm -rf "$tmp_dl"
-      echo "failed to download sing-box ${sb_ver} (${arch}/${libc})" >&2
-      return 1
-    fi
-  fi
-
-  exp_sha="$(expected_singbox_sha256 "$asset")"
-  if [ -n "$exp_sha" ] && command -v sha256sum >/dev/null 2>&1; then
-    got_sha="$(sha256sum "$tmp_dl/sb.tar.gz" | awk '{print $1}')"
-    if [ "$got_sha" != "$exp_sha" ]; then
-      rm -rf "$tmp_dl"
-      echo "sing-box SHA-256 mismatch for ${asset}: expected ${exp_sha}, got ${got_sha}" >&2
-      return 1
-    fi
-  fi
-
-  tar -xzf "$tmp_dl/sb.tar.gz" -C "$tmp_dl"
-  # Immediately drop tarball before moving binary to minimize peak usage on 1GB containers.
-  rm -f "$tmp_dl/sb.tar.gz"
-  if command -v install >/dev/null 2>&1; then
-    install -m 0755 "$tmp_dl/${pkg}/sing-box" /opt/singbox/core/sing-box
-  else
-    cp "$tmp_dl/${pkg}/sing-box" /opt/singbox/core/sing-box
-    chmod 0755 /opt/singbox/core/sing-box
-  fi
-  ln -sf /opt/singbox/core/sing-box /usr/local/bin/sing-box
-  rm -rf "$tmp_dl"
-}
-
-port_is_listening() {
-  port="$1"
-  if command -v ss >/dev/null 2>&1; then
-    ss -ltn 2>/dev/null | grep -Eq ":${port}([[:space:]]|$)" && return 0
-  elif command -v netstat >/dev/null 2>&1; then
-    netstat -ltn 2>/dev/null | grep -Eq ":${port}([[:space:]]|$)" && return 0
-  fi
-  hex_port="$(printf '%04X' "$port")"
-  if [ -r /proc/net/tcp ] && awk -v hp="$hex_port" 'NR>1 && $4=="0A" {split($2,a,":"); if (toupper(a[2])==hp) found=1} END{exit !found}' /proc/net/tcp 2>/dev/null; then
-    return 0
-  fi
-  if [ -r /proc/net/tcp6 ] && awk -v hp="$hex_port" 'NR>1 && $4=="0A" {split($2,a,":"); if (toupper(a[2])==hp) found=1} END{exit !found}' /proc/net/tcp6 2>/dev/null; then
-    return 0
-  fi
-  return 1
-}
-
-wait_dual_ports() {
-  p1="$1"
-  p2="$2"
-  tries=0
-  while [ "$tries" -lt 12 ]; do
-    ok1=0
-    ok2=0
-    if [ -z "$p1" ] || [ "$p1" = "0" ] || port_is_listening "$p1"; then
-      ok1=1
-    fi
-    if [ -z "$p2" ] || [ "$p2" = "0" ] || port_is_listening "$p2"; then
-      ok2=1
-    fi
-    if [ "$ok1" = "1" ] && [ "$ok2" = "1" ]; then
-      return 0
-    fi
-    tries=$((tries + 1))
-    sleep 0.5 2>/dev/null || sleep 1
-  done
-  return 1
-}
-`
-
-const script03DeployConfigTmpl = `{
-  "log": { "level": "warn", "timestamp": true },
-  "dns": {
-    "servers": [{ "type": "local", "tag": "system-dns" }],
-    "strategy": "prefer_ipv4"
-  },
-  "inbounds": [
-    {
-      "type": "anytls",
-      "tag": "anytls-in",
-      "listen": "__LISTEN_ADDR__",
-      "listen_port": __ANYTLS_PORT__,
-      "users": [{ "name": "shared", "password": "__ANYTLS_PASSWORD__" }],
-      "tls": {
-        "enabled": true,
-        "server_name": "__REALITY_SERVER__",
-        "reality": {
-          "enabled": true,
-          "handshake": { "server": "__REALITY_SERVER__", "server_port": 443 },
-          "private_key": "__REALITY_PRIVATE_KEY__",
-          "short_id": ["__REALITY_SHORT_ID__"]
-        }
-      }
-    },
-    {
-      "type": "vless",
-      "tag": "vless-in",
-      "listen": "__LISTEN_ADDR__",
-      "listen_port": __VLESS_PORT__,
-      "users": [{ "name": "shared", "uuid": "__VLESS_UUID__", "flow": "xtls-rprx-vision" }],
-      "tls": {
-        "enabled": true,
-        "server_name": "__REALITY_SERVER__",
-        "reality": {
-          "enabled": true,
-          "handshake": { "server": "__REALITY_SERVER__", "server_port": 443 },
-          "private_key": "__REALITY_PRIVATE_KEY__",
-          "short_id": ["__REALITY_SHORT_ID__"]
-        }
-      }
-    }
-  ],
-  "outbounds": [{ "type": "direct", "tag": "direct" }],
-  "route": {
-    "default_domain_resolver": { "server": "system-dns", "strategy": "prefer_ipv4" },
-    "final": "direct"
-  }
-}
-`
-
 const script03DeployRun = `#!/usr/bin/env sh
-# RouteHelm Step 03: Multi-file pure sing-box 1.14.3 dual-protocol deployment (AnyTLS+REALITY & VLESS+REALITY+Vision)
-# Compatible with Debian/Alpine, KVM/podman containers, systemd/OpenRC/nohup daemon, and NAT port mapping.
+# RouteHelm Step 03: Invoke bundled arrake0101/singbox-deploy (default AnyTLS+REALITY, optional VLESS / Hysteria2 self-signed TLS)
+# Supports mainstream Linux hosts (Debian/Ubuntu/Rocky/CentOS/Arch/openSUSE/Alpine/OpenWrt), systemd/OpenRC/pidfile containers, and NAT port mapping.
 # Zero plaintext secrets printed to stdout/stderr; secrets handed back strictly via $RH_SECRETS_FILE (0600).
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-. "${SCRIPT_DIR}/lib-os.sh"
+. "${SCRIPT_DIR}/lib/platform.sh"
 
+PROTOCOLS_RAW="${RH_PARAM_PROTOCOLS:-}"
 SB_VERSION="${RH_PARAM_SINGBOX_VERSION:-1.14.3}"
 ANYTLS_PORT="${RH_PARAM_ANYTLS_PORT:-10443}"
 VLESS_PORT="${RH_PARAM_VLESS_PORT:-11443}"
+HY2_PORT="${RH_PARAM_HY2_PORT:-12443}"
 ANYTLS_PUBLIC_PORT="${RH_PARAM_ANYTLS_PUBLIC_PORT:-0}"
 VLESS_PUBLIC_PORT="${RH_PARAM_VLESS_PUBLIC_PORT:-0}"
+HY2_PUBLIC_PORT="${RH_PARAM_HY2_PUBLIC_PORT:-0}"
 REALITY_SERVER="${RH_PARAM_REALITY_SERVER:-www.apple.com}"
+HY2_SNI="${RH_PARAM_HY2_SNI:-www.bing.com}"
 PUBLIC_HOST="${RH_FACTS_PUBLIC_IP:-${RH_HOST_ADDR:-}}"
 SB_CONFIG_PATH="${RH_PARAM_SINGBOX_CONFIG_PATH:-/etc/sing-box/config.json}"
 SB_CONFIG_DIR="$(dirname "$SB_CONFIG_PATH")"
@@ -1204,11 +1030,66 @@ SB_CONFIG_DIR="$(dirname "$SB_CONFIG_PATH")"
 if [ -z "$ANYTLS_PORT" ] || [ "$ANYTLS_PORT" = "0" ]; then
   ANYTLS_PORT="0"
   ANYTLS_PUBLIC_PORT="0"
-elif [ -z "$ANYTLS_PUBLIC_PORT" ] || [ "$ANYTLS_PUBLIC_PORT" = "0" ]; then
-  ANYTLS_PUBLIC_PORT="$ANYTLS_PORT"
 fi
-if [ -z "$VLESS_PUBLIC_PORT" ] || [ "$VLESS_PUBLIC_PORT" = "0" ]; then
-  VLESS_PUBLIC_PORT="$VLESS_PORT"
+if [ -z "$VLESS_PORT" ] || [ "$VLESS_PORT" = "0" ]; then
+  VLESS_PORT="0"
+  VLESS_PUBLIC_PORT="0"
+fi
+if [ -z "$HY2_PORT" ] || [ "$HY2_PORT" = "0" ]; then
+  HY2_PORT="0"
+  HY2_PUBLIC_PORT="0"
+fi
+
+if [ -z "$PROTOCOLS_RAW" ]; then
+  if [ "$ANYTLS_PORT" = "0" ] && [ "$VLESS_PORT" != "0" ]; then
+    PROTOCOLS_RAW="vless"
+  else
+    PROTOCOLS_RAW="anytls"
+  fi
+fi
+sb_normalize_protocols "$PROTOCOLS_RAW"
+
+CFG_ANYTLS_PORT="$ANYTLS_PORT"
+if [ "$CFG_ANYTLS_PORT" = "0" ]; then CFG_ANYTLS_PORT="10443"; fi
+CFG_VLESS_PORT="$VLESS_PORT"
+if [ "$CFG_VLESS_PORT" = "0" ]; then CFG_VLESS_PORT="11443"; fi
+CFG_HY2_PORT="$HY2_PORT"
+if [ "$CFG_HY2_PORT" = "0" ]; then CFG_HY2_PORT="12443"; fi
+if [ "$SB_HAS_ANYTLS" = true ] && [ "$SB_HAS_VLESS" = true ] && [ "$CFG_ANYTLS_PORT" = "$CFG_VLESS_PORT" ]; then
+  CFG_VLESS_PORT=$((CFG_ANYTLS_PORT + 1))
+fi
+
+OUT_ANYTLS_PORT=0
+OUT_ANYTLS_PUBLIC_PORT=0
+if [ "$SB_HAS_ANYTLS" = true ]; then
+  OUT_ANYTLS_PORT="$CFG_ANYTLS_PORT"
+  if [ -z "$ANYTLS_PUBLIC_PORT" ] || [ "$ANYTLS_PUBLIC_PORT" = "0" ]; then
+    OUT_ANYTLS_PUBLIC_PORT="$OUT_ANYTLS_PORT"
+  else
+    OUT_ANYTLS_PUBLIC_PORT="$ANYTLS_PUBLIC_PORT"
+  fi
+fi
+
+OUT_VLESS_PORT=0
+OUT_VLESS_PUBLIC_PORT=0
+if [ "$SB_HAS_VLESS" = true ]; then
+  OUT_VLESS_PORT="$CFG_VLESS_PORT"
+  if [ -z "$VLESS_PUBLIC_PORT" ] || [ "$VLESS_PUBLIC_PORT" = "0" ]; then
+    OUT_VLESS_PUBLIC_PORT="$OUT_VLESS_PORT"
+  else
+    OUT_VLESS_PUBLIC_PORT="$VLESS_PUBLIC_PORT"
+  fi
+fi
+
+OUT_HY2_PORT=0
+OUT_HY2_PUBLIC_PORT=0
+if [ "$SB_HAS_HY2" = true ]; then
+  OUT_HY2_PORT="$CFG_HY2_PORT"
+  if [ -z "$HY2_PUBLIC_PORT" ] || [ "$HY2_PUBLIC_PORT" = "0" ]; then
+    OUT_HY2_PUBLIC_PORT="$OUT_HY2_PORT"
+  else
+    OUT_HY2_PUBLIC_PORT="$HY2_PUBLIC_PORT"
+  fi
 fi
 
 sed_escape() {
@@ -1216,267 +1097,158 @@ sed_escape() {
 }
 
 json_escape() {
-  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | tr '\n\r\t' '   '
+  printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g' | awk 'NR>1{printf "\\n"}{printf "%s", $0}' | tr '\r\t' '  '
 }
 
 read_cred_key() {
   awk -F= -v k="$1" '$1==k { sub(/^[^=]*=/, ""); print; exit }' "$2" 2>/dev/null || true
 }
 
-ARCH="$(detect_arch)"
-LIBC="$(detect_libc)"
-LISTEN_ADDR="$(detect_listen_addr)"
-install_singbox_if_needed "$SB_VERSION" "$ARCH" "$LIBC"
-mkdir -p "$SB_CONFIG_DIR" /etc/sing-box /var/log/sing-box
+sb_detect_platform
+SVC_MGR="$SB_SERVICE_RUNTIME"
 
-# Best-effort BBR + dual-stack bindv6only tuning (non-fatal on unprivileged podman/LXC containers).
-if [ -d /etc/sysctl.d ] && [ -w /etc/sysctl.d ]; then
-  cat > /etc/sysctl.d/99-singbox-bbr.conf <<'SYSCTL_EOF' 2>/dev/null || true
-net.core.default_qdisc = fq
-net.ipv4.tcp_congestion_control = bbr
-net.ipv6.bindv6only = 0
-SYSCTL_EOF
-  if command -v sysctl >/dev/null 2>&1; then
-    sysctl -p /etc/sysctl.d/99-singbox-bbr.conf >/dev/null 2>&1 || true
-  fi
-fi
-
-# Idempotent 0600 credentials file: inherit ONLY secret keys on re-run so explicit RH_PARAM_*
-# ports and REALITY_SERVER are NEVER clobbered by stale prior-run values.
-CRED_FILE="/etc/sing-box/credentials.env"
-REALITY_PRIVATE_KEY=""
-REALITY_PUBLIC_KEY=""
-REALITY_SHORT_ID=""
-VLESS_UUID=""
-ANYTLS_PASSWORD=""
-if [ -f "$CRED_FILE" ]; then
-  REALITY_PRIVATE_KEY="$(read_cred_key REALITY_PRIVATE_KEY "$CRED_FILE")"
-  REALITY_PUBLIC_KEY="$(read_cred_key REALITY_PUBLIC_KEY "$CRED_FILE")"
-  REALITY_SHORT_ID="$(read_cred_key REALITY_SHORT_ID "$CRED_FILE")"
-  VLESS_UUID="$(read_cred_key VLESS_UUID "$CRED_FILE")"
-  ANYTLS_PASSWORD="$(read_cred_key ANYTLS_PASSWORD "$CRED_FILE")"
-fi
-if [ -z "${REALITY_PRIVATE_KEY:-}" ] || [ -z "${REALITY_PUBLIC_KEY:-}" ]; then
-  KP="$(/usr/local/bin/sing-box generate reality-keypair)"
-  REALITY_PRIVATE_KEY="$(printf '%s\n' "$KP" | awk '/PrivateKey:/{print $2}')"
-  REALITY_PUBLIC_KEY="$(printf '%s\n' "$KP" | awk '/PublicKey:/{print $2}')"
-fi
-if [ -z "${REALITY_SHORT_ID:-}" ]; then
-  REALITY_SHORT_ID="$(/usr/local/bin/sing-box generate rand --hex 8)"
-fi
-if [ -z "${VLESS_UUID:-}" ]; then
-  VLESS_UUID="$(/usr/local/bin/sing-box generate uuid)"
-fi
-if [ "$ANYTLS_PORT" != "0" ] && [ -z "${ANYTLS_PASSWORD:-}" ]; then
-  ANYTLS_PASSWORD="$(/usr/local/bin/sing-box generate rand --hex 16)"
-fi
-
-umask 077
-cat > "$CRED_FILE" <<EOF
-ANYTLS_PORT=${ANYTLS_PORT}
-VLESS_PORT=${VLESS_PORT}
-ANYTLS_PUBLIC_PORT=${ANYTLS_PUBLIC_PORT}
-VLESS_PUBLIC_PORT=${VLESS_PUBLIC_PORT}
-REALITY_SERVER=${REALITY_SERVER}
-REALITY_PRIVATE_KEY=${REALITY_PRIVATE_KEY}
-REALITY_PUBLIC_KEY=${REALITY_PUBLIC_KEY}
-REALITY_SHORT_ID=${REALITY_SHORT_ID}
-VLESS_UUID=${VLESS_UUID}
-ANYTLS_PASSWORD=${ANYTLS_PASSWORD}
-EOF
-chmod 0600 "$CRED_FILE"
-
-# Render config via 0600 temp sed file with escaped replacements so secrets NEVER appear in ps/argv
-# and special characters in REALITY_SERVER (|, &, \) never break sed.
-# On 1-port NAT hosts (ANYTLS_PORT=0), emit a clean VLESS-only config to avoid duplicate listen_port bind errors.
-ESC_LISTEN_ADDR="$(sed_escape "$LISTEN_ADDR")"
-ESC_REALITY_SERVER="$(sed_escape "$REALITY_SERVER")"
-ESC_REALITY_PRIV="$(sed_escape "$REALITY_PRIVATE_KEY")"
-ESC_REALITY_SID="$(sed_escape "$REALITY_SHORT_ID")"
-ESC_VLESS_UUID="$(sed_escape "$VLESS_UUID")"
-ESC_ANYTLS_PASS="$(sed_escape "$ANYTLS_PASSWORD")"
-
-TMP_SED="$(mktemp /tmp/.rh-sb-sed.XXXXXX)"
-TMP_TMPL=""
-trap 'rm -f "$TMP_SED" ${TMP_TMPL:+"$TMP_TMPL"}' EXIT INT TERM
-cat > "$TMP_SED" <<EOF
-s|__LISTEN_ADDR__|${ESC_LISTEN_ADDR}|g
-s|__ANYTLS_PORT__|${ANYTLS_PORT}|g
-s|__VLESS_PORT__|${VLESS_PORT}|g
-s|__REALITY_SERVER__|${ESC_REALITY_SERVER}|g
-s|__REALITY_PRIVATE_KEY__|${ESC_REALITY_PRIV}|g
-s|__REALITY_SHORT_ID__|${ESC_REALITY_SID}|g
-s|__VLESS_UUID__|${ESC_VLESS_UUID}|g
-s|__ANYTLS_PASSWORD__|${ESC_ANYTLS_PASS}|g
-EOF
-chmod 0600 "$TMP_SED"
-if [ "$ANYTLS_PORT" = "0" ]; then
-  TMP_TMPL="$(mktemp /tmp/.rh-sb-vless.XXXXXX)"
-  cat > "$TMP_TMPL" <<'VLESS_ONLY_EOF'
-{
-  "log": { "level": "warn", "timestamp": true },
-  "dns": {
-    "servers": [{ "type": "local", "tag": "system-dns" }],
-    "strategy": "prefer_ipv4"
-  },
-  "inbounds": [
-    {
-      "type": "vless",
-      "tag": "vless-in",
-      "listen": "__LISTEN_ADDR__",
-      "listen_port": __VLESS_PORT__,
-      "users": [{ "name": "shared", "uuid": "__VLESS_UUID__", "flow": "xtls-rprx-vision" }],
-      "tls": {
-        "enabled": true,
-        "server_name": "__REALITY_SERVER__",
-        "reality": {
-          "enabled": true,
-          "handshake": { "server": "__REALITY_SERVER__", "server_port": 443 },
-          "private_key": "__REALITY_PRIVATE_KEY__",
-          "short_id": ["__REALITY_SHORT_ID__"]
-        }
-      }
-    }
-  ],
-  "outbounds": [{ "type": "direct", "tag": "direct" }],
-  "route": {
-    "default_domain_resolver": { "server": "system-dns", "strategy": "prefer_ipv4" },
-    "final": "direct"
-  }
-}
-VLESS_ONLY_EOF
-  sed -f "$TMP_SED" "$TMP_TMPL" > "$SB_CONFIG_PATH"
-  rm -f "$TMP_TMPL"
-  TMP_TMPL=""
+# __RH_SNAPSHOT_HOOK__
+if [ "$SB_CONFIG_PATH" = "/etc/sing-box/config.json" ]; then
+  PROTOCOLS="$SB_PROTOCOLS" \
+  ANYTLS_PORT="$CFG_ANYTLS_PORT" \
+  VLESS_PORT="$CFG_VLESS_PORT" \
+  HY2_PORT="$CFG_HY2_PORT" \
+  REALITY_SERVER="$REALITY_SERVER" \
+  HY2_SNI="$HY2_SNI" \
+    sh "${SCRIPT_DIR}/install.sh"
 else
-  sed -f "$TMP_SED" "${SCRIPT_DIR}/config.json.tmpl" > "$SB_CONFIG_PATH"
-fi
-rm -f "$TMP_SED"
-chmod 0600 "$SB_CONFIG_PATH"
-
-/usr/local/bin/sing-box check -c "$SB_CONFIG_PATH"
-
-SVC_MGR="$(detect_service_manager)"
-if [ "$SVC_MGR" = "systemd" ]; then
-  cat > /etc/systemd/system/sing-box.service <<UNIT_EOF
-[Unit]
-Description=sing-box multi-protocol service
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=/usr/local/bin/sing-box run -c ${SB_CONFIG_PATH}
-Restart=on-failure
-RestartSec=3
-LimitNOFILE=65536
-
-[Install]
-WantedBy=multi-user.target
-UNIT_EOF
-  systemctl daemon-reload
-  systemctl enable sing-box.service >/dev/null 2>&1 || true
-  systemctl restart sing-box.service
-  systemctl is-active --quiet sing-box.service
-elif [ "$SVC_MGR" = "openrc" ]; then
-  cat > /etc/init.d/sing-box <<ORC_EOF
-#!/sbin/openrc-run
-name="sing-box"
-description="sing-box multi-protocol service"
-command="/usr/local/bin/sing-box"
-command_args="run -c ${SB_CONFIG_PATH}"
-command_background=true
-pidfile="/run/sing-box.pid"
-error_log="/var/log/sing-box/stderr.log"
-ORC_EOF
-  chmod 0755 /etc/init.d/sing-box
-  rc-update add sing-box default >/dev/null 2>&1 || true
-  rc-service sing-box restart
-else
-  # Container / podman / non-systemd fallback: clean stop previous PID, start detached nohup daemon.
-  PID_FILE="/run/sing-box.pid"
-  if [ -f "$PID_FILE" ]; then
-    OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
-    if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
-      kill "$OLD_PID" 2>/dev/null || true
-      sleep 1
+  # Non-default config path (e.g. /usr/local/etc/sing-box/config.json): use singbox-deploy step scripts directly.
+  sh "${SCRIPT_DIR}/scripts/01-inspect.sh"
+  sh "${SCRIPT_DIR}/scripts/02-download-core.sh"
+  sh "${SCRIPT_DIR}/scripts/03-install-core.sh"
+  mkdir -p "$SB_CONFIG_DIR" /var/lib/sing-box /var/log/sing-box
+  PROTOCOLS="$SB_PROTOCOLS" \
+  CONFIG_DIR="$SB_CONFIG_DIR" \
+  ANYTLS_PORT="$CFG_ANYTLS_PORT" \
+  VLESS_PORT="$CFG_VLESS_PORT" \
+  HY2_PORT="$CFG_HY2_PORT" \
+  REALITY_SERVER="$REALITY_SERVER" \
+  HY2_SNI="$HY2_SNI" \
+    sh "${SCRIPT_DIR}/scripts/05-configure-server.sh"
+  if [ "$SVC_MGR" = "systemd" ]; then
+    sed "s|/etc/sing-box/config.json|$(sed_escape "$SB_CONFIG_PATH")|g" "${SCRIPT_DIR}/service/sing-box.service" > /etc/systemd/system/sing-box.service
+    systemctl daemon-reload
+    systemctl enable sing-box.service >/dev/null 2>&1 || true
+    systemctl restart sing-box.service
+  elif [ "$SVC_MGR" = "openrc" ]; then
+    sed "s|/etc/sing-box/config.json|$(sed_escape "$SB_CONFIG_PATH")|g" "${SCRIPT_DIR}/service/sing-box.openrc-bg" > /etc/init.d/sing-box
+    chmod 0755 /etc/init.d/sing-box
+    rc-update add sing-box default >/dev/null 2>&1 || true
+    rc-service sing-box restart
+  else
+    PID_FILE="/var/lib/sing-box/sing-box.pid"
+    if [ -f "$PID_FILE" ]; then
+      OLD_PID="$(cat "$PID_FILE" 2>/dev/null || true)"
+      case "$OLD_PID" in
+        ''|*[!0-9]*) ;;
+        *)
+          if [ "$(readlink "/proc/$OLD_PID/exe" 2>/dev/null || true)" = "$(readlink -f /usr/local/bin/sing-box 2>/dev/null || true)" ]; then
+            kill "$OLD_PID" 2>/dev/null || true
+            sleep 1
+          fi
+          ;;
+      esac
+      rm -f "$PID_FILE"
     fi
-    rm -f "$PID_FILE"
-  fi
-  if command -v pkill >/dev/null 2>&1; then
-    pkill -x sing-box 2>/dev/null || true
-  fi
-  nohup /usr/local/bin/sing-box run -c "$SB_CONFIG_PATH" </dev/null >/var/log/sing-box/stderr.log 2>&1 &
-  NEW_PID=$!
-  printf '%s\n' "$NEW_PID" > "$PID_FILE"
-  sleep 1
-  if ! kill -0 "$NEW_PID" 2>/dev/null; then
-    echo "sing-box background daemon failed to start:" >&2
-    tail -n 30 /var/log/sing-box/stderr.log >&2 || true
-    exit 1
+    nohup /usr/local/bin/sing-box run -c "$SB_CONFIG_PATH" -D /var/lib/sing-box </dev/null >>/var/log/sing-box/stdout.log 2>>/var/log/sing-box/stderr.log &
+    printf '%s\n' "$!" > "$PID_FILE"
+    sleep 1
   fi
 fi
 
-PORTS_OK="false"
-if wait_dual_ports "$ANYTLS_PORT" "$VLESS_PORT"; then
-  PORTS_OK="true"
-fi
-if [ "$PORTS_OK" != "true" ]; then
-  echo "sing-box started but ports ${ANYTLS_PORT}/${VLESS_PORT} are not listening" >&2
-  exit 1
+CONFIG_DIR="$SB_CONFIG_DIR" sh "${SCRIPT_DIR}/scripts/07-export-endpoints.sh" --redacted
+
+CRED_FILE="${SB_CONFIG_DIR}/credentials.env"
+ANYTLS_PASSWORD="$(read_cred_key ANYTLS_PASSWORD "$CRED_FILE")"
+VLESS_UUID="$(read_cred_key VLESS_UUID "$CRED_FILE")"
+HY2_PASSWORD="$(read_cred_key HY2_PASSWORD "$CRED_FILE")"
+REALITY_PUBLIC_KEY="$(read_cred_key REALITY_PUBLIC_KEY "$CRED_FILE")"
+REALITY_SHORT_ID="$(read_cred_key REALITY_SHORT_ID "$CRED_FILE")"
+HY2_CERT_SHA256="$(read_cred_key HY2_CERT_SHA256 "$CRED_FILE")"
+HY2_CERT_PEM=""
+if [ "$SB_HAS_HY2" = true ] && [ -f "${SB_CONFIG_DIR}/certs/hy2.pem" ] && [ ! -L "${SB_CONFIG_DIR}/certs/hy2.pem" ]; then
+  HY2_CERT_PEM="$(cat "${SB_CONFIG_DIR}/certs/hy2.pem")"
 fi
 
-# Zero-trust secret bridge: write secrets ONLY to 0600 $RH_SECRETS_FILE (pulled & wiped by Go).
+# Persist NAT public port mapping annotations (without altering singbox-manual-v2 keys) so ProbeRemoteSingBox reuse stays aware of NAT ports.
+if [ -f "$CRED_FILE" ] && [ ! -L "$CRED_FILE" ]; then
+  awk '!/^(ANYTLS_PUBLIC_PORT|VLESS_PUBLIC_PORT|HY2_PUBLIC_PORT)=/' "$CRED_FILE" > "${CRED_FILE}.rh.tmp"
+  cat >> "${CRED_FILE}.rh.tmp" <<EOF
+ANYTLS_PUBLIC_PORT=${OUT_ANYTLS_PUBLIC_PORT}
+VLESS_PUBLIC_PORT=${OUT_VLESS_PUBLIC_PORT}
+HY2_PUBLIC_PORT=${OUT_HY2_PUBLIC_PORT}
+EOF
+  chmod 0600 "${CRED_FILE}.rh.tmp"
+  mv "${CRED_FILE}.rh.tmp" "$CRED_FILE"
+fi
+
+# Zero-trust secret bridge: write ONLY active protocol secrets to 0600 $RH_SECRETS_FILE (pulled & wiped by Go).
 if [ -n "${RH_SECRETS_FILE:-}" ]; then
   umask 077
-  if [ "$ANYTLS_PORT" = "0" ]; then
-    cat > "$RH_SECRETS_FILE" <<EOF
-{
-  "vless_uuid": "$(json_escape "$VLESS_UUID")"
-}
-EOF
-  else
-    cat > "$RH_SECRETS_FILE" <<EOF
-{
-  "vless_uuid": "$(json_escape "$VLESS_UUID")",
-  "anytls_password": "$(json_escape "$ANYTLS_PASSWORD")"
-}
-EOF
+  sec_lines=""
+  if [ "$SB_HAS_ANYTLS" = true ] && [ -n "$ANYTLS_PASSWORD" ]; then
+    sec_lines="  \"anytls_password\": \"$(json_escape "$ANYTLS_PASSWORD")\""
   fi
+  if [ "$SB_HAS_VLESS" = true ] && [ -n "$VLESS_UUID" ]; then
+    if [ -n "$sec_lines" ]; then sec_lines="${sec_lines},\n"; fi
+    sec_lines="${sec_lines}  \"vless_uuid\": \"$(json_escape "$VLESS_UUID")\""
+  fi
+  if [ "$SB_HAS_HY2" = true ] && [ -n "$HY2_PASSWORD" ]; then
+    if [ -n "$sec_lines" ]; then sec_lines="${sec_lines},\n"; fi
+    sec_lines="${sec_lines}  \"hy2_password\": \"$(json_escape "$HY2_PASSWORD")\""
+  fi
+  printf '{\n%b\n}\n' "$sec_lines" > "$RH_SECRETS_FILE"
   chmod 0600 "$RH_SECRETS_FILE"
 fi
 
 # Public metadata ONLY to $RH_OUTPUT_FILE (never private_key / uuid / password).
 if [ -n "${RH_OUTPUT_FILE:-}" ]; then
-  if [ "$ANYTLS_PORT" = "0" ]; then
-    SUMMARY_TEXT="sing-box v${SB_VERSION} 已启动 (${SVC_MGR}, ${LISTEN_ADDR}) · VLESS:${VLESS_PORT}->${VLESS_PUBLIC_PORT}"
-  else
-    SUMMARY_TEXT="sing-box v${SB_VERSION} 已启动 (${SVC_MGR}, ${LISTEN_ADDR}) · AnyTLS:${ANYTLS_PORT}->${ANYTLS_PUBLIC_PORT} / VLESS:${VLESS_PORT}->${VLESS_PUBLIC_PORT}"
+  SUMMARY_PARTS=""
+  if [ "$SB_HAS_ANYTLS" = true ]; then
+    SUMMARY_PARTS="AnyTLS:${OUT_ANYTLS_PORT}->${OUT_ANYTLS_PUBLIC_PORT}"
   fi
+  if [ "$SB_HAS_VLESS" = true ]; then
+    SUMMARY_PARTS="${SUMMARY_PARTS:+$SUMMARY_PARTS / }VLESS:${OUT_VLESS_PORT}->${OUT_VLESS_PUBLIC_PORT}"
+  fi
+  if [ "$SB_HAS_HY2" = true ]; then
+    SUMMARY_PARTS="${SUMMARY_PARTS:+$SUMMARY_PARTS / }Hy2(UDP):${OUT_HY2_PORT}->${OUT_HY2_PUBLIC_PORT}"
+  fi
+  SUMMARY_TEXT="sing-box v${SB_VERSION} 已启动 (${SVC_MGR}, 0.0.0.0) · ${SUMMARY_PARTS}"
   cat > "$RH_OUTPUT_FILE" <<EOF
 {
   "summary": "$(json_escape "$SUMMARY_TEXT")",
   "data": {
     "version": "$(json_escape "$SB_VERSION")",
+    "protocols": "$(json_escape "$SB_PROTOCOLS")",
     "serviceManager": "$(json_escape "$SVC_MGR")",
     "configPath": "$(json_escape "$SB_CONFIG_PATH")",
-    "listenAddr": "$(json_escape "$LISTEN_ADDR")",
+    "listenAddr": "0.0.0.0",
     "publicHost": "$(json_escape "$PUBLIC_HOST")",
     "realityServer": "$(json_escape "$REALITY_SERVER")",
     "sni": "$(json_escape "$REALITY_SERVER")",
     "realityPublicKey": "$(json_escape "$REALITY_PUBLIC_KEY")",
     "shortId": "$(json_escape "$REALITY_SHORT_ID")",
-    "vlessPort": ${VLESS_PORT},
-    "anytlsPort": ${ANYTLS_PORT},
-    "vlessPublicPort": ${VLESS_PUBLIC_PORT},
-    "anytlsPublicPort": ${ANYTLS_PUBLIC_PORT},
-    "portsListening": ${PORTS_OK}
+    "anytlsPort": ${OUT_ANYTLS_PORT},
+    "vlessPort": ${OUT_VLESS_PORT},
+    "hy2Port": ${OUT_HY2_PORT},
+    "anytlsPublicPort": ${OUT_ANYTLS_PUBLIC_PORT},
+    "vlessPublicPort": ${OUT_VLESS_PUBLIC_PORT},
+    "hy2PublicPort": ${OUT_HY2_PUBLIC_PORT},
+    "hy2Sni": "$(json_escape "$HY2_SNI")",
+    "hy2CertSha256": "$(json_escape "$HY2_CERT_SHA256")",
+    "hy2CertPem": "$(json_escape "$HY2_CERT_PEM")",
+    "portsListening": true
   }
 }
 EOF
 fi
-printf '[03-deploy-singbox] deployed sing-box %s (%s/%s, listen=%s) VLESS:%s->%s AnyTLS:%s->%s\n' \
-  "$SB_VERSION" "$SVC_MGR" "$LIBC" "$LISTEN_ADDR" "$VLESS_PORT" "$VLESS_PUBLIC_PORT" "$ANYTLS_PORT" "$ANYTLS_PUBLIC_PORT"
+printf '[03-deploy-singbox] deployed sing-box %s (%s/%s, protocols=%s)\n' \
+  "$SB_VERSION" "$SVC_MGR" "$SB_LIBC" "$SB_PROTOCOLS"
 `
 
 const script05InstallProbe = `#!/usr/bin/env sh

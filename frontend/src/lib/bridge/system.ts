@@ -102,7 +102,7 @@ export const ShellApi = {
     const baseItems: PaletteItem[] = isZh
       ? [
           { id: 'nav-hosts', group: 'navigation', title: '主机管理工作台', subtitle: '切换至主机列表、SSH 终端与 SFTP 文件区', action: 'route:hosts' },
-          { id: 'nav-agent', group: 'navigation', title: 'AI 运维台', subtitle: '全屏对话运维、凭据自动加密封存与标准化上线执行', action: 'route:agent' },
+          { id: 'nav-agent', group: 'navigation', title: '对话', subtitle: '全屏对话运维、凭据自动加密封存与标准化上线执行', action: 'route:agent' },
           { id: 'act-add-host', group: 'action', title: '添加主机', subtitle: '打开表单手动添加或连接新主机', action: 'action:add-host' },
           { id: 'nav-workflows', group: 'navigation', title: '自动化流程', subtitle: '打开内置标准化运行手册与步骤编排执行', action: 'route:workflows' },
           { id: 'nav-subscriptions', group: 'navigation', title: '节点与订阅', subtitle: '管理代理节点池、外部订阅源、分级分流规则与静态发布交付', action: 'route:subscriptions' },
@@ -121,7 +121,7 @@ export const ShellApi = {
         ]
       : [
           { id: 'nav-hosts', group: 'navigation', title: 'Hosts Workbench', subtitle: 'Switch to hosts list, SSH terminal & SFTP workspace', action: 'route:hosts' },
-          { id: 'nav-agent', group: 'navigation', title: 'AI Ops', subtitle: 'Full-stage conversational ops, sealed credentials & runbook execution', action: 'route:agent' },
+          { id: 'nav-agent', group: 'navigation', title: 'Chat', subtitle: 'Full-stage conversational ops, sealed credentials & runbook execution', action: 'route:agent' },
           { id: 'act-add-host', group: 'action', title: 'Add Host', subtitle: 'Open form to add and connect a new host', action: 'action:add-host' },
           { id: 'nav-workflows', group: 'navigation', title: 'Flow Runbooks', subtitle: 'Open built-in runbook templates and step-by-step execution', action: 'route:workflows' },
           { id: 'nav-subscriptions', group: 'navigation', title: 'Nodes & Subscriptions', subtitle: 'Manage proxy node pool, external sources, tiered routing & static publishing', action: 'route:subscriptions' },

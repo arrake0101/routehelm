@@ -736,7 +736,9 @@ func buildMihomoProxy(n ProxyNode, tag, detourTag string, secrets map[string]str
 			if sni := strFromAny(pub["sni"]); sni != "" {
 				p["sni"] = sni
 			}
-			if ins, _ := pub["insecure"].(bool); ins {
+			if certSha := strings.TrimSpace(strFromAny(pub["certSha256"])); certSha != "" {
+				p["fingerprint"] = certSha
+			} else if ins, _ := pub["insecure"].(bool); ins || strings.TrimSpace(strFromAny(pub["certPem"])) != "" {
 				p["skip-cert-verify"] = true
 			}
 			if obfs := strFromAny(pub["obfs"]); obfs != "" {

@@ -124,9 +124,10 @@ export interface HITLState {
      * "L0" | "L1" | "L2"
      */
     "riskTier"?: string;
+    "riskReason"?: string;
 
     /**
-     * true ONLY for single-host L1 in smart mode
+     * true for eligible single-host/local L1 HITL cards
      */
     "canGrantSessionHost"?: boolean;
     "command"?: string;
@@ -450,9 +451,10 @@ export interface UIMessagePart {
      * "L0" | "L1" | "L2"
      */
     "riskTier"?: string;
+    "riskReason"?: string;
 
     /**
-     * true ONLY for single-host L1 in smart mode
+     * true for eligible single-host/local L1 HITL cards
      */
     "canGrantSessionHost"?: boolean;
 
