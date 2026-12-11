@@ -41,6 +41,7 @@ export {
 export type {
     AddHostInput,
     AddHostResult,
+    BootstrapCronSession,
     BootstrapState,
     ConnectorScopeCheck,
     CreateFlowRequest,

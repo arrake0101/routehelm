@@ -22,6 +22,9 @@ import * as store$0 from "../store/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as updater$0 from "../updater/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as vault$0 from "../vault/models.js";
 
 export interface AddHostInput {
     "id"?: string;
@@ -66,13 +69,28 @@ export interface AddHostResult {
     "probeError"?: string;
 }
 
+export interface BootstrapCronSession {
+    "scheduleId": string;
+    "slug": string;
+    "name": string;
+    "cronExpr": string;
+    "kind": string;
+}
+
 export interface BootstrapState {
     "settings": config$0.Settings;
     "effectiveLocale": string;
-    "catalog": { [_ in string]?: string } | null;
+    "catalog"?: { [_ in string]?: string } | null;
     "locales": i18n$0.LocaleInfo[] | null;
     "recentLogs": LogEntry[] | null;
     "themePresets": config$0.ThemePreset[] | null;
+    "credentials": vault$0.CredentialMeta[] | null;
+    "unreadCronCount": number;
+    "cronSessions": BootstrapCronSession[] | null;
+    "updaterStatus"?: updater$0.StatusDTO | null;
+    "setupInbox"?: SetupInboxStatus | null;
+    "proxyStatus"?: ProxyRuntimeStatusDTO | null;
+    "monitorSnapshot"?: probe$0.MonitorSnapshotDTO | null;
     "homeDir": string;
     "dataDir": string;
     "cacheDir": string;

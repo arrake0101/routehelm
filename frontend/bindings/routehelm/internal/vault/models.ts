@@ -45,8 +45,8 @@ export interface AirlockHit {
  * AirlockResult holds dual views of an inbound user prompt:
  *   - DisplayText: secrets masked as "••••••••" for UI chat bubbles & SQLite persistence (zero plaintext on disk)
  *   - LLMText:     secrets replaced with deterministic session-scoped Option B semantic placeholders
- *                  ("{{SSH_PASSWORD_1}}", "{{SSH_PRIVATE_KEY_1}}", "{{SECRET_TOKEN_1}}") so the LLM can pass
- *                  them directly to whitelisted vps_create_host / vps_update_host without ever seeing plaintext
+ *     ("{{SSH_PASSWORD_1}}", "{{SSH_PRIVATE_KEY_1}}", "{{SECRET_TOKEN_1}}") so the LLM can pass
+ *     them directly to whitelisted vps_create_host / vps_update_host without ever seeing plaintext
  *   - Hits:        non-sensitive metadata for pre-send composer preview & suspicious-span confirmation
  */
 export interface AirlockResult {
