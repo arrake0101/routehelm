@@ -1651,14 +1651,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setQuitWaiting(false);
           setGuardModalOpen(false);
           setGuardError('');
-          if (detectRuntimeMode() === 'wails') {
-            try {
-              const rt = await import('@wailsio/runtime');
-              await rt.Window.Close();
-            } catch {
-              // ignore outside Wails
-            }
-          }
+          // Same reasoning as handleRequestClose: quit the app, not just the
+          // window, or the process lingers headless behind the tray.
+          await ShellApi.quitApp();
         }
       } catch (e) {
         if (!active) return;
@@ -1891,10 +1886,9 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
           setQuitWaiting(false);
           await UpdaterApi.createSnapshot('force_quit');
           setGuardModalOpen(false);
-          if (detectRuntimeMode() === 'wails') {
-            const rt = await import('@wailsio/runtime');
-            await rt.Window.Close();
-          }
+          // Quit the entire app so the staged update can hand over; a bare
+          // window close would leave the process alive and never apply.
+          await ShellApi.quitApp();
         }
       }
     } catch (e) {
@@ -1972,19 +1966,18 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         await ShellApi.minimizeToTray();
         return;
       }
-      const guard = await ShellApi.canQuit();
-      if (!guard.allowed) {
-        setGuardStatus(guard);
-        setGuardError('');
-        setGuardModalOpen(true);
-        return;
-      }
-      if (detectRuntimeMode() === 'wails') {
-        const rt = await import('@wailsio/runtime');
-        await rt.Window.Close();
-      }
-    } catch {
-      // ignore close guard / Wails runtime errors outside desktop shell
+      // Route the close button through QuitApp (which runs the active-task
+      // guard server-side and emits shell:quit_blocked when blocked) instead of
+      // rt.Window.Close(): the window manager sets DisableQuitOnLastWindowClosed
+      // =true for the tray popover, so closing only the window would leave a
+      // headless process running — which reads to the user as "the close button
+      // does nothing".
+      await ShellApi.quitApp();
+    } catch (e) {
+      // Do NOT swallow: a silent failure here is indistinguishable from a frozen
+      // window, which is exactly how the "clicking close does nothing" symptom
+      // presents. Surface it through the shell error banner instead.
+      setShellError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
