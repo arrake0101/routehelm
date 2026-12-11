@@ -1,4 +1,4 @@
-import type { AgentExportResult, AgentHITLState, AgentSession, AgentSessionCategory, AgentSessionDetail, AirlockHit, AirlockPreviewResult, CapabilityMeta, MagpieStatus, ModelsDevCatalog, MultiHostExecMode, MultiHostFailPolicy, MultiHostHostStatus, OpenSetupSessionInput, OpenSetupSessionResult, ResolveSecretInputPayload, SecretPromptState, SendMessageAck, SendMessageInput, UIMessage, UIMessagePart } from '../agent-types';
+import type { AgentExportResult, AgentHITLState, AgentSession, AgentSessionCategory, AgentSessionDetail, AirlockHit, AirlockPreviewResult, CapabilityMeta, MagpieStatus, ModelsDevCatalog, MultiHostExecMode, MultiHostFailPolicy, MultiHostHostStatus, OpenSetupSessionInput, OpenSetupSessionResult, ProviderModelProbeInput, ProviderModelProbeResult, ResolveSecretInputPayload, SecretPromptState, SendMessageAck, SendMessageInput, UIMessage, UIMessagePart } from '../agent-types';
 import type { AgentSessionUpdatedPayload, PreviewPromptAirlockOptions } from './types';
 import { detectRuntimeMode, callBackend, standalone, emitStandalone, scrubStandalone, LogsApi } from './shared';
 import { buildStandaloneSetupInbox } from './setup-helpers';
@@ -300,6 +300,23 @@ export const AgentApi = {
     };
     emitStandalone('agent:providers', { catalog: standalone.agentCatalog });
     return standalone.agentCatalog;
+  },
+
+  async probeProviderModels(input: ProviderModelProbeInput): Promise<ProviderModelProbeResult> {
+    if (detectRuntimeMode() !== 'standalone') {
+      return callBackend<ProviderModelProbeResult>('AgentService.ProbeProviderModels', input, [input]);
+    }
+    // Standalone preview: no network access by design.
+    return {
+      ok: false,
+      endpoint: input.endpoint,
+      modelsUrl: input.endpoint.replace(/\/+$/, '') + '/models',
+      models: [],
+      latencyMs: 0,
+      authUsed: 'none',
+      error: 'standalone preview: no live probe',
+      hint: 'standalone_preview',
+    };
   },
 
   async listCatalogProviders(): Promise<ModelsDevCatalog> {

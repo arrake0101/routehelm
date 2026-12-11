@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -189,6 +190,19 @@ func (a *AgentService) SyncModelsDev() agent.ModelsDevCatalog {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return a.deps.Agent.SyncModelsDev(ctx)
+}
+
+// ProbeProviderModels checks a provider endpoint + optional API key against
+// GET {base}/models and returns the live model list. Used by the settings form
+// so users never have to hand-type a comma-separated model list again.
+func (a *AgentService) ProbeProviderModels(in agent.ProviderModelProbeInput) agent.ProviderModelProbeResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	res := a.deps.Agent.ProbeProviderModels(ctx, in)
+	if res.Error != "" && a.deps != nil {
+		res.Error = a.deps.scrubErr(errors.New(res.Error)).Error()
+	}
+	return res
 }
 
 func (a *AgentService) ListCatalogProviders() agent.ModelsDevCatalog {

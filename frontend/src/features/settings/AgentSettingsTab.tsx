@@ -1,4 +1,5 @@
 import {
+  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronUpIcon,
   CpuIcon,
@@ -6,6 +7,7 @@ import {
   PencilIcon,
   PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
   TerminalSquareIcon,
   Trash2Icon,
   XIcon,
@@ -35,8 +37,11 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  Tabs,
+  TabsList,
+  TabsTab,
 } from '@/components/ui';
-import type { MagpieStatus, ModelsDevCatalog } from '@/lib/agent-types';
+import type { MagpieStatus, ModelsDevCatalog, ProviderModelProbeResult } from '@/lib/agent-types';
 import { AgentApi, VaultApi } from '@/lib/bridge';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 import {
@@ -124,6 +129,13 @@ export function AgentSettingsTab({
   const [provModels, setProvModels] = useState('claude-sonnet-4');
   const [provApiKey, setProvApiKey] = useState('');
   const [provError, setProvError] = useState('');
+  const [probingModels, setProbingModels] = useState(false);
+  const [probeResult, setProbeResult] = useState<ProviderModelProbeResult | null>(null);
+  const [probeError, setProbeError] = useState('');
+
+  // Sub-tab grouping keeps the (large) settings surface scannable instead of
+  // stacking providers + routing + catalog + policy + 13 capabilities on one page.
+  const [subTab, setSubTab] = useState<'providers' | 'runtime' | 'catalog' | 'advanced'>('providers');
 
   // Delete provider confirm state
   const [deleteProviderId, setDeleteProviderId] = useState<string | null>(null);
@@ -217,10 +229,14 @@ export function AgentSettingsTab({
   const closeProviderForm = () => {
     setShowAddProvider(false);
     setEditingProviderId(null);
+    setProbeResult(null);
+    setProbeError('');
     setProvApiKey('');
   };
 
   const openEditProvider = (id: string, p: ProviderConfig) => {
+    setProbeResult(null);
+    setProbeError('');
     setEditingProviderId(id);
     setProvId(id);
     setProvKind(p.kind);
@@ -296,6 +312,57 @@ export function AgentSettingsTab({
       setProvError(e instanceof Error ? e.message : String(e));
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleProbeModels = async () => {
+    if (probingModels) return;
+    setProbeError('');
+    setProbeResult(null);
+    const ep = provEndpoint.trim();
+    if (!ep) {
+      setProbeError(t('core.agent.settings.probeModelsNoEndpoint'));
+      return;
+    }
+    setProbingModels(true);
+    try {
+      // Uses the transient key typed above if present; otherwise falls back to the
+      // stored vault ref (edit mode) so a saved provider can be re-probed without
+      // retyping the secret.
+      const input = {
+        endpoint: ep,
+        kind: provKind,
+        ...(provApiKey.trim() ? { apiKey: provApiKey.trim() } : {}),
+        ...(!provApiKey.trim() && editingProviderId
+          ? { secretRef: settings.agent.providers[editingProviderId]?.secretRef || '' }
+          : {}),
+      };
+      const res = await AgentApi.probeProviderModels(input);
+      setProbeResult(res);
+      if (res.ok && res.models.length > 0) {
+        setProvModels(res.models.join(', '));
+      }
+    } catch (e) {
+      setProbeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingModels(false);
+    }
+  };
+
+  const probeHintText = (hint?: string): string => {
+    switch (hint) {
+      case 'auth_rejected':
+        return t('core.agent.settings.probeModelsHintAuth');
+      case 'models_endpoint_not_found':
+        return t('core.agent.settings.probeModelsHint404');
+      case 'ssrf_blocked':
+        return t('core.agent.settings.probeModelsHintSsrf');
+      case 'network_error':
+        return t('core.agent.settings.probeModelsHintNet');
+      case 'malformed_response':
+        return t('core.agent.settings.probeModelsHintBad');
+      default:
+        return '';
     }
   };
 
@@ -419,7 +486,27 @@ export function AgentSettingsTab({
 
   return (
     <div className="flex flex-col gap-3 p-4" data-testid="agent-settings-tab">
-      {/* 1. Magpie Discovery + models.dev Catalog */}
+      {/* Sub-tab navigation: the settings surface is too large for one scroll page. */}
+      <Tabs value={subTab} onValueChange={(v) => v && setSubTab(v as typeof subTab)}>
+        <TabsList variant="segmented" aria-label={t('core.agent.settings.subtab.providers')}>
+          <TabsTab value="providers" variant="segmented" data-testid="agent-subtab-providers">
+            {t('core.agent.settings.subtab.providers')}
+          </TabsTab>
+          <TabsTab value="runtime" variant="segmented" data-testid="agent-subtab-runtime">
+            {t('core.agent.settings.subtab.runtime')}
+          </TabsTab>
+          <TabsTab value="catalog" variant="segmented" data-testid="agent-subtab-catalog">
+            {t('core.agent.settings.subtab.catalog')}
+          </TabsTab>
+          <TabsTab value="advanced" variant="segmented" data-testid="agent-subtab-advanced">
+            {t('core.agent.settings.subtab.advanced')}
+          </TabsTab>
+        </TabsList>
+      </Tabs>
+
+      {/* === Providers sub-tab: Magpie discovery + provider table + routing === */}
+      <div className="flex flex-col gap-3" hidden={subTab !== 'providers'} data-testid="agent-pane-providers">
+      {/* 1. Magpie Discovery + Provider Table + Routing */}
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center gap-2">
@@ -660,6 +747,23 @@ export function AgentSettingsTab({
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={probingModels || savingProvider}
+                  aria-label={t('core.agent.settings.probeModelsBtn')}
+                  data-testid="agent-provider-probe-btn"
+                  onClick={() => void handleProbeModels()}
+                >
+                  {probingModels ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <SearchIcon className="h-3.5 w-3.5" />
+                  )}
+                  {probingModels
+                    ? t('core.agent.settings.probeModelsBusy')
+                    : t('core.agent.settings.probeModelsBtn')}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
                   disabled={savingProvider}
                   onClick={closeProviderForm}
                 >
@@ -677,6 +781,134 @@ export function AgentSettingsTab({
                   {t('core.agent.settings.saveProviderHitl')}
                 </Button>
               </div>
+
+              <div className="text-[11px] text-[var(--rh-text-muted)]" data-testid="agent-probe-key-hint">
+                {t('core.agent.settings.probeModelsUseKey')}
+              </div>
+
+              {probeError && (
+                <Alert variant="danger" data-testid="agent-probe-error">
+                  <span className="min-w-0 flex-1">{probeError}</span>
+                </Alert>
+              )}
+
+              {probeResult && (
+                <div
+                  className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2.5"
+                  data-testid="agent-probe-result"
+                  data-ok={probeResult.ok ? 'true' : 'false'}
+                >
+                  {probeResult.ok ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--rh-text-secondary)]">
+                        <CheckCircle2Icon className="h-3.5 w-3.5 text-[var(--rh-success)]" />
+                        <span data-testid="agent-probe-summary">
+                          {t('core.agent.settings.probeModelsOk', {
+                            count: String(probeResult.models.length),
+                            latency: String(probeResult.latencyMs),
+                          })}
+                        </span>
+                        <Badge variant="neutral" className="mono text-[10px]">
+                          {probeResult.authUsed}
+                        </Badge>
+                        <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
+                          {stripCjkInMono(probeResult.modelsUrl)}
+                        </span>
+                      </div>
+                      {probeResult.models.length > 0 ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              data-testid="agent-probe-select-all"
+                              onClick={() => setProvModels(probeResult.models.join(', '))}
+                            >
+                              {t('core.agent.settings.probeModelsPickAll')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              data-testid="agent-probe-clear"
+                              onClick={() => setProvModels('')}
+                            >
+                              {t('core.agent.settings.probeModelsClear')}
+                            </Button>
+                            <span className="text-[10.5px] text-[var(--rh-text-muted)]">
+                              {t('core.agent.settings.probeModelsSelected', {
+                                count: String(
+                                  provModels
+                                    .split(',')
+                                    .map((v) => v.trim())
+                                    .filter(Boolean).length,
+                                ),
+                                total: String(probeResult.models.length),
+                              })}
+                            </span>
+                          </div>
+                          <div
+                            className="flex max-h-[160px] flex-wrap content-start gap-1 overflow-y-auto"
+                            data-testid="agent-probe-model-chips"
+                          >
+                            {probeResult.models.map((m) => {
+                              const selected = provModels
+                                .split(',')
+                                .map((v) => v.trim())
+                                .filter(Boolean)
+                                .includes(m);
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  data-testid={`agent-probe-model-${m}`}
+                                  data-selected={selected ? 'true' : 'false'}
+                                  className={`mono cursor-pointer rounded-[var(--rh-radius-sm)] border px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                                    selected
+                                      ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-text-primary)]'
+                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-primary-border)]'
+                                  }`}
+                                  onClick={() => {
+                                    const current = provModels
+                                      .split(',')
+                                      .map((v) => v.trim())
+                                      .filter(Boolean);
+                                    const next = selected
+                                      ? current.filter((v) => v !== m)
+                                      : [...current, m];
+                                    setProvModels(next.join(', '));
+                                  }}
+                                >
+                                  {stripCjkInMono(m)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </>
+                      ) : (
+                        <div
+                          className="text-[11px] text-[var(--rh-text-muted)]"
+                          data-testid="agent-probe-empty"
+                        >
+                          {t('core.agent.settings.probeModelsEmpty')}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="flex flex-col gap-1 text-[11.5px]" data-testid="agent-probe-failure">
+                      <span className="text-[var(--rh-danger)]">
+                        {t('core.agent.settings.probeModelsFailed', {
+                          error: probeResult.error || 'unknown',
+                        })}
+                      </span>
+                      {probeHintText(probeResult.hint) && (
+                        <span className="text-[var(--rh-text-secondary)]">
+                          {probeHintText(probeResult.hint)}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -764,128 +996,13 @@ export function AgentSettingsTab({
             </div>
           </div>
 
-          {/* Searchable, Collapsible models.dev Catalog Preview */}
-          {catalog && (() => {
-            const hasCatalogSearch = catalogSearch.trim().length > 0;
-            const totalFiltered = filteredCatalogProviders.length;
-            const canToggleCatalog = !hasCatalogSearch && totalFiltered > CATALOG_COLLAPSED_LIMIT;
-            const visibleCatalogProviders =
-              hasCatalogSearch || catalogExpanded
-                ? filteredCatalogProviders
-                : filteredCatalogProviders.slice(0, CATALOG_COLLAPSED_LIMIT);
-            const hiddenCatalogCount = Math.max(0, totalFiltered - CATALOG_COLLAPSED_LIMIT);
-            const useBoundedScrollBox =
-              (catalogExpanded && totalFiltered > CATALOG_COLLAPSED_LIMIT) ||
-              (hasCatalogSearch && totalFiltered > 0);
-            const catalogSourceKey = `core.agent.settings.catalogSource.${(catalog.source || '').trim().toLowerCase()}`;
-            const catalogSourceResolved = t(catalogSourceKey);
-            const catalogSourceText =
-              catalogSourceResolved === catalogSourceKey ? catalog.source : catalogSourceResolved;
-
-            return (
-              <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span
-                    className="text-[11.5px] font-medium text-[var(--rh-text-secondary)]"
-                    data-testid="agent-modelsdev-summary"
-                  >
-                    {t('core.agent.settings.catalogSummary', {
-                      source: catalogSourceText,
-                      providers: catalog.providerCount,
-                      models: catalog.modelCount,
-                    })}
-                  </span>
-                  <Input
-                    aria-label={t('core.agent.settings.filterCatalog')}
-                    data-testid="agent-modelsdev-filter-input"
-                    placeholder="opencode-go, deepseek..."
-                    value={catalogSearch}
-                    onChange={(e) => setCatalogSearch(e.target.value)}
-                    className="h-7 w-full max-w-[240px] text-[11.5px]"
-                  />
-                </div>
-
-                {visibleCatalogProviders.length === 0 ? (
-                  <div
-                    className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-3 py-3 text-center text-[11.5px] text-[var(--rh-text-muted)]"
-                    data-testid="agent-modelsdev-empty"
-                  >
-                    {t('core.agent.settings.catalogNoMatches')}
-                  </div>
-                ) : (
-                  <div
-                    className={
-                      useBoundedScrollBox
-                        ? 'flex max-h-[220px] flex-wrap content-start gap-1.5 overflow-y-auto rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 p-2'
-                        : 'flex flex-wrap gap-1.5'
-                    }
-                    data-testid="agent-modelsdev-provider-chips"
-                    data-expanded={catalogExpanded ? 'true' : 'false'}
-                  >
-                    {visibleCatalogProviders.map((cp) => (
-                      <button
-                        key={cp.id}
-                        type="button"
-                        aria-label={`${t('core.agent.settings.useCatalogProvider')} ${cp.id}`}
-                        data-testid={`agent-catalog-provider-${cp.id}`}
-                        className="flex cursor-pointer items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px] transition-colors hover:border-[var(--rh-primary-border)] hover:bg-[var(--rh-bg-elevated)]"
-                        onClick={() => {
-                          setEditingProviderId(null);
-                          setProvId(cp.id);
-                          setProvKind(
-                            cp.id === 'opencode-go' || cp.id === 'ollama-cloud'
-                              ? cp.id
-                              : cp.id === 'anthropic'
-                                ? 'anthropic-compat'
-                                : 'openai-compat',
-                          );
-                          setProvEndpoint(cp.api || 'https://api.openai.com/v1');
-                          setProvModels(cp.models.map((m) => m.id).join(', '));
-                          setProvApiKey('');
-                          setShowAddProvider(true);
-                        }}
-                      >
-                        <span className="mono font-medium text-[var(--rh-text-primary)]">{stripCjkInMono(cp.id)}</span>
-                        <Badge variant="neutral" className="mono text-[10px]">
-                          {cp.models.length}
-                        </Badge>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {canToggleCatalog && (
-                  <div className="flex items-center justify-start">
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      aria-expanded={catalogExpanded}
-                      data-testid="agent-modelsdev-toggle-btn"
-                      onClick={() => setCatalogExpanded((v) => !v)}
-                      className="h-6 gap-1 px-2 text-[11px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
-                    >
-                      {catalogExpanded ? (
-                        <>
-                          <ChevronUpIcon className="h-3.5 w-3.5 shrink-0" />
-                          <span>{t('core.agent.settings.catalogCollapse')}</span>
-                        </>
-                      ) : (
-                        <>
-                          <ChevronDownIcon className="h-3.5 w-3.5 shrink-0" />
-                          <span>
-                            {t('core.agent.settings.catalogShowMore', { count: hiddenCatalogCount })}
-                          </span>
-                        </>
-                      )}
-                    </Button>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
         </CardContent>
       </Card>
 
+      </div>
+
+      {/* === Runtime sub-tab: autonomy + tool loop + capabilities === */}
+      <div className="flex flex-col gap-3" hidden={subTab !== 'runtime'} data-testid="agent-pane-runtime">
       {/* 2. Autonomy & Tool Loop Limit */}
       <Card>
         <CardHeader>
@@ -1078,6 +1195,142 @@ export function AgentSettingsTab({
         </CardContent>
       </Card>
 
+      </div>
+
+
+      {/* === Model Catalog sub-tab: models.dev reference browser === */}
+      <div className="flex flex-col gap-3" hidden={subTab !== 'catalog'} data-testid="agent-pane-catalog">
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('core.agent.settings.subtab.catalog')}</CardTitle>
+        </CardHeader>
+        <CardContent className="flex flex-col gap-3">
+          {/* Searchable, Collapsible models.dev Catalog Preview */}
+          {catalog && (() => {
+            const hasCatalogSearch = catalogSearch.trim().length > 0;
+            const totalFiltered = filteredCatalogProviders.length;
+            const canToggleCatalog = !hasCatalogSearch && totalFiltered > CATALOG_COLLAPSED_LIMIT;
+            const visibleCatalogProviders =
+              hasCatalogSearch || catalogExpanded
+                ? filteredCatalogProviders
+                : filteredCatalogProviders.slice(0, CATALOG_COLLAPSED_LIMIT);
+            const hiddenCatalogCount = Math.max(0, totalFiltered - CATALOG_COLLAPSED_LIMIT);
+            const useBoundedScrollBox =
+              (catalogExpanded && totalFiltered > CATALOG_COLLAPSED_LIMIT) ||
+              (hasCatalogSearch && totalFiltered > 0);
+            const catalogSourceKey = `core.agent.settings.catalogSource.${(catalog.source || '').trim().toLowerCase()}`;
+            const catalogSourceResolved = t(catalogSourceKey);
+            const catalogSourceText =
+              catalogSourceResolved === catalogSourceKey ? catalog.source : catalogSourceResolved;
+
+            return (
+              <div className="flex flex-col gap-2 border-t border-[var(--rh-border-subtle)] pt-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="text-[11.5px] font-medium text-[var(--rh-text-secondary)]"
+                    data-testid="agent-modelsdev-summary"
+                  >
+                    {t('core.agent.settings.catalogSummary', {
+                      source: catalogSourceText,
+                      providers: catalog.providerCount,
+                      models: catalog.modelCount,
+                    })}
+                  </span>
+                  <Input
+                    aria-label={t('core.agent.settings.filterCatalog')}
+                    data-testid="agent-modelsdev-filter-input"
+                    placeholder="opencode-go, deepseek..."
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    className="h-7 w-full max-w-[240px] text-[11.5px]"
+                  />
+                </div>
+
+                {visibleCatalogProviders.length === 0 ? (
+                  <div
+                    className="rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-3 py-3 text-center text-[11.5px] text-[var(--rh-text-muted)]"
+                    data-testid="agent-modelsdev-empty"
+                  >
+                    {t('core.agent.settings.catalogNoMatches')}
+                  </div>
+                ) : (
+                  <div
+                    className={
+                      useBoundedScrollBox
+                        ? 'flex max-h-[220px] flex-wrap content-start gap-1.5 overflow-y-auto rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/45 p-2'
+                        : 'flex flex-wrap gap-1.5'
+                    }
+                    data-testid="agent-modelsdev-provider-chips"
+                    data-expanded={catalogExpanded ? 'true' : 'false'}
+                  >
+                    {visibleCatalogProviders.map((cp) => (
+                      <button
+                        key={cp.id}
+                        type="button"
+                        aria-label={`${t('core.agent.settings.useCatalogProvider')} ${cp.id}`}
+                        data-testid={`agent-catalog-provider-${cp.id}`}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 text-[11px] transition-colors hover:border-[var(--rh-primary-border)] hover:bg-[var(--rh-bg-elevated)]"
+                        onClick={() => {
+                          setEditingProviderId(null);
+                          setProvId(cp.id);
+                          setProvKind(
+                            cp.id === 'opencode-go' || cp.id === 'ollama-cloud'
+                              ? cp.id
+                              : cp.id === 'anthropic'
+                                ? 'anthropic-compat'
+                                : 'openai-compat',
+                          );
+                          setProvEndpoint(cp.api || 'https://api.openai.com/v1');
+                          setProvModels(cp.models.map((m) => m.id).join(', '));
+                          setProvApiKey('');
+                          setShowAddProvider(true);
+                        }}
+                      >
+                        <span className="mono font-medium text-[var(--rh-text-primary)]">{stripCjkInMono(cp.id)}</span>
+                        <Badge variant="neutral" className="mono text-[10px]">
+                          {cp.models.length}
+                        </Badge>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {canToggleCatalog && (
+                  <div className="flex items-center justify-start">
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      aria-expanded={catalogExpanded}
+                      data-testid="agent-modelsdev-toggle-btn"
+                      onClick={() => setCatalogExpanded((v) => !v)}
+                      className="h-6 gap-1 px-2 text-[11px] text-[var(--rh-text-secondary)] hover:text-[var(--rh-text-primary)]"
+                    >
+                      {catalogExpanded ? (
+                        <>
+                          <ChevronUpIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>{t('core.agent.settings.catalogCollapse')}</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDownIcon className="h-3.5 w-3.5 shrink-0" />
+                          <span>
+                            {t('core.agent.settings.catalogShowMore', { count: hiddenCatalogCount })}
+                          </span>
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
+        </CardContent>
+      </Card>
+      </div>
+
+      {/* === Advanced sub-tab: external CLI placeholder (future) === */}
+      <div className="flex flex-col gap-3" hidden={subTab !== 'advanced'} data-testid="agent-pane-advanced">
       {/* 4. External CLI v2 Planned Placeholder */}
       <Card data-testid="agent-external-cli-card">
         <CardHeader>
@@ -1093,6 +1346,7 @@ export function AgentSettingsTab({
           </p>
         </CardContent>
       </Card>
+      </div>
 
       <ConfirmDialog
         open={Boolean(deleteProviderId)}
