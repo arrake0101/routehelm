@@ -405,17 +405,17 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetLocalPanelInfo: %v", err)
 	}
-	if !strings.HasPrefix(info.BaseURL, "http://127.0.0.1:") || info.ActiveThemeID != "official-default" || len(info.BundledThemes) != 15 {
+	if !strings.HasPrefix(info.BaseURL, "http://127.0.0.1:") || info.ActiveThemeID != "sao" || info.ThemeSource != "bundled" || len(info.BundledThemes) != 1 || info.BundledThemes[0] != "sao" {
 		t.Fatalf("unexpected LocalPanelInfo: %+v", info)
 	}
 
 	rpcInfo := callRPC(t, srv.URL, "ProbeService.GetLocalPanelInfo", map[string]any{}, http.StatusOK)
 	rpcInfoMap, _ := rpcInfo["result"].(map[string]any)
-	if rpcInfoMap["baseUrl"] != info.BaseURL || rpcInfoMap["activeThemeId"] != "official-default" {
+	if rpcInfoMap["baseUrl"] != info.BaseURL || rpcInfoMap["activeThemeId"] != "sao" {
 		t.Fatalf("unexpected RPC GetLocalPanelInfo: %+v", rpcInfoMap)
 	}
 
-	reqBody, _ := json.Marshal(map[string]any{"themeId": "luminaplus"})
+	reqBody, _ := json.Marshal(map[string]any{"themeId": "sao"})
 	rpcReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/rpc/ProbeService.SetLocalCFSMTheme", bytes.NewReader(reqBody))
 	rpcReq.Header.Set("Content-Type", "application/json")
 	rpcReq.Header.Set("Authorization", "Bearer "+tok)
@@ -436,7 +436,7 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 	if err := json.NewDecoder(rpcResp.Body).Decode(&rpcSetDoc); err != nil {
 		t.Fatalf("decode SetLocalCFSMTheme RPC: %v", err)
 	}
-	if !rpcSetDoc.Result.Applied || rpcSetDoc.Result.Info.ActiveThemeID != "luminaplus" || rpcSetDoc.Result.Info.ThemeSource != "bundled" {
+	if !rpcSetDoc.Result.Applied || rpcSetDoc.Result.Info.ActiveThemeID != "sao" || rpcSetDoc.Result.Info.ThemeSource != "bundled" {
 		t.Fatalf("unexpected SetLocalCFSMTheme RPC result: %+v", rpcSetDoc.Result)
 	}
 
@@ -465,11 +465,11 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 	if err := json.NewDecoder(getResp.Body).Decode(&restInfoDoc); err != nil {
 		t.Fatalf("decode GET /api/probe/local-panel: %v", err)
 	}
-	if restInfoDoc.Result.ActiveThemeID != "luminaplus" {
-		t.Fatalf("expected activeThemeId=luminaplus, got %+v", restInfoDoc.Result)
+	if restInfoDoc.Result.ActiveThemeID != "sao" {
+		t.Fatalf("expected activeThemeId=sao, got %+v", restInfoDoc.Result)
 	}
 
-	postBody, _ := json.Marshal(map[string]any{"themeId": "crt"})
+	postBody, _ := json.Marshal(map[string]any{"themeId": "sync"})
 	postReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/probe/local-panel/theme", bytes.NewReader(postBody))
 	postReq.Header.Set("Content-Type", "application/json")
 	postReq.Header.Set("Authorization", "Bearer "+tok)
@@ -487,10 +487,10 @@ func TestProbeService_LocalCFSMPanel_RPC_And_RESTBridge(t *testing.T) {
 	if err := json.NewDecoder(postResp.Body).Decode(&restSetDoc); err != nil {
 		t.Fatalf("decode POST /api/probe/local-panel/theme: %v", err)
 	}
-	if !restSetDoc.Result.Applied || restSetDoc.Result.Info.ActiveThemeID != "crt" {
+	if !restSetDoc.Result.Applied || restSetDoc.Result.Info.ActiveThemeID != "sao" || restSetDoc.Result.Info.ConfiguredTheme != "sync" {
 		t.Fatalf("unexpected REST SetLocalCFSMTheme result: %+v", restSetDoc.Result)
 	}
-	if got := deps.Config.Get().ProbeHub.DashboardTheme; got != "crt" {
-		t.Fatalf("expected persisted probeHub.dashboardTheme=crt, got %q", got)
+	if got := deps.Config.Get().ProbeHub.DashboardTheme; got != "sync" {
+		t.Fatalf("expected persisted probeHub.dashboardTheme=sync, got %q", got)
 	}
 }

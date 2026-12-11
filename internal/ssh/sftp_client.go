@@ -9,16 +9,18 @@ import (
 	"io/fs"
 	"os"
 	"path"
-	"regexp"
+
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
 	"github.com/pkg/sftp"
 	gossh "golang.org/x/crypto/ssh"
+	"routehelm/internal/lazyre"
 )
 
 const DefaultTextPreviewMaxBytes int64 = 512 * 1024
@@ -61,7 +63,7 @@ type SFTPProgress struct {
 
 var (
 	sftpTransferSeq atomic.Uint64
-	reChmodOctal    = regexp.MustCompile(`^0?[0-7]{3}$`)
+	reChmodOctal    = lazyre.Regexp{Pattern: `^0?[0-7]{3}$`}
 )
 
 func nextSFTPTransferID(direction string) string {
@@ -371,6 +373,103 @@ func (m *Manager) SaveTextFile(ctx context.Context, hostID, remotePath, content 
 	}, nil
 }
 
+type sftpCtxErr struct{ err error }
+
+func (e sftpCtxErr) Error() string { return e.err.Error() }
+func (e sftpCtxErr) Unwrap() error { return e.err }
+
+type sftpReadErr struct{ err error }
+
+func (e sftpReadErr) Error() string { return e.err.Error() }
+func (e sftpReadErr) Unwrap() error { return e.err }
+
+type sftpLocalWriteErr struct{ err error }
+
+func (e sftpLocalWriteErr) Error() string { return e.err.Error() }
+func (e sftpLocalWriteErr) Unwrap() error { return e.err }
+
+type ctxProgressReader struct {
+	ctx      context.Context
+	r        io.Reader
+	total    int64
+	written  atomic.Int64
+	mu       sync.Mutex
+	lastEmit time.Time
+	onChunk  func(sent, total int64, shouldEmit bool)
+}
+
+func (pr *ctxProgressReader) Size() int64 {
+	if pr.total > 0 {
+		return pr.total
+	}
+	switch r := pr.r.(type) {
+	case interface{ Len() int }:
+		return int64(r.Len())
+	case interface{ Size() int64 }:
+		return r.Size()
+	}
+	if pr.total < 0 {
+		return -1
+	}
+	return -1
+}
+
+func (pr *ctxProgressReader) Read(p []byte) (int, error) {
+	if err := pr.ctx.Err(); err != nil {
+		return 0, sftpCtxErr{err: err}
+	}
+	n, err := pr.r.Read(p)
+	if n > 0 {
+		sent := pr.written.Add(int64(n))
+		pr.mu.Lock()
+		shouldEmit := pr.lastEmit.IsZero() || time.Since(pr.lastEmit) >= 100*time.Millisecond
+		if shouldEmit {
+			pr.lastEmit = time.Now()
+		}
+		pr.mu.Unlock()
+		if pr.onChunk != nil {
+			pr.onChunk(sent, pr.total, shouldEmit)
+		}
+	}
+	if err != nil && err != io.EOF {
+		return n, sftpReadErr{err: err}
+	}
+	return n, err
+}
+
+type ctxProgressWriter struct {
+	ctx      context.Context
+	w        io.Writer
+	total    int64
+	copied   atomic.Int64
+	mu       sync.Mutex
+	lastEmit time.Time
+	onChunk  func(copied, total int64, shouldEmit bool)
+}
+
+func (pw *ctxProgressWriter) Write(p []byte) (int, error) {
+	if err := pw.ctx.Err(); err != nil {
+		return 0, sftpCtxErr{err: err}
+	}
+	wn, werr := pw.w.Write(p)
+	if wn > 0 {
+		copied := pw.copied.Add(int64(wn))
+		if werr == nil && pw.onChunk != nil {
+			pw.mu.Lock()
+			shouldEmit := pw.lastEmit.IsZero() || time.Since(pw.lastEmit) >= 100*time.Millisecond
+			if shouldEmit {
+				pw.lastEmit = time.Now()
+			}
+			pw.mu.Unlock()
+			pw.onChunk(copied, pw.total, shouldEmit)
+		}
+	}
+	if werr != nil {
+		return wn, sftpLocalWriteErr{err: werr}
+	}
+	return wn, nil
+}
+
 func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Reader, total int64, onProgress func(int64, int64)) error {
 	clean, err := CleanRemotePath(remotePath)
 	if err != nil {
@@ -394,7 +493,6 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 		return m.wrapSFTPError(hostID, client, "sftp upload open", clean, err)
 	}
 
-	buf := make([]byte, 32*1024)
 	transferID := nextSFTPTransferID("upload")
 	fileName := path.Base(clean)
 	var written int64
@@ -412,43 +510,25 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 			Error:      m.scrub(e.Error()),
 		})
 	}
-	var lastEmit time.Time
-	for {
-		if err := ctx.Err(); err != nil {
-			_ = dst.Close()
-			wrapped := m.wrapSFTPError(hostID, client, "sftp upload", clean, err)
-			emitErr(wrapped)
-			return wrapped
-		}
-		n, rerr := r.Read(buf)
-		if n > 0 {
-			wn, werr := dst.Write(buf[:n])
-			written += int64(wn)
-			if werr != nil {
-				_ = dst.Close()
-				wrapped := m.wrapSFTPError(hostID, client, "sftp upload write", clean, werr)
-				m.emit("sftp:progress", SFTPProgress{
-					TransferID: transferID,
-					HostID:     hostID,
-					Direction:  "upload",
-					RemotePath: clean,
-					FileName:   fileName,
-					BytesSent:  written,
-					TotalBytes: total,
-					Percent:    sftpProgressPercent(written, total, false),
-					Done:       true,
-					Error:      m.scrub(wrapped.Error()),
-				})
-				return wrapped
-			}
+	if err := ctx.Err(); err != nil {
+		_ = dst.Close()
+		wrapped := m.wrapSFTPError(hostID, client, "sftp upload", clean, err)
+		emitErr(wrapped)
+		return wrapped
+	}
+
+	pr := &ctxProgressReader{
+		ctx:   ctx,
+		r:     r,
+		total: total,
+		onChunk: func(sent, tot int64, shouldEmit bool) {
 			if onProgress != nil {
-				onProgress(written, total)
+				onProgress(sent, tot)
 			}
-			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
-				lastEmit = time.Now()
-				effTotal := total
-				if effTotal < written {
-					effTotal = written
+			if shouldEmit {
+				effTotal := tot
+				if effTotal < sent {
+					effTotal = sent
 				}
 				m.emit("sftp:progress", SFTPProgress{
 					TransferID: transferID,
@@ -456,31 +536,33 @@ func (m *Manager) Upload(ctx context.Context, hostID, remotePath string, r io.Re
 					Direction:  "upload",
 					RemotePath: clean,
 					FileName:   fileName,
-					BytesSent:  written,
+					BytesSent:  sent,
 					TotalBytes: effTotal,
-					Percent:    sftpProgressPercent(written, effTotal, false),
+					Percent:    sftpProgressPercent(sent, effTotal, false),
 					Done:       false,
 				})
 			}
-		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			_ = dst.Close()
-			wrapped := m.wrapSFTPError(hostID, client, "sftp upload read", clean, rerr)
-			m.emit("sftp:progress", SFTPProgress{
-				TransferID: transferID,
-				HostID:     hostID,
-				Direction:  "upload",
-				RemotePath: clean,
-				FileName:   fileName,
-				BytesSent:  written,
-				TotalBytes: total,
-				Percent:    sftpProgressPercent(written, total, false),
-				Done:       true,
-				Error:      m.scrub(wrapped.Error()),
-			})
+		},
+	}
+
+	n, copyErr := dst.ReadFrom(pr)
+	written = n
+	if copyErr != nil {
+		_ = dst.Close()
+		var ce sftpCtxErr
+		var re sftpReadErr
+		switch {
+		case errors.As(copyErr, &ce):
+			wrapped := m.wrapSFTPError(hostID, client, "sftp upload", clean, ce.err)
+			emitErr(wrapped)
+			return wrapped
+		case errors.As(copyErr, &re):
+			wrapped := m.wrapSFTPError(hostID, client, "sftp upload read", clean, re.err)
+			emitErr(wrapped)
+			return wrapped
+		default:
+			wrapped := m.wrapSFTPError(hostID, client, "sftp upload write", clean, copyErr)
+			emitErr(wrapped)
 			return wrapped
 		}
 	}
@@ -686,11 +768,9 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 		}
 	}()
 
-	buf := make([]byte, 32*1024)
 	transferID := nextSFTPTransferID("download")
 	fileName := path.Base(clean)
 	var copied int64
-	var lastEmit time.Time
 	emitDownloadErr := func(e error) {
 		m.emit("sftp:progress", SFTPProgress{
 			TransferID: transferID,
@@ -705,43 +785,54 @@ func (m *Manager) DownloadToFile(ctx context.Context, hostID, remotePath, localD
 			Error:      m.scrub(e.Error()),
 		})
 	}
-	for {
-		if err := ctx.Err(); err != nil {
-			wrapped := m.wrapSFTPError(hostID, client, "sftp download", clean, err)
-			emitDownloadErr(wrapped)
-			return wrapped
-		}
-		n, rerr := src.Read(buf)
-		if n > 0 {
-			wn, werr := dst.Write(buf[:n])
-			copied += int64(wn)
-			if werr != nil {
-				emitDownloadErr(werr)
-				return werr
-			}
+	if err := ctx.Err(); err != nil {
+		wrapped := m.wrapSFTPError(hostID, client, "sftp download", clean, err)
+		emitDownloadErr(wrapped)
+		return wrapped
+	}
+
+	pw := &ctxProgressWriter{
+		ctx:   ctx,
+		w:     dst,
+		total: total,
+		onChunk: func(doneBytes, tot int64, shouldEmit bool) {
 			if onProgress != nil {
-				onProgress(copied, total)
+				onProgress(doneBytes, tot)
 			}
-			if lastEmit.IsZero() || time.Since(lastEmit) >= 100*time.Millisecond {
-				lastEmit = time.Now()
+			if shouldEmit {
 				m.emit("sftp:progress", SFTPProgress{
 					TransferID: transferID,
 					HostID:     hostID,
 					Direction:  "download",
 					RemotePath: clean,
 					FileName:   fileName,
-					BytesSent:  copied,
-					TotalBytes: total,
-					Percent:    sftpProgressPercent(copied, total, false),
+					BytesSent:  doneBytes,
+					TotalBytes: tot,
+					Percent:    sftpProgressPercent(doneBytes, tot, false),
 					Done:       false,
 				})
 			}
+		},
+	}
+
+	n, copyErr := src.WriteTo(pw)
+	copied = n
+	if copyErr != nil {
+		if c := pw.copied.Load(); c > copied {
+			copied = c
 		}
-		if rerr == io.EOF {
-			break
-		}
-		if rerr != nil {
-			wrapped := m.wrapSFTPError(hostID, client, "sftp download read", clean, rerr)
+		var ce sftpCtxErr
+		var we sftpLocalWriteErr
+		switch {
+		case errors.As(copyErr, &ce):
+			wrapped := m.wrapSFTPError(hostID, client, "sftp download", clean, ce.err)
+			emitDownloadErr(wrapped)
+			return wrapped
+		case errors.As(copyErr, &we):
+			emitDownloadErr(we.err)
+			return we.err
+		default:
+			wrapped := m.wrapSFTPError(hostID, client, "sftp download read", clean, copyErr)
 			emitDownloadErr(wrapped)
 			return wrapped
 		}

@@ -12,13 +12,15 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
+	"sort"
+
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/proxyservice"
 )
 
@@ -111,46 +113,48 @@ type StartOptions struct {
 
 // ManagerConfig injects dependencies into Manager.
 type ManagerConfig struct {
-	DataDir            string
-	CacheDir           string
-	CompileFunc        func(ctx context.Context, req CompileRequest) (CompileResult, error)
-	ResolveKernelFunc  func(customPath string) KernelInfo
-	ScrubFunc          func(string) string
-	EmitFunc           func(event string, data any)
-	SysProxyBackend    SysProxyBackend
-	GuardSpawner       GuardSpawner
-	EnrichNodesFunc    func(groups []ProxyGroupDTO) []ProxyGroupDTO
-	SidecarCommandFunc func(ctx context.Context, binPath, configPath string) *exec.Cmd
-	CoreServiceClient  CoreServiceClient
-	EnsureWintunFunc   func(ctx context.Context, targetDir, mirrorURL string) error
-	IsElevatedFunc     func() bool
-	PollInterval       time.Duration
-	ReadyTimeout       time.Duration
-	EmitThrottle       time.Duration
+	DataDir               string
+	CacheDir              string
+	CompileFunc           func(ctx context.Context, req CompileRequest) (CompileResult, error)
+	ResolveKernelFunc     func(customPath string) KernelInfo
+	FastResolveKernelFunc func(customPath string) KernelInfo
+	ScrubFunc             func(string) string
+	EmitFunc              func(event string, data any)
+	SysProxyBackend       SysProxyBackend
+	GuardSpawner          GuardSpawner
+	EnrichNodesFunc       func(groups []ProxyGroupDTO) []ProxyGroupDTO
+	SidecarCommandFunc    func(ctx context.Context, binPath, configPath string) *exec.Cmd
+	CoreServiceClient     CoreServiceClient
+	EnsureWintunFunc      func(ctx context.Context, targetDir, mirrorURL string) error
+	IsElevatedFunc        func() bool
+	PollInterval          time.Duration
+	ReadyTimeout          time.Duration
+	EmitThrottle          time.Duration
 }
 
 // Manager orchestrates the sing-box Sidecar lifecycle, Clash API client,
 // system proxy controller, log/connection buffers, and external profiles.
 type Manager struct {
-	dataDir           string
-	cacheDir          string
-	compileFn         func(ctx context.Context, req CompileRequest) (CompileResult, error)
-	resolveKernelFn   func(customPath string) KernelInfo
-	scrubFn           func(string) string
-	emitFn            func(event string, data any)
-	enrichNodesFn     func(groups []ProxyGroupDTO) []ProxyGroupDTO
-	sidecarCmdFn      func(ctx context.Context, binPath, configPath string) *exec.Cmd
-	coreService       CoreServiceClient
-	ensureWintunFn    func(ctx context.Context, targetDir, mirrorURL string) error
-	isElevatedFn      func() bool
-	pollInterval      time.Duration
-	readyTimeout      time.Duration
-	emitThrottle      time.Duration
-	sysProxy          *SysProxyController
-	profilesMu        sync.Mutex
-	opMu              sync.Mutex
-	windowHidden      atomic.Bool
-	wakePollCh        chan struct{}
+	dataDir         string
+	cacheDir        string
+	compileFn       func(ctx context.Context, req CompileRequest) (CompileResult, error)
+	resolveKernelFn func(customPath string) KernelInfo
+	scrubFn         func(string) string
+	emitFn          func(event string, data any)
+	enrichNodesFn   func(groups []ProxyGroupDTO) []ProxyGroupDTO
+	sidecarCmdFn    func(ctx context.Context, binPath, configPath string) *exec.Cmd
+	coreService     CoreServiceClient
+	ensureWintunFn  func(ctx context.Context, targetDir, mirrorURL string) error
+	isElevatedFn    func() bool
+	pollInterval    time.Duration
+	readyTimeout    time.Duration
+	emitThrottle    time.Duration
+	sysProxy        *SysProxyController
+	profilesMu      sync.Mutex
+	opMu            sync.Mutex
+	windowHidden    atomic.Bool
+	wakePollCh      chan struct{}
+	wakeLogPollCh   chan struct{}
 
 	mu                    sync.RWMutex
 	status                ProxyRuntimeStatus
@@ -212,6 +216,7 @@ func NewManager(cfg ManagerConfig) *Manager {
 		emitThrottle:    emitThrottle,
 		sysProxy:        NewSysProxyController(cfg.CacheDir, cfg.SysProxyBackend, cfg.GuardSpawner),
 		wakePollCh:      make(chan struct{}, 1),
+		wakeLogPollCh:   make(chan struct{}, 1),
 		antiLoopCIDRs:   make(map[string]struct{}),
 		antiLoopDomains: make(map[string]struct{}),
 		lastLogBuf:      newLogRingBuffer(defaultLogBufferCap),
@@ -225,7 +230,9 @@ func NewManager(cfg ManagerConfig) *Manager {
 		},
 	}
 
-	if m.resolveKernelFn != nil {
+	if cfg.FastResolveKernelFunc != nil {
+		m.refreshKernelInfoLocked(cfg.FastResolveKernelFunc(""))
+	} else if m.resolveKernelFn != nil {
 		m.refreshKernelInfoLocked(m.resolveKernelFn(""))
 	}
 	return m
@@ -269,6 +276,20 @@ func (m *Manager) IsRunningOrStarting() bool {
 	active := m.isActiveLocked() || m.status.State == StateStarting
 	m.mu.RUnlock()
 	return active
+}
+
+// NeedsKernelDownload reports whether starting with customPath requires downloading
+// a managed sing-box binary (false when a custom path is configured, a test sidecar
+// command override is installed, or a compatible kernel binary is already available).
+func (m *Manager) NeedsKernelDownload(customPath string) bool {
+	if m == nil || m.sidecarCmdFn != nil || strings.TrimSpace(customPath) != "" {
+		return false
+	}
+	if m.resolveKernelFn == nil {
+		return false
+	}
+	ki := m.resolveKernelFn("")
+	return !ki.Installed || strings.TrimSpace(ki.Path) == ""
 }
 
 // SetKernelInfo updates the Manager's cached kernel metadata (used after install/import/settings change).
@@ -520,7 +541,7 @@ func (m *Manager) launchPreparedLocked(ctx context.Context, prep preparedStart, 
 
 	if opts.TunEnabled && m.ensureWintunFn != nil && strings.TrimSpace(prep.kernel.Path) != "" {
 		if err := m.ensureWintunFn(ctx, filepath.Dir(prep.kernel.Path), opts.MirrorURL); err != nil {
-			return failAndCleanupSysProxy(fmt.Errorf("prepare wintun.dll: %w", err))
+			return failAndCleanupSysProxy(fmt.Errorf("prepare wintun.dll for Windows TUN mode (disable TUN to use mixed/system-proxy mode without wintun.dll): %w", err))
 		}
 	}
 
@@ -1215,6 +1236,10 @@ func (m *Manager) SetWindowHidden(hidden bool) {
 		case m.wakePollCh <- struct{}{}:
 		default:
 		}
+		select {
+		case m.wakeLogPollCh <- struct{}{}:
+		default:
+		}
 		if running && clash != nil {
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -1552,26 +1577,36 @@ func (m *Manager) pollServiceLogs(ctx context.Context, clash *ClashClient, since
 	ticker := time.NewTicker(400 * time.Millisecond)
 	defer ticker.Stop()
 	seq := since
+	pollOnce := func() {
+		reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		resp, err := m.coreService.Logs(reqCtx, seq)
+		cancel()
+		if err != nil {
+			return
+		}
+		for _, item := range resp.Entries {
+			entry := clash.AppendLog(item.Level, item.Payload)
+			if !m.windowHidden.Load() {
+				m.emit(EventProxyLog, entry)
+			}
+		}
+		if resp.LastSeq > seq {
+			seq = resp.LastSeq
+		}
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.wakeLogPollCh:
+			if !m.windowHidden.Load() {
+				pollOnce()
+			}
 		case <-ticker.C:
-			reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-			resp, err := m.coreService.Logs(reqCtx, seq)
-			cancel()
-			if err != nil {
+			if m.windowHidden.Load() {
 				continue
 			}
-			for _, item := range resp.Entries {
-				entry := clash.AppendLog(item.Level, item.Payload)
-				if !m.windowHidden.Load() {
-					m.emit(EventProxyLog, entry)
-				}
-			}
-			if resp.LastSeq > seq {
-				seq = resp.LastSeq
-			}
+			pollOnce()
 		}
 	}
 }
@@ -1763,7 +1798,7 @@ func (m *Manager) waitForClashReadyService(ctx context.Context, clash *ClashClie
 	}
 }
 
-var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+var ansiEscapeRe = lazyre.Regexp{Pattern: `\x1b\[[0-9;?]*[ -/]*[@-~]`}
 
 func stripANSI(s string) string {
 	return ansiEscapeRe.ReplaceAllString(s, "")
@@ -1833,15 +1868,38 @@ func (m *Manager) pipeProcessLogs(clash *ClashClient, r io.Reader, defaultLevel 
 
 func (m *Manager) buildScrubber(secrets []string) func(string) string {
 	baseFn := m.scrubFn
-	secretCopy := make([]string, len(secrets))
-	copy(secretCopy, secrets)
-	return func(s string) string {
-		out := s
-		for _, sec := range secretCopy {
-			if sec != "" {
-				out = strings.ReplaceAll(out, sec, "[REDACTED]")
-			}
+	seen := make(map[string]struct{}, len(secrets))
+	uniq := make([]string, 0, len(secrets))
+	for _, sec := range secrets {
+		if sec == "" {
+			continue
 		}
+		if _, ok := seen[sec]; ok {
+			continue
+		}
+		seen[sec] = struct{}{}
+		uniq = append(uniq, sec)
+	}
+	if len(uniq) == 0 {
+		if baseFn != nil {
+			return baseFn
+		}
+		return func(s string) string { return s }
+	}
+	// Longest secrets first so a shorter prefix secret cannot partially expose a longer one.
+	sort.Slice(uniq, func(i, j int) bool {
+		if len(uniq[i]) != len(uniq[j]) {
+			return len(uniq[i]) > len(uniq[j])
+		}
+		return uniq[i] < uniq[j]
+	})
+	pairs := make([]string, 0, len(uniq)*2)
+	for _, sec := range uniq {
+		pairs = append(pairs, sec, "[REDACTED]")
+	}
+	replacer := strings.NewReplacer(pairs...)
+	return func(s string) string {
+		out := replacer.Replace(s)
 		if baseFn != nil {
 			out = baseFn(out)
 		}

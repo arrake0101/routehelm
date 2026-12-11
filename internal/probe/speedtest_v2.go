@@ -229,6 +229,14 @@ func SetSpeedtestV2RunnerForTest(fn SpeedtestV2RunnerFunc) {
 	speedtestV2RunnerMu.Unlock()
 }
 
+// HasSpeedtestV2RunnerForTest reports whether a mock v2 speedtest runner is installed.
+func HasSpeedtestV2RunnerForTest() bool {
+	speedtestV2RunnerMu.RLock()
+	ok := speedtestV2RunnerFn != nil
+	speedtestV2RunnerMu.RUnlock()
+	return ok
+}
+
 // ============================================================
 // 1:1 SukkaW/speed.skk.moe Statistical Functions
 // ============================================================

@@ -412,7 +412,6 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 		rec.PendingApprovalJSON = "{}"
 	}
 
-	origSnap, origHS, origNS, origIn, origPA, origSum := rec.DefinitionSnapshotJSON, rec.HostStatesJSON, rec.NodeStatesJSON, rec.InputsJSON, rec.PendingApprovalJSON, rec.Summary
 	rec.WorkflowName = scrubStr(v, rec.WorkflowName)
 	rec.DefinitionSnapshotJSON = scrubJSONStr(v, rec.DefinitionSnapshotJSON)
 	rec.HostStatesJSON = scrubJSONStr(v, rec.HostStatesJSON)
@@ -420,7 +419,6 @@ func (s *Store) CreateWorkflowRun(ctx context.Context, v *vault.Vault, rec Workf
 	rec.InputsJSON = scrubJSONStr(v, rec.InputsJSON)
 	rec.PendingApprovalJSON = scrubJSONStr(v, rec.PendingApprovalJSON)
 	rec.Summary = scrubStr(v, rec.Summary)
-	wasScrubbed := rec.DefinitionSnapshotJSON != origSnap || rec.HostStatesJSON != origHS || rec.NodeStatesJSON != origNS || rec.InputsJSON != origIn || rec.PendingApprovalJSON != origPA || rec.Summary != origSum
 
 	zt := 0
 	if rec.ZeroTokens {
@@ -452,9 +450,7 @@ INSERT INTO workflow_runs (
 	if err != nil {
 		return WorkflowRunRecord{}, err
 	}
-	if wasScrubbed {
-		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
-	}
+	// Pure INSERT of already-scrubbed data: plaintext never touched SQLite/WAL.
 	return rec, nil
 }
 

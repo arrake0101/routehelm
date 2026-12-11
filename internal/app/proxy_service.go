@@ -216,12 +216,25 @@ func newAppProxyManager(d *Deps) *proxy.Manager {
 		CacheDir:          cacheDir,
 		CoreServiceClient: d.CoreService,
 		EnsureWintunFunc:  probe.EnsureWintunDLL,
+		FastResolveKernelFunc: func(customPath string) proxy.KernelInfo {
+			cp := strings.TrimSpace(customPath)
+			if cp == "" && d.Config != nil {
+				cp = strings.TrimSpace(d.Config.Get().LocalProxy.CustomBinPath)
+			}
+			info := probe.ManagedSingBoxFastStatusWithCustom(dataDir, cp)
+			return proxy.KernelInfo{
+				Installed: info.Installed,
+				Path:      info.Path,
+				Source:    info.Source,
+				Version:   info.Version,
+			}
+		},
 		ResolveKernelFunc: func(customPath string) proxy.KernelInfo {
 			cp := strings.TrimSpace(customPath)
 			if cp == "" && d.Config != nil {
 				cp = strings.TrimSpace(d.Config.Get().LocalProxy.CustomBinPath)
 			}
-			info := probe.ManagedSingBoxStatusWithCustom(dataDir, cp)
+			info := probe.ManagedSingBoxVersionStatusWithCustom(dataDir, cp)
 			return proxy.KernelInfo{
 				Installed: info.Installed,
 				Path:      info.Path,
@@ -688,7 +701,7 @@ func (s *ProxyService) syncManagerKernelInfo(customBinPath string) {
 		return
 	}
 	cp := strings.TrimSpace(customBinPath)
-	kInfo := probe.ManagedSingBoxStatusWithCustom(s.effectiveDataDir(), cp)
+	kInfo := probe.ManagedSingBoxVersionStatusWithCustom(s.effectiveDataDir(), cp)
 	s.deps.Proxy.SetKernelInfo(proxy.KernelInfo{
 		Installed: kInfo.Installed,
 		Path:      kInfo.Path,
@@ -996,27 +1009,53 @@ func (s *ProxyService) Start(req ProxyStartRequest) (ProxyRuntimeStatusDTO, erro
 
 func (s *ProxyService) startWithRev(req ProxyStartRequest) (ProxyRuntimeStatusDTO, uint64, error) {
 	s.cancelPendingAutoRestore()
-	ctx, cancel := s.opContext(proxyStartRPCTimeout)
-	defer cancel()
-	return s.startWithContext(ctx, req)
+	baseCtx := context.Background()
+	if s != nil && s.deps != nil && s.deps.bgCtx != nil {
+		baseCtx = s.deps.bgCtx
+	}
+	return s.startWithContext(baseCtx, req)
 }
 
 func (s *ProxyService) startWithContext(ctx context.Context, req ProxyStartRequest) (ProxyRuntimeStatusDTO, uint64, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
 		return ProxyRuntimeStatusDTO{}, 0, errors.New("proxy runtime unavailable")
 	}
-	if s.deps.isClosing() || (ctx != nil && ctx.Err() != nil) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if s.deps.isClosing() || ctx.Err() != nil {
 		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), 0, context.Canceled
 	}
 
-	opts, _, err := s.buildStartOptions(ctx, req)
+	prepCtx, prepCancel := context.WithTimeout(ctx, proxyStartRPCTimeout)
+	opts, _, err := s.buildStartOptions(prepCtx, req)
+	prepCancel()
 	if err != nil {
 		return s.enrichStatus(ctx, s.deps.Proxy.Status()), 0, s.deps.scrubErr(err)
 	}
 
-	st, err := s.deps.Proxy.Start(ctx, opts)
+	// Slim installs do not bundle sing-box: seamlessly download and SHA-256 verify
+	// the official managed binary on demand before starting Local Proxy.
+	if s.deps.Proxy.NeedsKernelDownload(opts.CustomBinPath) {
+		if s.deps.Logs != nil {
+			s.deps.Logs.Publish(CategorySystem, "info", "proxy.kernel", "Managed sing-box binary not found; downloading official SHA-256 verified release on demand", nil)
+		}
+		dlCtx, dlCancel := context.WithTimeout(ctx, 5*time.Minute)
+		_, dlErr := s.downloadKernelInternal(dlCtx, "", opts.MirrorURL, false)
+		dlCancel()
+		if dlErr != nil {
+			return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), 0, s.deps.scrubErr(
+				fmt.Errorf("%w: automatic official sing-box download failed (%v); download or import a local binary in Local Proxy settings", proxy.ErrKernelMissing, dlErr),
+			)
+		}
+	}
+
+	startCtx, startCancel := context.WithTimeout(ctx, proxyStartRPCTimeout)
+	defer startCancel()
+
+	st, err := s.deps.Proxy.Start(startCtx, opts)
 	if err != nil {
-		return s.enrichStatus(ctx, st), 0, s.deps.scrubErr(err)
+		return s.enrichStatus(startCtx, st), 0, s.deps.scrubErr(err)
 	}
 
 	// Re-read fresh settings under lpMu and patch ONLY runtime fields so concurrent SaveSettings edits are never clobbered.
@@ -2521,16 +2560,29 @@ func replaceManagedBinaryFile(srcPath, dstPath string) error {
 // Downloads and verifies into a staging directory BEFORE stopping the running Sidecar, and serializes
 // kernel installation under kernelMu so concurrent downloads never race on Windows binary swap.
 func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeStatusDTO, error) {
+	ctx, cancel := s.opContext(5 * time.Minute)
+	defer cancel()
+	return s.downloadKernelInternal(ctx, version, mirrorURL, true)
+}
+
+func (s *ProxyService) downloadKernelInternal(parentCtx context.Context, version, mirrorURL string, restartIfRunning bool) (ProxyRuntimeStatusDTO, error) {
 	if s == nil || s.deps == nil || s.deps.Proxy == nil {
 		return ProxyRuntimeStatusDTO{}, errors.New("proxy runtime unavailable")
 	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	ver := strings.TrimSpace(version)
+	savedMirror := strings.TrimSpace(s.localProxySettings().MirrorURL)
 	mirror := strings.TrimSpace(mirrorURL)
+	var fallbackMirrors []string
 	if mirror == "" {
-		mirror = strings.TrimSpace(s.localProxySettings().MirrorURL)
+		mirror = savedMirror
+	} else if savedMirror != "" && !strings.EqualFold(savedMirror, mirror) {
+		fallbackMirrors = []string{savedMirror}
 	}
 
-	ctx, cancel := s.opContext(5 * time.Minute)
+	ctx, cancel := context.WithCancel(parentCtx)
 	myDone := make(chan struct{})
 
 	s.dlMu.Lock()
@@ -2607,9 +2659,10 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 
 	var lastEmit time.Time
 	info, err := probe.DownloadManagedSingBoxWithOptions(ctx, probe.DownloadManagedSingBoxOptions{
-		DataDir:   stageDir,
-		Version:   ver,
-		MirrorURL: mirror,
+		DataDir:            stageDir,
+		Version:            ver,
+		MirrorURL:          mirror,
+		FallbackMirrorURLs: fallbackMirrors,
 		ProgressFn: func(downloaded, total int64) {
 			now := time.Now()
 			pct := 0
@@ -2689,10 +2742,18 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 			Version: info.Version,
 			Error:   scrubbedErr.Error(),
 		})
-		if wasRunning && !s.isDownloadSuperseded(mySeq) {
+		if restartIfRunning && wasRunning && !s.isDownloadSuperseded(mySeq) {
 			_, _ = s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy})
 		}
 		return s.enrichStatus(context.Background(), s.deps.Proxy.Status()), scrubbedErr
+	}
+
+	// Preserve staged wintun.dll (downloaded alongside sing-box on Windows Slim installs)
+	// before stageDir is cleaned up.
+	stagedWintun := filepath.Join(filepath.Dir(info.Path), "wintun.dll")
+	if st, serr := os.Stat(stagedWintun); serr == nil && !st.IsDir() && st.Size() > 0 {
+		dstWintun := filepath.Join(filepath.Dir(managedPath), "wintun.dll")
+		_ = replaceManagedBinaryFile(stagedWintun, dstWintun)
 	}
 
 	s.syncManagerKernelInfo(s.localProxySettings().CustomBinPath)
@@ -2711,7 +2772,7 @@ func (s *ProxyService) DownloadKernel(version, mirrorURL string) (ProxyRuntimeSt
 		})
 	}
 
-	if wasRunning && !s.isDownloadSuperseded(mySeq) {
+	if restartIfRunning && wasRunning && !s.isDownloadSuperseded(mySeq) {
 		return s.Start(ProxyStartRequest{Mode: wasMode, SystemProxy: &wasSysProxy})
 	}
 	enriched := s.enrichStatus(context.Background(), s.deps.Proxy.Status())

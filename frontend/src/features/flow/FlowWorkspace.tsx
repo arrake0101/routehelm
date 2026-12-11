@@ -36,7 +36,7 @@ import {
 import { FlowOverflowMenu, FlowSidebar } from './FlowHeaderMenus';
 import { DeleteFlowConfirmDialog, NewFlowModal, ScheduleModal } from './FlowModals';
 import type { InlineSheetTabId } from './FlowRunbookStepDetail';
-import { FlowStepRow } from './FlowStepRow';
+import { FlowStepRow, type FlowStepRowProps } from './FlowStepRow';
 import {
   RECOMMENDED_TEMPLATE_ID,
   appendStepLogChunk,
@@ -94,6 +94,128 @@ const FLOW_SUBSCRIBED_EVENTS = [
   'vps:updated',
 ] as const;
 
+interface FlowElapsedClockProps {
+  running: boolean;
+  baseMs: number;
+  startedAtMs: number;
+  recordedMs: number;
+  resetSeq: number;
+}
+
+const FlowElapsedClock = memo(function FlowElapsedClock({
+  running,
+  baseMs,
+  startedAtMs,
+  recordedMs,
+  resetSeq,
+}: FlowElapsedClockProps): React.ReactElement {
+  const [liveElapsedMs, setLiveElapsedMs] = useState(baseMs);
+
+  useEffect(() => {
+    setLiveElapsedMs(baseMs);
+  }, [baseMs, resetSeq]);
+
+  useEffect(() => {
+    if (!running || startedAtMs <= 0) return;
+    let timerId: number | null = null;
+    const syncNow = () => {
+      setLiveElapsedMs(baseMs + Math.max(0, Date.now() - startedAtMs));
+    };
+    const startTimer = () => {
+      if (timerId !== null) return;
+      timerId = window.setInterval(syncNow, 200);
+    };
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopTimer();
+      } else {
+        syncNow();
+        startTimer();
+      }
+    };
+    if (typeof document === 'undefined' || !document.hidden) {
+      syncNow();
+      startTimer();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      stopTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [running, baseMs, startedAtMs]);
+
+  const shownMs = running ? liveElapsedMs : recordedMs > 0 ? recordedMs : liveElapsedMs;
+  const text = `${(shownMs / 1000).toFixed(1)}s`;
+  return (
+    <span data-testid="flow-total-elapsed" className="mono tnum text-[12px] opacity-75">
+      {toStrictAsciiMono(text)}
+    </span>
+  );
+});
+
+interface FlowRunningStepRowProps extends Omit<FlowStepRowProps, 'stepElapsedMs'> {
+  stepStartedAtMs: number;
+}
+
+const FlowRunningStepRow = memo(function FlowRunningStepRow({
+  stepStartedAtMs,
+  ...rowProps
+}: FlowRunningStepRowProps): React.ReactElement {
+  const [stepElapsedMs, setStepElapsedMs] = useState(0);
+
+  useEffect(() => {
+    setStepElapsedMs(0);
+    if (stepStartedAtMs <= 0) return;
+    let timerId: number | null = null;
+    const syncNow = () => {
+      setStepElapsedMs(Math.max(0, Date.now() - stepStartedAtMs));
+    };
+    const startTimer = () => {
+      if (timerId !== null) return;
+      timerId = window.setInterval(syncNow, 200);
+    };
+    const stopTimer = () => {
+      if (timerId !== null) {
+        window.clearInterval(timerId);
+        timerId = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        stopTimer();
+      } else {
+        syncNow();
+        startTimer();
+      }
+    };
+    if (typeof document === 'undefined' || !document.hidden) {
+      syncNow();
+      startTimer();
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      stopTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+    };
+  }, [stepStartedAtMs]);
+
+  return <FlowStepRow {...rowProps} stepElapsedMs={stepElapsedMs} />;
+});
+
 function FlowWorkspaceImpl({
   locale,
   seed = null,
@@ -126,8 +248,12 @@ function FlowWorkspaceImpl({
   const [runUi, setRunUi] = useState<LiveRunUiState>(emptyRunUiState);
   const [running, setRunning] = useState(false);
   const [runningStepId, setRunningStepId] = useState('');
-  const [totalElapsedMs, setTotalElapsedMs] = useState(0);
-  const [stepElapsedMs, setStepElapsedMs] = useState(0);
+  const [totalClockState, setTotalClockState] = useState<{
+    baseMs: number;
+    startedAtMs: number;
+    resetSeq: number;
+  }>({ baseMs: 0, startedAtMs: 0, resetSeq: 0 });
+  const [stepStartedAtMs, setStepStartedAtMs] = useState(0);
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [stepSheetTabs, setStepSheetTabs] = useState<Record<string, InlineSheetTabId>>({});
   const [resolvingChoice, setResolvingChoice] = useState<{
@@ -209,15 +335,6 @@ function FlowWorkspaceImpl({
   );
 
   useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => {
-      setTotalElapsedMs((ms) => ms + 100);
-      setStepElapsedMs((ms) => ms + 100);
-    }, 100);
-    return () => window.clearInterval(id);
-  }, [running]);
-
-  useEffect(() => {
     if (aiPromptOpen) window.setTimeout(() => aiPromptInputRef.current?.focus(), 0);
   }, [aiPromptOpen]);
 
@@ -250,8 +367,8 @@ function FlowWorkspaceImpl({
     setRunUi(emptyRunUiState());
     setExpandedSteps({});
     setStepSheetTabs({});
-    setTotalElapsedMs(0);
-    setStepElapsedMs(0);
+    setTotalClockState((prev) => ({ baseMs: 0, startedAtMs: 0, resetSeq: prev.resetSeq + 1 }));
+    setStepStartedAtMs(0);
     setRunningStepId('');
     setChoiceError('');
     clearTransientArtifactsUi();
@@ -348,8 +465,13 @@ function FlowWorkspaceImpl({
         setStepSheetTabs({});
         clearTransientArtifactsUi();
         setRunUi(state);
-        setTotalElapsedMs(totalDurMs > 0 ? totalDurMs : 0);
-        setStepElapsedMs(0);
+        const nowMs = isRunActive ? Date.now() : 0;
+        setTotalClockState((prev) => ({
+          baseMs: totalDurMs > 0 ? totalDurMs : 0,
+          startedAtMs: nowMs,
+          resetSeq: prev.resetSeq + 1,
+        }));
+        setStepStartedAtMs(nowMs);
 
         const availHosts = opts?.hostList ?? hostsRef.current;
         const preferredHost = opts?.preferredHostId ?? '';
@@ -666,7 +788,7 @@ function FlowWorkspaceImpl({
           const norm = normalizeFlowStatus(rec.status);
           if (norm === 'running') {
             setRunningStepId((prevId) => {
-              if (prevId !== rec.stepId) setStepElapsedMs(0);
+              if (prevId !== rec.stepId) setStepStartedAtMs(Date.now());
               return rec.stepId;
             });
           } else if (norm === 'waiting_choice') {
@@ -939,8 +1061,6 @@ function FlowWorkspaceImpl({
     running,
   ]);
 
-  const displayTotalElapsed = `${((running ? totalElapsedMs : recordedTotalMs > 0 ? recordedTotalMs : totalElapsedMs) / 1000).toFixed(1)}s`;
-
   const persistBindingPatch = useCallback(
     async (patch: Partial<FlowBinding>) => {
       if (!activeFlow) return;
@@ -1030,16 +1150,25 @@ function FlowWorkspaceImpl({
     setErrorMsg('');
     setChoiceError('');
     setSingBoxMissingPrompt(false);
+    const runStartMs = Date.now();
     setRunning(true);
     setRunningStepId(startingStepId);
-    setStepElapsedMs(0);
+    setStepStartedAtMs(runStartMs);
 
     if (!preserveSteps) {
-      setTotalElapsedMs(0);
+      setTotalClockState((prev) => ({
+        baseMs: 0,
+        startedAtMs: runStartMs,
+        resetSeq: prev.resetSeq + 1,
+      }));
       setExpandedSteps({});
       setStepSheetTabs({});
     } else {
-      setTotalElapsedMs(recordedTotalMs);
+      setTotalClockState((prev) => ({
+        baseMs: recordedTotalMs,
+        startedAtMs: runStartMs,
+        resetSeq: prev.resetSeq + 1,
+      }));
       if (downstreamIds.length > 0) {
         setStepSheetTabs((prev) => {
           const next = { ...prev };
@@ -1177,10 +1306,15 @@ function FlowWorkspaceImpl({
     const slug = activeFlow.detail.summary.slug;
     setChoiceError('');
     setResolvingChoice({ stepId, choice });
+    const resolveStartMs = Date.now();
     setRunning(true);
     setRunningStepId(stepId);
-    setStepElapsedMs(0);
-    setTotalElapsedMs(recordedTotalMs);
+    setStepStartedAtMs(resolveStartMs);
+    setTotalClockState((prev) => ({
+      baseMs: recordedTotalMs,
+      startedAtMs: resolveStartMs,
+      resetSeq: prev.resetSeq + 1,
+    }));
     try {
       const resp = await FlowApi.resolveFlowChoice({
         slug,
@@ -1479,12 +1613,13 @@ function FlowWorkspaceImpl({
                   >
                     <span data-testid="flow-run-btn-label">{runBtnLabel}</span>
                     {hasRunActivity && (
-                      <span
-                        data-testid="flow-total-elapsed"
-                        className="mono tnum text-[12px] opacity-75"
-                      >
-                        {toStrictAsciiMono(displayTotalElapsed)}
-                      </span>
+                      <FlowElapsedClock
+                        running={running}
+                        baseMs={totalClockState.baseMs}
+                        startedAtMs={totalClockState.startedAtMs}
+                        recordedMs={recordedTotalMs}
+                        resetSeq={totalClockState.resetSeq}
+                      />
                     )}
                   </button>
                 </>
@@ -1773,68 +1908,73 @@ function FlowWorkspaceImpl({
                       stepRec?.hostId && stepRec.hostId !== '__aggregate__'
                         ? stepRec.hostId
                         : effectiveHostId;
-                    return (
-                      <FlowStepRow
+                    const isThisRunning = running && runningStepId === step.id;
+                    const isRowClockActive =
+                      running &&
+                      (isThisRunning ||
+                        (stepRec?.status ? normalizeFlowStatus(stepRec.status) === 'running' : false));
+                    const commonRowProps: Omit<FlowStepRowProps, 'stepElapsedMs'> = {
+                      locale,
+                      slug: activeFlow.detail.summary.slug,
+                      step,
+                      stepRec,
+                      isPriorCheckpoint: activePriorStepSet.has(step.id),
+                      isThisRunning,
+                      liveLogs: runUi.logsByStep[step.id] ?? '',
+                      artifacts: runUi.artifacts,
+                      allFiles: activeFlow.detail.files,
+                      expandedOverride:
+                        step.id in expandedSteps ? expandedSteps[step.id] : undefined,
+                      sheetTabOverride: stepSheetTabs[step.id],
+                      copiedUri: copiedStepId === step.id,
+                      inlineQrOpen: inlineQrStepId === step.id,
+                      inlineQrDataUri: inlineQrStepId === step.id ? inlineQrDataUri : '',
+                      running,
+                      resolvingChoice:
+                        resolvingChoice?.stepId === step.id ? resolvingChoice.choice : '',
+                      choiceError,
+                      onToggleExpand: (nextOpen) =>
+                        setExpandedSteps((prev) => ({ ...prev, [step.id]: nextOpen })),
+                      onChangeTab: (nextTab) =>
+                        setStepSheetTabs((prev) => ({ ...prev, [step.id]: nextTab })),
+                      onResolveChoice: (choice) => void handleResolveChoice(step.id, choice),
+                      onCopyUri: (uri) => handleCopyStepUri(step.id, uri),
+                      onToggleQr: (uri) => handleToggleStepQr(step.id, uri),
+                      onRetryStep: () => void executeFlowRun({ startFromStepId: step.id }),
+                      onJumpToHost:
+                        onJumpToHost && jumpHostId
+                          ? () => {
+                              onJumpToHost(jumpHostId);
+                            }
+                          : undefined,
+                      onOpenSubscriptions,
+                      onApplyRescue: (stepTitle, diagnosis) => {
+                        onAskAgent({
+                          hostIds: effectiveHostId ? [effectiveHostId] : [],
+                          flowSlug: activeFlow.detail.summary.slug,
+                          flowName: flowDisplayTitle,
+                          flowRunId: runUi.runId || undefined,
+                          flowStepId: step.id,
+                          stepTitle,
+                          errorExcerpt:
+                            diagnosis.stderrTail ||
+                            stepRec?.logText ||
+                            stepRec?.summary ||
+                            '',
+                          prompt: isZh
+                            ? `流程 @flow:${activeFlow.detail.summary.slug} 在步骤「${stepTitle}」执行失败。${diagnosis.fixNote} 请帮我适配并从该步骤继续执行。`
+                            : `Flow @flow:${activeFlow.detail.summary.slug} failed at step "${stepTitle}". ${diagnosis.fixNote} Please adapt this step and resume.`,
+                        });
+                      },
+                    };
+                    return isRowClockActive ? (
+                      <FlowRunningStepRow
                         key={step.id}
-                        locale={locale}
-                        slug={activeFlow.detail.summary.slug}
-                        step={step}
-                        stepRec={stepRec}
-                        isPriorCheckpoint={activePriorStepSet.has(step.id)}
-                        isThisRunning={running && runningStepId === step.id}
-                        stepElapsedMs={stepElapsedMs}
-                        liveLogs={runUi.logsByStep[step.id] ?? ''}
-                        artifacts={runUi.artifacts}
-                        allFiles={activeFlow.detail.files}
-                        expandedOverride={
-                          step.id in expandedSteps ? expandedSteps[step.id] : undefined
-                        }
-                        sheetTabOverride={stepSheetTabs[step.id]}
-                        copiedUri={copiedStepId === step.id}
-                        inlineQrOpen={inlineQrStepId === step.id}
-                        inlineQrDataUri={inlineQrStepId === step.id ? inlineQrDataUri : ''}
-                        running={running}
-                        resolvingChoice={
-                          resolvingChoice?.stepId === step.id ? resolvingChoice.choice : ''
-                        }
-                        choiceError={choiceError}
-                        onToggleExpand={(nextOpen) =>
-                          setExpandedSteps((prev) => ({ ...prev, [step.id]: nextOpen }))
-                        }
-                        onChangeTab={(nextTab) =>
-                          setStepSheetTabs((prev) => ({ ...prev, [step.id]: nextTab }))
-                        }
-                        onResolveChoice={(choice) => void handleResolveChoice(step.id, choice)}
-                        onCopyUri={(uri) => handleCopyStepUri(step.id, uri)}
-                        onToggleQr={(uri) => handleToggleStepQr(step.id, uri)}
-                        onRetryStep={() => void executeFlowRun({ startFromStepId: step.id })}
-                        onJumpToHost={
-                          onJumpToHost && jumpHostId
-                            ? () => {
-                                onJumpToHost(jumpHostId);
-                              }
-                            : undefined
-                        }
-                        onOpenSubscriptions={onOpenSubscriptions}
-                        onApplyRescue={(stepTitle, diagnosis) => {
-                          onAskAgent({
-                            hostIds: effectiveHostId ? [effectiveHostId] : [],
-                            flowSlug: activeFlow.detail.summary.slug,
-                            flowName: flowDisplayTitle,
-                            flowRunId: runUi.runId || undefined,
-                            flowStepId: step.id,
-                            stepTitle,
-                            errorExcerpt:
-                              diagnosis.stderrTail ||
-                              stepRec?.logText ||
-                              stepRec?.summary ||
-                              '',
-                            prompt: isZh
-                              ? `流程 @flow:${activeFlow.detail.summary.slug} 在步骤「${stepTitle}」执行失败。${diagnosis.fixNote} 请帮我适配并从该步骤继续执行。`
-                              : `Flow @flow:${activeFlow.detail.summary.slug} failed at step "${stepTitle}". ${diagnosis.fixNote} Please adapt this step and resume.`,
-                          });
-                        }}
+                        {...commonRowProps}
+                        stepStartedAtMs={stepStartedAtMs}
                       />
+                    ) : (
+                      <FlowStepRow key={step.id} {...commonRowProps} stepElapsedMs={0} />
                     );
                   })
                 )}

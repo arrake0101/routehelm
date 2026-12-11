@@ -177,7 +177,7 @@ function localizePublishAction(locale: string, action: PublishAction): string {
 }
 
 function cloneSubProfile(p: SubscriptionProfile): SubscriptionProfile {
-  return JSON.parse(JSON.stringify(p)) as SubscriptionProfile;
+  return structuredClone(p);
 }
 
 function formatShortTime(iso?: string): string {
@@ -444,18 +444,16 @@ export function PublishTab({
     }
     let cancelled = false;
     setQrLoading(true);
-    void import('qrcode')
-      .then(async (mod) => {
-        const qr = mod.default ?? mod;
-        const svg = await qr.toString(qrTarget, {
-          type: 'svg',
+    void import('@/lib/qr-svg')
+      .then(({ qrSvg }) => {
+        const uri = qrSvg.toDataUri(qrTarget, {
           margin: 2,
           width: 164,
           errorCorrectionLevel: 'M',
           color: { dark: '#111827', light: '#ffffff' },
         });
         if (!cancelled) {
-          setQrSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+          setQrSvgDataUri(uri);
         }
       })
       .catch(() => {

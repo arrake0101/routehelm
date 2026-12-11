@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -7,6 +8,10 @@ import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import wails from '@wailsio/runtime/plugins/vite';
+import {
+  buildDeduplicatedLocaleModules,
+  extractLocaleDictFromSource,
+} from './src/lib/locale-dedupe';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const bindingsDir = path.resolve(__dirname, 'bindings');
@@ -89,7 +94,9 @@ function lucideDirectImportsPlugin(): Plugin {
 const vitePort = Number(process.env.WAILS_VITE_PORT) || 9245;
 
 const CFSM_PREVIEW_THEME_ALIASES: Record<string, string> = {
-  routehelm: 'official-default',
+  default: 'sao',
+  routehelm: 'sao',
+  official: 'official-default',
   lumina: 'luminaplus',
   atlas: 'emerald',
 };
@@ -165,8 +172,149 @@ function sanitizeCfsmRelPath(relPath: string): string | null {
 function unpackCfsmRhpk(bundlePath: string): Map<string, Buffer> {
   const files = new Map<string, Buffer>();
   if (!fs.existsSync(bundlePath)) return files;
-  const gz = fs.readFileSync(bundlePath);
-  const data = zlib.gunzipSync(gz);
+  const rawBuf = fs.readFileSync(bundlePath);
+
+  // Format 1: indexed RHP2 (content-addressed dedup + per-theme LZMA1/RAW/GZIP chunks).
+  if (rawBuf.length >= 12 && rawBuf.subarray(0, 4).toString('ascii') === 'RHP2') {
+    const chunkCount = rawBuf.readUInt32BE(4);
+    const entryCount = rawBuf.readUInt32BE(8);
+    let pos = 12;
+    if (pos + chunkCount * 13 > rawBuf.length) return files;
+
+    const chunks: Array<{ codec: number; dataOffset: number; compLen: number; rawLen: number }> = [];
+    for (let i = 0; i < chunkCount; i++) {
+      chunks.push({
+        codec: rawBuf.readUInt8(pos),
+        dataOffset: rawBuf.readUInt32BE(pos + 1),
+        compLen: rawBuf.readUInt32BE(pos + 5),
+        rawLen: rawBuf.readUInt32BE(pos + 9),
+      });
+      pos += 13;
+    }
+
+    const rawEntries: Array<{ name: string; chunkIdx: number; blobOffset: number; blobLen: number }> = [];
+    for (let i = 0; i < entryCount; i++) {
+      if (pos + 2 > rawBuf.length) return files;
+      const pathLen = rawBuf.readUInt16BE(pos);
+      pos += 2;
+      if (pos + pathLen + 12 > rawBuf.length) return files;
+      const name = rawBuf.subarray(pos, pos + pathLen).toString('utf8');
+      pos += pathLen;
+      const chunkIdx = rawBuf.readUInt32BE(pos);
+      const blobOffset = rawBuf.readUInt32BE(pos + 4);
+      const blobLen = rawBuf.readUInt32BE(pos + 8);
+      pos += 12;
+      rawEntries.push({ name, chunkIdx, blobOffset, blobLen });
+    }
+
+    const decodedChunks: Array<Buffer | null> = new Array(chunkCount).fill(null);
+    const lzmaIndices: number[] = [];
+    for (let i = 0; i < chunkCount; i++) {
+      const ch = chunks[i];
+      if (ch.dataOffset + ch.compLen > rawBuf.length) return files;
+      const slice = rawBuf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+      if (ch.codec === 0) {
+        decodedChunks[i] = slice;
+      } else if (ch.codec === 2) {
+        decodedChunks[i] = zlib.gunzipSync(slice);
+      } else if (ch.codec === 1) {
+        lzmaIndices.push(i);
+      }
+    }
+
+    if (lzmaIndices.length > 0) {
+      const maxBuffer = 64 * 1024 * 1024;
+      const reqParts: Buffer[] = [Buffer.allocUnsafe(4)];
+      reqParts[0].writeUInt32BE(lzmaIndices.length, 0);
+      for (const idx of lzmaIndices) {
+        const ch = chunks[idx];
+        const slice = rawBuf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+        const lenBuf = Buffer.allocUnsafe(4);
+        lenBuf.writeUInt32BE(slice.length, 0);
+        reqParts.push(lenBuf, slice);
+      }
+      const reqPayload = Buffer.concat(reqParts);
+      const pyCode = [
+        'import lzma, struct, sys',
+        'data = sys.stdin.buffer.read()',
+        'pos = 0',
+        'count = struct.unpack_from(">I", data, pos)[0]; pos += 4',
+        'out = [struct.pack(">I", count)]',
+        'for _ in range(count):',
+        '    n = struct.unpack_from(">I", data, pos)[0]; pos += 4',
+        '    dec = lzma.decompress(data[pos:pos+n], format=lzma.FORMAT_ALONE); pos += n',
+        '    out.append(struct.pack(">I", len(dec)))',
+        '    out.append(dec)',
+        'sys.stdout.buffer.write(b"".join(out))',
+      ].join('\n');
+
+      let batchDecoded = false;
+      for (const py of ['python3', 'python']) {
+        const res = spawnSync(py, ['-c', pyCode], { input: reqPayload, maxBuffer });
+        if (res.status === 0 && Buffer.isBuffer(res.stdout) && res.stdout.length >= 4) {
+          const outBuf = res.stdout;
+          let oPos = 0;
+          const cnt = outBuf.readUInt32BE(oPos);
+          oPos += 4;
+          if (cnt === lzmaIndices.length) {
+            let ok = true;
+            for (let k = 0; k < cnt; k++) {
+              if (oPos + 4 > outBuf.length) {
+                ok = false;
+                break;
+              }
+              const n = outBuf.readUInt32BE(oPos);
+              oPos += 4;
+              if (oPos + n > outBuf.length) {
+                ok = false;
+                break;
+              }
+              decodedChunks[lzmaIndices[k]] = outBuf.subarray(oPos, oPos + n);
+              oPos += n;
+            }
+            if (ok && oPos === outBuf.length) {
+              batchDecoded = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!batchDecoded) {
+        const xzBins =
+          process.platform === 'win32'
+            ? ['xz', 'C:\\Program Files\\Git\\usr\\bin\\xz.exe']
+            : ['xz'];
+        for (const idx of lzmaIndices) {
+          const ch = chunks[idx];
+          const slice = rawBuf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+          for (const bin of xzBins) {
+            const res = spawnSync(bin, ['--format=lzma', '-dc'], { input: slice, maxBuffer });
+            if (res.status === 0 && Buffer.isBuffer(res.stdout)) {
+              decodedChunks[idx] = res.stdout;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    for (const e of rawEntries) {
+      const chBuf = decodedChunks[e.chunkIdx];
+      if (!chBuf || e.blobOffset + e.blobLen > chBuf.length) continue;
+      const clean = sanitizeCfsmRelPath(e.name);
+      if (clean) {
+        files.set(clean, chBuf.subarray(e.blobOffset, e.blobOffset + e.blobLen));
+      }
+    }
+    return files;
+  }
+
+  // Format 2: legacy gzip RHPK fallback.
+  if (rawBuf.length < 2 || rawBuf[0] !== 0x1f || rawBuf[1] !== 0x8b) {
+    return files;
+  }
+  const data = zlib.gunzipSync(rawBuf);
   if (data.length < 4 || data.subarray(0, 4).toString('ascii') !== 'RHPK') {
     return files;
   }
@@ -442,7 +590,7 @@ function cfsmPreviewPlugin(): Plugin {
   const bundlePath = path.resolve(__dirname, '../internal/probe/cfsmassets/cfsm_bundle.rhpack.gz');
   let bundleCache: Map<string, Buffer> | null = null;
   let sharedLowerIndex: Map<string, string> | null = null;
-  let lastPreviewThemeId = 'official-default';
+  let lastPreviewThemeId = 'sao';
 
   const getBundle = (): Map<string, Buffer> => {
     if (!bundleCache) {
@@ -460,7 +608,7 @@ function cfsmPreviewPlugin(): Plugin {
   const resolveThemeId = (rawId: string): string => {
     const lower = rawId.trim().toLowerCase();
     const mapped = CFSM_PREVIEW_THEME_ALIASES[lower] ?? lower;
-    if (!CFSM_SAFE_THEME_ID_RE.test(mapped)) return 'official-default';
+    if (!CFSM_SAFE_THEME_ID_RE.test(mapped)) return 'sao';
     return mapped;
   };
 
@@ -602,7 +750,7 @@ function cfsmPreviewPlugin(): Plugin {
       const rest = previewMatch[2] || '';
       const resolvedId = files.has(`themes/${requestedId}/index.html`)
         ? requestedId
-        : 'official-default';
+        : 'sao';
 
       if (rest === '' || rest === 'index.html') {
         lastPreviewThemeId = resolvedId;
@@ -719,13 +867,138 @@ function cfsmPreviewPlugin(): Plugin {
   };
 }
 
+function evalLocaleDict(filePath: string): Record<string, string> | null {
+  if (!fs.existsSync(filePath)) return null;
+  const src = fs.readFileSync(filePath, 'utf8');
+  return extractLocaleDictFromSource(src, filePath);
+}
+
+function dedupeLocaleKeysPlugin(): Plugin {
+  const zhPath = path.resolve(__dirname, 'src/lib/locales/zh-CN.ts').replace(/\\/g, '/');
+  const enPath = path.resolve(__dirname, 'src/lib/locales/en-US.ts').replace(/\\/g, '/');
+  let compiled: { zhCode: string; enCode: string } | null | undefined;
+
+  const ensureCompiled = () => {
+    if (compiled !== undefined) return compiled;
+    const zh = evalLocaleDict(zhPath);
+    const en = evalLocaleDict(enPath);
+    compiled = zh && en ? buildDeduplicatedLocaleModules(zh, en) : null;
+    return compiled;
+  };
+
+  return {
+    name: 'routehelm-dedupe-locale-keys',
+    apply: 'build',
+    buildStart() {
+      compiled = undefined;
+    },
+    transform(_code, id) {
+      const norm = id.split('?')[0].replace(/\\/g, '/');
+      if (norm !== zhPath && norm !== enPath) return null;
+      const pair = ensureCompiled();
+      if (!pair) return null;
+      return {
+        code: norm === zhPath ? pair.zhCode : pair.enCode,
+        map: null,
+      };
+    },
+  };
+}
+
+const EMBED_SKIP_STANDALONE_RE = /^frontend\/dist\/assets\/standalone-[^/]+\.js$/;
+
+function isStandaloneOnlySourceId(id: string): boolean {
+  const norm = id.replace(/\\/g, '/');
+  return (
+    norm.includes('/src/lib/standalone/') ||
+    norm.endsWith('/src/lib/standalone-bridge-state.ts') ||
+    norm.endsWith('/src/lib/standalone-runtime.ts') ||
+    norm.endsWith('/src/lib/proxy-standalone.ts') ||
+    norm.endsWith('/src/lib/probe-standalone.ts') ||
+    norm.endsWith('/src/lib/subscription-standalone.ts') ||
+    norm.endsWith('/src/lib/speedtest-standalone.ts') ||
+    norm.endsWith('/src/lib/bridge/setup-helpers.ts')
+  );
+}
+
 function emitPackedEmbedBundlePlugin(): Plugin {
+  const LZMA1_DICT_BYTES = 3 * 1024 * 1024;
+  const compressPackedBundle = (raw: Buffer): Buffer => {
+    const maxBuffer = 64 * 1024 * 1024;
+    const dictBytes = Math.max(4096, Math.min(LZMA1_DICT_BYTES, raw.length));
+    const rhlzHeader = Buffer.allocUnsafe(8);
+    rhlzHeader.write('RHLZ', 0, 'ascii');
+    rhlzHeader.writeUInt32BE(raw.length, 4);
+
+    const xzBins =
+      process.platform === 'win32'
+        ? ['xz', 'C:\\Program Files\\Git\\usr\\bin\\xz.exe']
+        : ['xz'];
+    for (const bin of xzBins) {
+      const res = spawnSync(
+        bin,
+        ['--format=lzma', `--lzma1=preset=9e,dict=${dictBytes}`, '-c'],
+        { input: raw, maxBuffer },
+      );
+      if (
+        res.status === 0 &&
+        Buffer.isBuffer(res.stdout) &&
+        res.stdout.length >= 13 &&
+        res.stdout[0] < 225
+      ) {
+        return Buffer.concat([rhlzHeader, res.stdout]);
+      }
+    }
+
+    const pyCode =
+      `import lzma,sys;sys.stdout.buffer.write(lzma.compress(sys.stdin.buffer.read(),format=lzma.FORMAT_ALONE,filters=[{"id":lzma.FILTER_LZMA1,"preset":9|lzma.PRESET_EXTREME,"dict_size":${dictBytes}}]))`;
+    for (const py of ['python3', 'python']) {
+      const res = spawnSync(py, ['-c', pyCode], { input: raw, maxBuffer });
+      if (
+        res.status === 0 &&
+        Buffer.isBuffer(res.stdout) &&
+        res.stdout.length >= 13 &&
+        res.stdout[0] < 225
+      ) {
+        return Buffer.concat([rhlzHeader, res.stdout]);
+      }
+    }
+
+    return zlib.gzipSync(raw, { level: 9 });
+  };
+
   let isProd = false;
   return {
     name: 'routehelm-pack-embed-bundle',
     apply: 'build',
     configResolved(config) {
       isProd = config.mode === 'production';
+    },
+    generateBundle(_options, bundle) {
+      if (!isProd) return;
+      const standaloneChunks = new Set<string>();
+      for (const [fileName, out] of Object.entries(bundle)) {
+        if (out.type === 'chunk' && /^assets\/standalone-[^/]+\.js$/.test(fileName)) {
+          standaloneChunks.add(fileName);
+        }
+      }
+      for (const [fileName, out] of Object.entries(bundle)) {
+        if (out.type !== 'chunk' || standaloneChunks.has(fileName)) continue;
+        for (const imp of out.imports) {
+          if (standaloneChunks.has(imp)) {
+            this.error(
+              `Embedded production chunk "${fileName}" statically imports standalone-only chunk "${imp}"`,
+            );
+          }
+        }
+        for (const modId of Object.keys(out.modules)) {
+          if (isStandaloneOnlySourceId(modId)) {
+            this.error(
+              `Standalone-only module "${modId}" leaked into embedded production chunk "${fileName}"`,
+            );
+          }
+        }
+      }
     },
     closeBundle() {
       if (!isProd) return;
@@ -738,6 +1011,7 @@ function emitPackedEmbedBundlePlugin(): Plugin {
           if (ent.isDirectory()) walk(full);
           else {
             const rel = 'frontend/dist/' + path.relative(distDir, full).replace(/\\/g, '/');
+            if (EMBED_SKIP_STANDALONE_RE.test(rel)) continue;
             entries.push({ rel, data: fs.readFileSync(full) });
           }
         }
@@ -753,10 +1027,11 @@ function emitPackedEmbedBundlePlugin(): Plugin {
         dataLen.writeUInt32BE(e.data.length, 0);
         parts.push(nameLen, nameBuf, dataLen, e.data);
       }
-      const gz = zlib.gzipSync(Buffer.concat(parts), { level: 9 });
+      const packed = compressPackedBundle(Buffer.concat(parts));
       const outDir = path.resolve(__dirname, 'dist-embed');
       fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(path.join(outDir, 'assets.rhpack.gz'), gz);
+      fs.rmSync(path.join(outDir, 'assets.rhpack.gz'), { force: true });
+      fs.writeFileSync(path.join(outDir, 'assets.rhpack.bin'), packed);
     },
   };
 }
@@ -790,9 +1065,6 @@ export default defineConfig({
       '@': path.resolve(__dirname, 'src'),
       '@bindings': bindingsDir,
       '@spec-tokens': path.resolve(__dirname, '../.spec/tokens.css'),
-      'rehype-raw': path.resolve(__dirname, 'src/lib/rehype-raw-noop.ts'),
-      'rehype-harden': path.resolve(__dirname, 'src/lib/rehype-harden-noop.ts'),
-      'remark-gfm': path.resolve(__dirname, 'src/lib/remark-gfm-parse-only.ts'),
     },
   },
   esbuild: {
@@ -808,6 +1080,15 @@ export default defineConfig({
     chunkSizeWarningLimit: 1000,
     rollupOptions: {
       output: {
+        chunkFileNames(chunkInfo) {
+          if (
+            chunkInfo.moduleIds.length > 0 &&
+            chunkInfo.moduleIds.every(isStandaloneOnlySourceId)
+          ) {
+            return 'assets/standalone-[name]-[hash].js';
+          }
+          return 'assets/[name]-[hash].js';
+        },
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
           if (norm.endsWith('/src/lib/locales/zh-CN.ts')) {
@@ -840,49 +1121,7 @@ export default defineConfig({
           ) {
             return 'vendor-icons';
           }
-          if (
-            norm.includes('/hast-util-to-html/') ||
-            norm.includes('/hast-util-whitespace/') ||
-            norm.includes('/property-information/') ||
-            norm.includes('/stringify-entities/') ||
-            norm.includes('/html-void-elements/') ||
-            norm.includes('/comma-separated-tokens/') ||
-            norm.includes('/space-separated-tokens/') ||
-            norm.includes('/character-entities') ||
-            norm.includes('/ccount/') ||
-            norm.includes('/zwitch/')
-          ) {
-            return 'vendor-hast';
-          }
-          if (
-            norm.includes('/@shikijs/core/') ||
-            norm.includes('/@shikijs/engine-javascript/') ||
-            norm.includes('/@shikijs/themes/') ||
-            norm.includes('/@shikijs/vscode-textmate/') ||
-            norm.includes('/@shikijs/primitive/') ||
-            norm.includes('/oniguruma-to-es/') ||
-            norm.includes('/oniguruma-parser/') ||
-            norm.includes('/regex-recursion/') ||
-            norm.includes('/regex/') ||
-            norm.includes('/regex-utilities/') ||
-            /\/@shikijs\/langs\/dist\/(shellscript|json|yaml|toml|ini|diff|docker)\.mjs$/.test(norm)
-          ) {
-            return 'vendor-shiki';
-          }
-          if (norm.includes('/@shikijs/langs/')) return undefined;
-          if (
-            norm.includes('/streamdown/') ||
-            norm.includes('/remend/') ||
-            norm.includes('/remark-') ||
-            norm.includes('/rehype-') ||
-            norm.includes('/unified/') ||
-            norm.includes('/micromark') ||
-            norm.includes('/mdast-') ||
-            norm.includes('/hast-') ||
-            norm.includes('/unist-') ||
-            norm.includes('/marked/') ||
-            norm.includes('/vfile/')
-          ) {
+          if (norm.includes('/marked/')) {
             return 'vendor-markdown';
           }
           if (norm.includes('/@xterm/')) return 'vendor-xterm';
@@ -895,6 +1134,7 @@ export default defineConfig({
     cfsmPreviewPlugin(),
     react(),
     lucideDirectImportsPlugin(),
+    dedupeLocaleKeysPlugin(),
     tailwindcss(),
     ...(useWailsPlugin ? [wails('./bindings')] : []),
     emitPackedEmbedBundlePlugin(),

@@ -9,7 +9,7 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -43,7 +43,7 @@ export interface ProxyToolsViewProps {
 const CARD_CLS =
   'flex min-w-0 flex-col gap-3 rounded-[var(--rh-radius-lg)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-5 py-4 shadow-[var(--rh-shadow-card)]';
 
-export function ProxyToolsView({
+function ProxyToolsViewImpl({
   locale,
   status,
   routingProfileId,
@@ -468,3 +468,6 @@ export function ProxyToolsView({
     </section>
   );
 }
+
+export const ProxyToolsView = memo(ProxyToolsViewImpl);
+ProxyToolsView.displayName = 'ProxyToolsView';

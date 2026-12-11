@@ -4,21 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
+
 	"strings"
 	"sync"
 	"time"
 
 	"routehelm/internal/config"
 	"routehelm/internal/i18n"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
 
 var (
-	reEphemeralVaultRef     = regexp.MustCompile(`vault://ephemeral/[A-Za-z0-9_-]+`)
-	reAirlockPlaceholderRef = regexp.MustCompile(`\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}`)
-	reAnyVaultRef           = regexp.MustCompile(`vault://[A-Za-z0-9/_-]+`)
+	reEphemeralVaultRef     = lazyre.Regexp{Pattern: `vault://ephemeral/[A-Za-z0-9_-]+`}
+	reAirlockPlaceholderRef = lazyre.Regexp{Pattern: `\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}`}
+	reAnyVaultRef           = lazyre.Regexp{Pattern: `vault://[A-Za-z0-9/_-]+`}
 )
 
 const (
@@ -355,9 +356,6 @@ func NewManager(
 		llm:               NewLLMClient(v),
 		caps:              caps,
 		connectors:        connRt,
-		skills:            LoadSkillsWithUserDir(homeDir),
-		skillsSig:         skillsDirSignature(homeDir),
-		skillsLoaded:      true,
 		activeRuns:        make(map[string]*activeRun),
 		sessionSendLocks:  make(map[string]*sync.Mutex),
 		sessionRunSems:    make(map[string]chan struct{}),

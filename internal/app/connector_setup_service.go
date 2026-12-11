@@ -12,7 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"regexp"
+
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +22,7 @@ import (
 
 	"routehelm/internal/agent"
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/probe"
 	"routehelm/internal/store"
@@ -35,9 +36,9 @@ const (
 )
 
 var (
-	reStripAuthPrefix     = regexp.MustCompile(`(?i)^(?:bearer|token)\s+`)
-	reCFGlobalAPIKey      = regexp.MustCompile(`^[a-fA-F0-9]{37}$`)
-	reProxyURLPrefix      = regexp.MustCompile(`(?i)^(?:https?|socks5?h?)://`)
+	reStripAuthPrefix = lazyre.Regexp{Pattern: `(?i)^(?:bearer|token)\s+`}
+	reCFGlobalAPIKey  = lazyre.Regexp{Pattern: `^[a-fA-F0-9]{37}$`}
+	reProxyURLPrefix  = lazyre.Regexp{Pattern: `(?i)^(?:https?|socks5?h?)://`}
 )
 
 // SetupInboxItem represents one external connector item inside SetupInboxStatus.

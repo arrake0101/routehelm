@@ -3,7 +3,8 @@ package subscription
 import (
 	"errors"
 	"fmt"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"strings"
 )
 
@@ -402,8 +403,8 @@ type SpeedtestNodeMetric struct {
 }
 
 var (
-	reFileSlug     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
-	rePublishToken = regexp.MustCompile(`^[a-zA-Z0-9_-]{16,128}$`)
+	reFileSlug     = lazyre.Regexp{Pattern: `^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`}
+	rePublishToken = lazyre.Regexp{Pattern: `^[a-zA-Z0-9_-]{16,128}$`}
 )
 
 // DefaultOfficialPolicyGroups returns the default policy groups for rp_official_tiered.
@@ -516,15 +517,15 @@ func DefaultOfficialScenarioPresets() []ScenarioPreset {
 			ExcludeRuleSetTags: []string{"scene-download"},
 		},
 		{
-			ID:          "sc_dev_dl",
-			Name:        "代码仓库与大体积下载 (GitHub / Docker / HF 权重 / Steam)",
-			NameEN:      "Code Registries & Bulk Downloads (GitHub / Docker / HF Weights / Steam)",
-			Description: "GitHub Release/Objects、Docker/GHCR、PyPI/npm/Crates、*.hf.co 权重与 Steam 下载走下载组",
+			ID:            "sc_dev_dl",
+			Name:          "代码仓库与大体积下载 (GitHub / Docker / HF 权重 / Steam)",
+			NameEN:        "Code Registries & Bulk Downloads (GitHub / Docker / HF Weights / Steam)",
+			Description:   "GitHub Release/Objects、Docker/GHCR、PyPI/npm/Crates、*.hf.co 权重与 Steam 下载走下载组",
 			DescriptionEN: "Offload GitHub releases, Docker/GHCR, PyPI, npm, Crates, *.hf.co model weights, and Steam CDN to Download group",
-			Enabled:     true,
-			Slot:        "download",
-			Domains:     []string{"hf.co", "cdn-lfs.huggingface.co", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "ghcr.io", "registry-1.docker.io", "production.cloudflare.docker.com", "files.pythonhosted.org", "pypi.org", "registry.npmjs.org", "static.crates.io", "crates.io", "steamcontent.com", "steampipe.akamaized.net"},
-			RuleSetTags: []string{"geosite-github", "geosite-docker", "geosite-python", "geosite-npm"},
+			Enabled:       true,
+			Slot:          "download",
+			Domains:       []string{"hf.co", "cdn-lfs.huggingface.co", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "ghcr.io", "registry-1.docker.io", "production.cloudflare.docker.com", "files.pythonhosted.org", "pypi.org", "registry.npmjs.org", "static.crates.io", "crates.io", "steamcontent.com", "steampipe.akamaized.net"},
+			RuleSetTags:   []string{"geosite-github", "geosite-docker", "geosite-python", "geosite-npm"},
 		},
 		{
 			ID:            "sc_cn_base",

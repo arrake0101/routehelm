@@ -1,4 +1,3 @@
-import type { HighlighterCore, ThemedToken } from '@shikijs/core';
 import {
   AlertTriangleIcon,
   ArrowUpIcon,
@@ -59,6 +58,7 @@ import {
 } from '@/lib/bridge';
 import { isHostKeyMismatchError } from '@/lib/host-format';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import type { OpsThemedToken } from '@/lib/ops-highlighter';
 
 export interface SftpFilesTabProps {
   host: HostRecord;
@@ -81,47 +81,22 @@ interface PermBits {
 }
 
 const OCTAL_RE = /^0?([0-7]{3})$/;
-const SHIKI_THEME = 'github-dark-default';
 const CHMOD_PRESETS = ['0600', '0644', '0755'] as const;
 
-let cachedSftpHighlighter: HighlighterCore | null = null;
-let sftpHighlighterPromise: Promise<HighlighterCore | null> | null = null;
+type SftpOpsTokenizer = (code: string, rawLang: string) => OpsThemedToken[][] | null;
+let cachedSftpTokenizer: SftpOpsTokenizer | null = null;
+let sftpTokenizerPromise: Promise<SftpOpsTokenizer | null> | null = null;
 
-async function loadSftpShikiHighlighter(): Promise<HighlighterCore | null> {
-  if (cachedSftpHighlighter) return cachedSftpHighlighter;
-  if (sftpHighlighterPromise) return sftpHighlighterPromise;
-  sftpHighlighterPromise = (async () => {
-    try {
-      const [
-        { createHighlighterCoreSync },
-        { createJavaScriptRegexEngine },
-        { default: themeDark },
-        { default: langJson },
-        { default: langYaml },
-        { default: langBash },
-        { default: langNginx },
-        { default: langIni },
-      ] = await Promise.all([
-        import('@shikijs/core'),
-        import('@shikijs/engine-javascript'),
-        import('@shikijs/themes/github-dark-default'),
-        import('@shikijs/langs/json'),
-        import('@shikijs/langs/yaml'),
-        import('@shikijs/langs/shellscript'),
-        import('@shikijs/langs/nginx'),
-        import('@shikijs/langs/ini'),
-      ]);
-      cachedSftpHighlighter = createHighlighterCoreSync({
-        themes: [themeDark],
-        langs: [langJson, langYaml, langBash, langNginx, langIni],
-        engine: createJavaScriptRegexEngine({ forgiving: true }),
-      });
-      return cachedSftpHighlighter;
-    } catch {
-      return null;
-    }
-  })();
-  return sftpHighlighterPromise;
+async function loadSftpOpsHighlighter(): Promise<SftpOpsTokenizer | null> {
+  if (cachedSftpTokenizer) return cachedSftpTokenizer;
+  if (sftpTokenizerPromise) return sftpTokenizerPromise;
+  sftpTokenizerPromise = import('@/lib/ops-highlighter')
+    .then((mod) => {
+      cachedSftpTokenizer = mod.tokenizeOpsCode;
+      return cachedSftpTokenizer;
+    })
+    .catch(() => null);
+  return sftpTokenizerPromise;
 }
 
 export function detectSftpEditorLang(filePath: string): 'json' | 'yaml' | 'shellscript' | 'nginx' | 'ini' | null {
@@ -440,7 +415,7 @@ export function SftpFilesTab({
   const [editorText, setEditorText] = useState<string>('');
   const [savedText, setSavedText] = useState<string>('');
   const [editorMode, setEditorMode] = useState<'edit' | 'preview'>('edit');
-  const [highlightedLines, setHighlightedLines] = useState<ThemedToken[][] | null>(null);
+  const [highlightedLines, setHighlightedLines] = useState<OpsThemedToken[][] | null>(null);
   const [binaryNotice, setBinaryNotice] = useState(false);
   const [confirmBakOpen, setConfirmBakOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<RemoteFileEntry | null>(null);
@@ -559,22 +534,21 @@ export function SftpFilesTab({
     return editorText.split('\n').length;
   }, [editorText]);
 
-  // Lazy pure-JS Shiki tokenization ONLY when Preview mode is active (0 WASM, 0 dangerouslySetInnerHTML)
+  // Lazy pure-JS Ops tokenization ONLY when Preview mode is active (0 WASM, 0 dangerouslySetInnerHTML)
   useEffect(() => {
     if (editorMode !== 'preview' || !selectedFile || binaryNotice) {
       setHighlightedLines(null);
       return;
     }
     let cancelled = false;
-    void loadSftpShikiHighlighter().then((hl) => {
+    void loadSftpOpsHighlighter().then((tokenize) => {
       if (cancelled) return;
-      if (!hl || !editorLang) {
+      if (!tokenize || !editorLang) {
         setHighlightedLines(null);
         return;
       }
       try {
-        const res = hl.codeToTokens(editorText, { lang: editorLang, theme: SHIKI_THEME });
-        setHighlightedLines(res.tokens);
+        setHighlightedLines(tokenize(editorText, editorLang));
       } catch {
         setHighlightedLines(null);
       }
@@ -1303,7 +1277,7 @@ export function SftpFilesTab({
               className="max-h-[320px] flex-1 overflow-auto rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] p-2.5 text-[12px] leading-[1.5] text-[var(--rh-term-fg)]"
               data-testid="sftp-editor-preview"
             >
-              {(highlightedLines ?? editorText.split('\n').map((line) => [{ content: line, offset: 0 } as ThemedToken])).map(
+              {(highlightedLines ?? editorText.split('\n').map((line) => [{ content: line, offset: 0 } as OpsThemedToken])).map(
                 (tokens, lineIdx) => (
                   <div key={lineIdx} className="flex items-start gap-2.5 whitespace-pre">
                     <span className="mono w-7 shrink-0 select-none text-right text-[10.5px] text-[var(--rh-term-muted)]">

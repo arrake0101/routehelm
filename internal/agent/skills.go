@@ -7,7 +7,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strings"
 )
@@ -17,7 +18,7 @@ var embeddedBuiltinSkillsFS embed.FS
 
 const MaxSkillFileBytes = 64 * 1024 // 64 KiB cap per SKILL.md to prevent OOM & prompt bloat
 
-var reSkillSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
+var reSkillSlug = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{1,48}$`}
 
 // IsValidSkillSlug validates a strict lowercase slug with zero path traversal risk.
 func IsValidSkillSlug(slug string) bool {

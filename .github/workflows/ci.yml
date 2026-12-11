@@ -45,6 +45,74 @@ jobs:
       - name: Run Go unit & integration tests (-race)
         run: go test -race -count=1 . ./cmd/... ./internal/...
 
+  backend-test-cgo-sqlite:
+    name: Go CGO SQLite Race Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    env:
+      CGO_ENABLED: "1"
+      CGO_CFLAGS: "-Os"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK4 & WebKitGTK 6.0 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Ensure MinGW gcc on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            foreach ($cand in @("C:\msys64\mingw64\bin", "C:\ProgramData\chocolatey\bin", "C:\mingw64\bin")) {
+              if (Test-Path (Join-Path $cand "gcc.exe")) {
+                "$cand" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+                $env:Path = "$cand;$env:Path"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            throw "MinGW gcc not found on PATH for Windows CGO SQLite CI tests"
+          }
+          gcc --version | Select-Object -First 1
+
+      - name: Prepare frontend/dist placeholder for go:embed
+        shell: bash
+        run: |
+          mkdir -p frontend/dist
+          touch frontend/dist/.gitkeep
+
+      - name: Run go vet (sqlite_cgo)
+        shell: bash
+        run: go vet -tags "sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" . ./cmd/... ./internal/...
+
+      - name: Run Go unit & integration tests (-race, sqlite_cgo, Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: go test -race -count=1 -tags "sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" . ./cmd/... ./internal/...
+
+      - name: Run Go SQLite & probe tests (-race, sqlite_cgo, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: go test -race -count=1 -tags "sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" ./internal/store/... ./internal/probe/...
+
   frontend-check:
     name: Frontend Lint, Typecheck, Tests & Build
     runs-on: ubuntu-latest
@@ -79,7 +147,7 @@ jobs:
 
   build-smoke:
     name: Production Smoke Build (${{ matrix.os }})
-    needs: [backend-test, frontend-check]
+    needs: [backend-test, backend-test-cgo-sqlite, frontend-check]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -117,23 +185,55 @@ jobs:
           npm --prefix frontend ci
           npm --prefix frontend run build
 
-      - name: Compile production binary & run --smoke-exit (Windows)
+      - name: Compile production binary & run --smoke-exit (Windows, modernc + sqlite_cgo)
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          CGO_ENABLED: "0"
         run: |
+          $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path bin | Out-Null
-          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/routehelm.exe ./cmd/routehelm
-          $tmpData = Join-Path $env:RUNNER_TEMP "rh-smoke"
-          ./bin/routehelm.exe --smoke-exit --data-dir "$tmpData"
 
-      - name: Compile production binary & run --smoke-exit (Linux)
+          $env:CGO_ENABLED = "0"
+          go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/routehelm.exe ./cmd/routehelm
+          if ($LASTEXITCODE -ne 0) { throw "Windows modernc production build failed" }
+          $tmpData = Join-Path $env:RUNNER_TEMP "rh-smoke-modernc"
+          ./bin/routehelm.exe --smoke-exit --data-dir "$tmpData"
+          if ($LASTEXITCODE -ne 0) { throw "Windows modernc --smoke-exit failed" }
+
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            foreach ($cand in @("C:\msys64\mingw64\bin", "C:\ProgramData\chocolatey\bin", "C:\mingw64\bin")) {
+              if (Test-Path (Join-Path $cand "gcc.exe")) {
+                $env:Path = "$cand;$env:Path"
+                break
+              }
+            }
+          }
+          if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+            throw "MinGW gcc not found on PATH for Windows sqlite_cgo smoke build"
+          }
+          $env:CGO_ENABLED = "1"
+          $env:CGO_CFLAGS = "-Os"
+          go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false -ldflags="-w -s -extldflags '-static'" -o bin/routehelm-cgo.exe ./cmd/routehelm
+          if ($LASTEXITCODE -ne 0) { throw "Windows sqlite_cgo production build failed" }
+          if (Get-Command objdump -ErrorAction SilentlyContinue) {
+            $dlls = objdump -p bin/routehelm-cgo.exe | Select-String "DLL Name:"
+            if ($dlls -match "libgcc|libwinpthread|libstdc\+\+") {
+              throw "Unexpected MinGW runtime DLL dependency in static CGO build: $dlls"
+            }
+          }
+          $tmpDataCgo = Join-Path $env:RUNNER_TEMP "rh-smoke-cgo"
+          ./bin/routehelm-cgo.exe --smoke-exit --data-dir "$tmpDataCgo"
+          if ($LASTEXITCODE -ne 0) { throw "Windows sqlite_cgo --smoke-exit failed" }
+
+      - name: Compile production binary & run --smoke-exit (Linux, modernc + sqlite_cgo)
         if: runner.os == 'Linux'
         shell: bash
         env:
           CGO_ENABLED: "1"
+          CGO_CFLAGS: "-Os"
         run: |
+          set -euo pipefail
           mkdir -p bin
           go build -tags production -trimpath -buildvcs=false -ldflags="-w -s" -o bin/routehelm ./cmd/routehelm
-          ./bin/routehelm --smoke-exit --data-dir "${RUNNER_TEMP}/rh-smoke"
+          ./bin/routehelm --smoke-exit --data-dir "${RUNNER_TEMP}/rh-smoke-modernc"
+          go build -tags "production,release,sqlite_cgo,sqlite_fts5,sqlite_omit_load_extension" -trimpath -buildvcs=false -ldflags="-w -s" -o bin/routehelm-cgo ./cmd/routehelm
+          ./bin/routehelm-cgo --smoke-exit --data-dir "${RUNNER_TEMP}/rh-smoke-cgo"

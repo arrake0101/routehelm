@@ -8,12 +8,10 @@ import type {
   UIMessage,
   UIMessagePart,
 } from '@/lib/agent-types';
-import {
-  previewPromptAirlockStandalone,
-  type AgentApi,
-  type CredentialMeta,
-  type HostRecord,
-} from '@/lib/bridge';
+import { previewPromptAirlockStandalone } from '@/lib/airlock-preview';
+import type { AgentApi } from '@/lib/bridge/agent';
+import type { CredentialMeta, HostRecord } from '@/lib/bridge/types';
+import { NEW_CHAT_QUEUE_KEY } from './agentSessionStore';
 import type { HITLApprovalCard, Settings } from '@/lib/settings-schema';
 import type { HitlRiskTier } from './HitlApprovalCard';
 
@@ -73,7 +71,7 @@ export interface AgentDrawerProps {
 }
 
 export const MAGPIE_PROBE_TTL_MS = 15_000;
-export const NEW_CHAT_QUEUE_KEY = '__new_chat__';
+export { NEW_CHAT_QUEUE_KEY };
 
 export const AGENT_DRAWER_SUBSCRIBE_EVENTS = [
   'agent:stream',

@@ -17,7 +17,9 @@ import {
 import type * as React from 'react';
 import {
   createContext,
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -58,7 +60,7 @@ import {
   type SetupInboxStatus,
 } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
-import { isZhLocale } from '@/lib/runbook-utils';
+import { isZhLocale, toStrictAsciiMono } from '@/lib/runbook-utils';
 import type { RevealedPublishURL } from '@/lib/subscription-types';
 import { SubscriptionQrModeSwitcher } from '@/features/subscription/SubscriptionQrModeSwitcher';
 import {
@@ -69,32 +71,46 @@ import {
   type SubscriptionQrMode,
 } from '@/features/subscription/subscriptionQrHelper';
 import {
-  InlineSetupWizardCard,
-  isSetupWizardCardPart,
-  useSetupConfigActions,
-} from './InlineSetupWizardCard';
-import type { ConfigDrawerOpenRequest } from './SetupInboxBar';
-import { HitlApprovalCard } from './HitlApprovalCard';
-import { InlineVaultInputCard } from './InlineVaultInputCard';
-import { MarkdownMessage } from './MarkdownMessage';
-import { MessageActionBar } from './MessageActionBar';
-import {
-  HostCreatedInlinePill,
+  isChatRouteTracePart,
+  isChatSpeedtestPart,
   isHostCreatedInlinePart,
   isRepairDiffCardPart,
   isRunbookSheetPart,
-  RepairDiffCard,
-  RunbookSheetCard,
-  toStrictAsciiMono,
-} from './RunbookSheetCard';
+  isSetupWizardCardPart,
+} from './agentCardShared';
+import { useSetupConfigActions } from './setupConfigContext';
+import type { ConfigDrawerOpenRequest } from './SetupInboxBar';
+import { MarkdownMessage } from './MarkdownMessage';
+import { MessageActionBar } from './MessageActionBar';
 import { ThinkingBar } from './ThinkingBar';
-import { ToolTraceCollapsible } from './ToolTraceCollapsible';
-import {
-  ChatRouteTraceCard,
-  ChatSpeedtestCard,
-  isChatRouteTracePart,
-  isChatSpeedtestPart,
-} from './ChatSpeedtestCards';
+
+const LazyInlineSetupWizardCard = lazy(() =>
+  import('./InlineSetupWizardCard').then((m) => ({ default: m.InlineSetupWizardCard })),
+);
+const LazyHitlApprovalCard = lazy(() =>
+  import('./HitlApprovalCard').then((m) => ({ default: m.HitlApprovalCard })),
+);
+const LazyInlineVaultInputCard = lazy(() =>
+  import('./InlineVaultInputCard').then((m) => ({ default: m.InlineVaultInputCard })),
+);
+const LazyToolTraceCollapsible = lazy(() =>
+  import('./ToolTraceCollapsible').then((m) => ({ default: m.ToolTraceCollapsible })),
+);
+const LazyHostCreatedInlinePill = lazy(() =>
+  import('./RunbookSheetCard').then((m) => ({ default: m.HostCreatedInlinePill })),
+);
+const LazyRunbookSheetCard = lazy(() =>
+  import('./RunbookSheetCard').then((m) => ({ default: m.RunbookSheetCard })),
+);
+const LazyRepairDiffCard = lazy(() =>
+  import('./RunbookSheetCard').then((m) => ({ default: m.RepairDiffCard })),
+);
+const LazyChatSpeedtestCard = lazy(() =>
+  import('./ChatSpeedtestCards').then((m) => ({ default: m.ChatSpeedtestCard })),
+);
+const LazyChatRouteTraceCard = lazy(() =>
+  import('./ChatSpeedtestCards').then((m) => ({ default: m.ChatRouteTraceCard })),
+);
 
 export interface AgentMessageListProps {
   sessionId?: string;
@@ -868,18 +884,16 @@ const SubscriptionDeliveryCard = memo(function SubscriptionDeliveryCard({
     }
     let cancelled = false;
     setLoadingQr(true);
-    void import('qrcode')
-      .then(async (mod) => {
-        const qr = mod.default ?? mod;
-        const svg = await qr.toString(qrPayload, {
-          type: 'svg',
+    void import('@/lib/qr-svg')
+      .then(({ qrSvg }) => {
+        const uri = qrSvg.toDataUri(qrPayload, {
           margin: 2,
           width: 152,
           errorCorrectionLevel: 'M',
           color: { dark: '#111827', light: '#ffffff' },
         });
         if (!cancelled) {
-          setQrSvgDataUri(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+          setQrSvgDataUri(uri);
         }
       })
       .catch(() => {
@@ -1469,14 +1483,15 @@ function MessageItemImpl({
             );
           case 'setup-wizard-card':
             return (
-              <InlineSetupWizardCard
-                key={seg.key}
-                resultPart={seg.result}
-                sessionId={msg.sessionId}
-                locale={locale}
-                onOpenSetupSession={onOpenConfigDrawer}
-                onSendQuickPrompt={onSelectQuickPrompt}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyInlineSetupWizardCard
+                  resultPart={seg.result}
+                  sessionId={msg.sessionId}
+                  locale={locale}
+                  onOpenSetupSession={onOpenConfigDrawer}
+                  onSendQuickPrompt={onSelectQuickPrompt}
+                />
+              </Suspense>
             );
           case 'sub-delivery':
             return (
@@ -1490,99 +1505,107 @@ function MessageItemImpl({
             );
           case 'host-created':
             return (
-              <HostCreatedInlinePill
-                key={seg.key}
-                callPart={seg.call}
-                resultPart={seg.result}
-                locale={locale}
-                onJumpToHost={onJumpToHost}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyHostCreatedInlinePill
+                  callPart={seg.call}
+                  resultPart={seg.result}
+                  locale={locale}
+                  onJumpToHost={onJumpToHost}
+                />
+              </Suspense>
             );
           case 'runbook-sheet':
             return (
-              <RunbookSheetCard
-                key={seg.key}
-                callPart={seg.call}
-                resultPart={seg.result}
-                sessionId={msg.sessionId}
-                messageId={msg.id}
-                locale={locale}
-                isStreaming={isTurnStreaming}
-                onJumpToHost={onJumpToHost}
-                onOpenSubscriptions={onOpenSubscriptions}
-                onChoiceResolved={
-                  onChoiceResolved
-                    ? (res) =>
-                        onChoiceResolved(
-                          msg.id,
-                          seg.call.toolCallId || seg.result?.toolCallId || '',
-                          res,
-                        )
-                    : undefined
-                }
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyRunbookSheetCard
+                  callPart={seg.call}
+                  resultPart={seg.result}
+                  sessionId={msg.sessionId}
+                  messageId={msg.id}
+                  locale={locale}
+                  isStreaming={isTurnStreaming}
+                  onJumpToHost={onJumpToHost}
+                  onOpenSubscriptions={onOpenSubscriptions}
+                  onChoiceResolved={
+                    onChoiceResolved
+                      ? (res) =>
+                          onChoiceResolved(
+                            msg.id,
+                            seg.call.toolCallId || seg.result?.toolCallId || '',
+                            res,
+                          )
+                      : undefined
+                  }
+                />
+              </Suspense>
             );
           case 'repair-diff':
             return (
-              <RepairDiffCard
-                key={seg.key}
-                callPart={seg.call}
-                resultPart={seg.result}
-                locale={locale}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyRepairDiffCard
+                  callPart={seg.call}
+                  resultPart={seg.result}
+                  locale={locale}
+                />
+              </Suspense>
             );
           case 'speedtest-card':
             return (
-              <ChatSpeedtestCard
-                key={seg.key}
-                callPart={seg.call}
-                resultPart={seg.result}
-                locale={locale}
-                onOpenSpeedtest={onOpenSpeedtest}
-                onOpenRouteTrace={onOpenRouteTrace}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyChatSpeedtestCard
+                  callPart={seg.call}
+                  resultPart={seg.result}
+                  locale={locale}
+                  onOpenSpeedtest={onOpenSpeedtest}
+                  onOpenRouteTrace={onOpenRouteTrace}
+                />
+              </Suspense>
             );
           case 'routetrace-card':
             return (
-              <ChatRouteTraceCard
-                key={seg.key}
-                callPart={seg.call}
-                resultPart={seg.result}
-                locale={locale}
-                onOpenRouteTrace={onOpenRouteTrace}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyChatRouteTraceCard
+                  callPart={seg.call}
+                  resultPart={seg.result}
+                  locale={locale}
+                  onOpenRouteTrace={onOpenRouteTrace}
+                />
+              </Suspense>
             );
           case 'tool-trace':
             return (
-              <ToolTraceCollapsible
-                key={seg.key}
-                toolCalls={seg.calls}
-                toolResults={seg.results}
-                locale={locale}
-                isOlderTurn={isOlderTurn}
-                isStreaming={isTurnStreaming && isLastSeg}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyToolTraceCollapsible
+                  toolCalls={seg.calls}
+                  toolResults={seg.results}
+                  locale={locale}
+                  isOlderTurn={isOlderTurn}
+                  isStreaming={isTurnStreaming && isLastSeg}
+                />
+              </Suspense>
             );
           case 'approval':
             return (
-              <HitlApprovalCard
-                key={seg.key}
-                part={seg.part}
-                locale={locale}
-                onApprove={onApproveHitl}
-                onReject={onRejectHitl}
-                onRetryHost={onRetryHost}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyHitlApprovalCard
+                  part={seg.part}
+                  locale={locale}
+                  onApprove={onApproveHitl}
+                  onReject={onRejectHitl}
+                  onRetryHost={onRetryHost}
+                />
+              </Suspense>
             );
           case 'secret-input':
             return seg.part.secretPrompt && hasSecretResolver ? (
-              <InlineVaultInputCard
-                key={seg.key}
-                prompt={seg.part.secretPrompt}
-                locale={locale}
-                credentials={credentials}
-                onResolve={onResolveSecretInput}
-              />
+              <Suspense key={seg.key} fallback={null}>
+                <LazyInlineVaultInputCard
+                  prompt={seg.part.secretPrompt}
+                  locale={locale}
+                  credentials={credentials}
+                  onResolve={onResolveSecretInput}
+                />
+              </Suspense>
             ) : null;
           default:
             return null;

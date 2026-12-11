@@ -1,8 +1,23 @@
 package app
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -494,5 +509,435 @@ func TestFlowOnboardingStep4UsesSpeedtestServiceV2AndPersistsRuns(t *testing.T) 
 	}
 	if runs[0].TriggerSource != "flow_onboarding" || runs[0].SustainedDownMbps != 186.4 || runs[0].IdleRTTMs != 41.2 {
 		t.Fatalf("unexpected persisted onboarding speedtest_run: %+v", runs[0])
+	}
+}
+
+func buildFakeSingBoxSOCKS5Binary(t *testing.T) []byte {
+	t.Helper()
+	srcDir := t.TempDir()
+	binName := "sing-box"
+	if runtime.GOOS == "windows" {
+		binName = "sing-box.exe"
+	}
+	outBin := filepath.Join(srcDir, binName)
+	src := `package main
+
+import (
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"strconv"
+	"time"
+)
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println("sing-box version 1.14.3")
+		return
+	}
+	var cfgPath string
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "-c" {
+			cfgPath = os.Args[i+1]
+			break
+		}
+	}
+	if cfgPath == "" {
+		os.Exit(2)
+	}
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		os.Exit(2)
+	}
+	var doc struct {
+		Inbounds []struct {
+			ListenPort int ` + "`json:\"listen_port\"`" + `
+		} ` + "`json:\"inbounds\"`" + `
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil || len(doc.Inbounds) == 0 || doc.Inbounds[0].ListenPort <= 0 {
+		os.Exit(2)
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", doc.Inbounds[0].ListenPort))
+	if err != nil {
+		os.Exit(2)
+	}
+	defer ln.Close()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		go handleSOCKS5(c)
+	}
+}
+
+func handleSOCKS5(c net.Conn) {
+	defer c.Close()
+	hdr := make([]byte, 2)
+	if _, err := io.ReadFull(c, hdr); err != nil || hdr[0] != 5 {
+		return
+	}
+	methods := make([]byte, int(hdr[1]))
+	if _, err := io.ReadFull(c, methods); err != nil {
+		return
+	}
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	req := make([]byte, 4)
+	if _, err := io.ReadFull(c, req); err != nil || req[0] != 5 || req[1] != 1 {
+		return
+	}
+	var host string
+	switch req[3] {
+	case 1:
+		ip := make([]byte, 4)
+		if _, err := io.ReadFull(c, ip); err != nil {
+			return
+		}
+		host = net.IP(ip).String()
+	case 3:
+		l := make([]byte, 1)
+		if _, err := io.ReadFull(c, l); err != nil {
+			return
+		}
+		dom := make([]byte, int(l[0]))
+		if _, err := io.ReadFull(c, dom); err != nil {
+			return
+		}
+		host = string(dom)
+	case 4:
+		ip := make([]byte, 16)
+		if _, err := io.ReadFull(c, ip); err != nil {
+			return
+		}
+		host = net.IP(ip).String()
+	default:
+		return
+	}
+	portBuf := make([]byte, 2)
+	if _, err := io.ReadFull(c, portBuf); err != nil {
+		return
+	}
+	port := int(binary.BigEndian.Uint16(portBuf))
+	up, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 5*time.Second)
+	if err != nil {
+		_, _ = c.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
+		return
+	}
+	defer up.Close()
+	if _, err := c.Write([]byte{5, 0, 0, 1, 0, 0, 0, 0, 0, 0}); err != nil {
+		return
+	}
+	done := make(chan struct{}, 2)
+	go func() { _, _ = io.Copy(up, c); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(c, up); done <- struct{}{} }()
+	<-done
+}
+`
+	srcFile := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte(src), 0o600); err != nil {
+		t.Fatalf("write fake sing-box main.go: %v", err)
+	}
+	cmd := exec.Command("go", "build", "-o", outBin, srcFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build fake sing-box: %v (%s)", err, string(out))
+	}
+	binBytes, err := os.ReadFile(outBin)
+	if err != nil {
+		t.Fatalf("read fake sing-box binary: %v", err)
+	}
+	return binBytes
+}
+
+func packFakeSingBoxArchiveForHost(t *testing.T, version string, binBytes []byte) (assetName, checksumAsset string, archiveBytes []byte, archiveSHA string) {
+	t.Helper()
+	binName := "sing-box"
+	ext := "tar.gz"
+	if runtime.GOOS == "windows" {
+		binName = "sing-box.exe"
+		ext = "zip"
+	}
+	assetName = fmt.Sprintf("sing-box-%s-%s-%s.%s", version, runtime.GOOS, runtime.GOARCH, ext)
+	checksumAsset = fmt.Sprintf("sing-box-%s-sha256sums.txt", version)
+	var buf bytes.Buffer
+	if ext == "zip" {
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create("sing-box-" + version + "/" + binName)
+		if err != nil {
+			t.Fatalf("zip create: %v", err)
+		}
+		if _, err := w.Write(binBytes); err != nil {
+			t.Fatalf("zip write: %v", err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatalf("zip close: %v", err)
+		}
+	} else {
+		gw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gw)
+		if err := tw.WriteHeader(&tar.Header{
+			Name: "sing-box-" + version + "/" + binName,
+			Mode: 0o755,
+			Size: int64(len(binBytes)),
+		}); err != nil {
+			t.Fatalf("tar header: %v", err)
+		}
+		if _, err := tw.Write(binBytes); err != nil {
+			t.Fatalf("tar write: %v", err)
+		}
+		if err := tw.Close(); err != nil {
+			t.Fatalf("tar close: %v", err)
+		}
+		if err := gw.Close(); err != nil {
+			t.Fatalf("gzip close: %v", err)
+		}
+	}
+	archiveBytes = buf.Bytes()
+	sum := sha256.Sum256(archiveBytes)
+	archiveSHA = hex.EncodeToString(sum[:])
+	return assetName, checksumAsset, archiveBytes, archiveSHA
+}
+
+func TestSlimSpeedtestAutoDownloadsAndVerifiesOfficialSingBox(t *testing.T) {
+	// Build the fake SOCKS5-relay sing-box binary BEFORE clearing PATH so `go build` resolves the Go toolchain.
+	fakeBinBytes := buildFakeSingBoxSOCKS5Binary(t)
+	ver := probe.DefaultSingBoxVersion
+	assetName, checksumAsset, archiveBytes, validArchiveSHA := packFakeSingBoxArchiveForHost(t, ver, fakeBinBytes)
+	checksumLine := fmt.Sprintf("%s  %s\n", validArchiveSHA, assetName)
+
+	var serveTampered atomic.Bool
+	var archiveHits atomic.Int32
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.RequestURI, checksumAsset):
+			_, _ = w.Write([]byte(checksumLine))
+		case strings.Contains(r.RequestURI, assetName):
+			archiveHits.Add(1)
+			payload := archiveBytes
+			if serveTampered.Load() {
+				payload = append(append([]byte(nil), archiveBytes...), byte('!'))
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mirrorSrv.Close()
+
+	probeSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		chunk := make([]byte, 32*1024)
+		for i := 0; i < 32; i++ {
+			if r.Context().Err() != nil {
+				return
+			}
+			_, _ = w.Write(chunk)
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+	}))
+	defer probeSrv.Close()
+
+	probe.SetSpeedtestV2RunnerForTest(nil)
+	probe.SetAllowLoopbackCFSMForTest(true)
+	t.Cleanup(func() {
+		probe.SetAllowLoopbackCFSMForTest(false)
+		probe.SetManagedSingBoxDownloadOverrideForTest("", nil)
+	})
+	t.Setenv("ROUTEHELM_SINGBOX_BIN", "")
+	t.Setenv("PATH", t.TempDir())
+
+	paths, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	if p, src := probe.ResolveSingBoxBinary(paths.DataDir, ""); p != "" || src != "missing" {
+		t.Skipf("host already provides bundled/system sing-box (%s=%s); skipping slim missing-kernel test", src, p)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	// Configure LocalProxy.MirrorURL pointing to our local httptest mirror (zero live internet).
+	lp := deps.Config.Get().LocalProxy
+	lp.MirrorURL = mirrorSrv.URL + "/"
+	if _, _, err := deps.Config.UpdateLocalProxyWithRev(lp); err != nil {
+		t.Fatalf("UpdateLocalProxyWithRev: %v", err)
+	}
+
+	fastTimings := probe.SpeedtestEngineTimings{
+		PingCount:           6,
+		PingCadence:         5 * time.Millisecond,
+		PingTimeout:         1 * time.Second,
+		SampleInterval:      15 * time.Millisecond,
+		WarmupSamples:       2,
+		ReportWindowSamples: 8,
+		StableWindowSamples: 5,
+		StableHoldSamples:   4,
+		StableBandRatio:     0.25,
+		MinBandwidthSamples: 8,
+		MaxBandwidthSamples: 14,
+		LoadedPingCadence:   30 * time.Millisecond,
+		MaxLoadedPings:      4,
+	}
+
+	compileStub := func(_ context.Context, socksPort int, _ string, _ net.IP) ([]byte, []string, error) {
+		return []byte(fmt.Sprintf(`{"inbounds":[{"type":"socks","listen":"127.0.0.1","listen_port":%d}]}`, socksPort)), nil, nil
+	}
+
+	// 1. Tampered archive MUST fail closed on SHA-256 verification and leave no binary on disk.
+	serveTampered.Store(true)
+	_, err = deps.SpeedtestSvc.RunAdHocProtocolSpeedtest(context.Background(), probe.SpeedtestV2Request{
+		NodeID:         "slim-node-1",
+		NodeName:       "Slim-AdHoc-VLESS",
+		Protocol:       "vless",
+		EntryServer:    "127.0.0.1",
+		TargetGroup:    probe.SpeedtestTargetCustom,
+		CustomProbeURL: probeSrv.URL + "/probe",
+		Timings:        &fastTimings,
+		CompileConfig:  compileStub,
+	})
+	if err == nil || !errors.Is(err, probe.ErrManagedSingBoxMissing) {
+		t.Fatalf("expected ErrManagedSingBoxMissing on tampered slim download, got %v", err)
+	}
+	if _, statErr := os.Stat(probe.ManagedSingBoxPath(paths.DataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("tampered download must not leave sing-box binary on disk")
+	}
+
+	// 2. Valid archive triggers automatic download + SHA-256 verification into <DataDir>/workspace/bin/
+	//    and executes the real isolated SOCKS5 speedtest end-to-end.
+	serveTampered.Store(false)
+	archiveHits.Store(0)
+	res, err := deps.SpeedtestSvc.RunAdHocProtocolSpeedtest(context.Background(), probe.SpeedtestV2Request{
+		NodeID:         "slim-node-1",
+		NodeName:       "Slim-AdHoc-VLESS",
+		Protocol:       "vless",
+		EntryServer:    "127.0.0.1",
+		TargetGroup:    probe.SpeedtestTargetCustom,
+		CustomProbeURL: probeSrv.URL + "/probe",
+		Timings:        &fastTimings,
+		CompileConfig:  compileStub,
+	})
+	if err != nil {
+		t.Fatalf("Slim RunAdHocProtocolSpeedtest failed: %v", err)
+	}
+	if !res.Reachable || res.SustainedDownMbps <= 0 {
+		t.Fatalf("expected Reachable=true and SustainedDownMbps>0 after slim auto-download, got %+v", res)
+	}
+	if archiveHits.Load() != 1 {
+		t.Fatalf("expected exactly 1 official sing-box archive download, got %d", archiveHits.Load())
+	}
+	if p, src := probe.ResolveSingBoxBinary(paths.DataDir, ""); src != "managed" || p != probe.ManagedSingBoxPath(paths.DataDir) {
+		t.Fatalf("expected managed sing-box installed at %q, got (%q, %q)", probe.ManagedSingBoxPath(paths.DataDir), p, src)
+	}
+	if st, err := deps.ProxySvc.GetStatus(); err != nil || !st.KernelInstalled || st.KernelSource != "managed" {
+		t.Fatalf("expected ProxySvc kernel status synced after speedtest auto-download, got st=%+v err=%v", st, err)
+	}
+
+	// 3. Subsequent speedtest reuses cached managed binary with ZERO extra archive downloads.
+	res2, err := deps.SpeedtestSvc.RunAdHocProtocolSpeedtest(context.Background(), probe.SpeedtestV2Request{
+		NodeID:         "slim-node-1",
+		NodeName:       "Slim-AdHoc-VLESS",
+		Protocol:       "vless",
+		EntryServer:    "127.0.0.1",
+		TargetGroup:    probe.SpeedtestTargetCustom,
+		CustomProbeURL: probeSrv.URL + "/probe",
+		Timings:        &fastTimings,
+		CompileConfig:  compileStub,
+	})
+	if err != nil || !res2.Reachable {
+		t.Fatalf("cached second slim speedtest failed: res=%+v err=%v", res2, err)
+	}
+	if archiveHits.Load() != 1 {
+		t.Fatalf("expected 0 extra downloads on cached reuse, got total hits=%d", archiveHits.Load())
+	}
+
+	// 4. Persisted node SpeedtestService.RunSpeedtest on a fresh Slim install ALSO auto-downloads & verifies.
+	paths2, err := config.ResolveHomePathsAt(t.TempDir())
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt paths2: %v", err)
+	}
+	deps2, err := NewDeps(paths2)
+	if err != nil {
+		t.Fatalf("NewDeps paths2: %v", err)
+	}
+	defer deps2.Close()
+
+	lp2 := deps2.Config.Get().LocalProxy
+	lp2.MirrorURL = mirrorSrv.URL + "/"
+	if _, _, err := deps2.Config.UpdateLocalProxyWithRev(lp2); err != nil {
+		t.Fatalf("UpdateLocalProxyWithRev paths2: %v", err)
+	}
+	nodeSec, err := deps2.VaultSvc.StoreCredential(StoreCredentialInput{
+		Scope:  vault.ScopeNode,
+		Label:  "Slim VLESS UUID",
+		Kind:   vault.KindNodeSecret,
+		Secret: `{"uuid":"6f8a0011-2233-4455-6677-8899aabbccdd"}`,
+	})
+	if err != nil {
+		t.Fatalf("StoreCredential paths2: %v", err)
+	}
+	if _, err := deps2.Store.UpsertProxyNode(context.Background(), deps2.Vault, store.ProxyNodeRecord{
+		ID:         "node-slim-1",
+		SourceType: "manual",
+		Name:       "Slim-Node-VLESS",
+		Protocol:   "vless",
+		Server:     "127.0.0.1",
+		Port:       443,
+		Region:     "HK",
+		Tier:       "proxy",
+		Status:     "healthy",
+		SecretRef:  nodeSec.Ref,
+		ConfigJSON: `{"tls":{"enabled":true,"server_name":"hk.example.com"}}`,
+	}); err != nil {
+		t.Fatalf("UpsertProxyNode paths2: %v", err)
+	}
+
+	// Tampered download fails closed in RunSpeedtest too.
+	serveTampered.Store(true)
+	tamperedDTO, err := deps2.SpeedtestSvc.RunSpeedtest(RunSpeedtestRequest{
+		NodeID:         "node-slim-1",
+		TargetGroup:    probe.SpeedtestTargetCustom,
+		CustomProbeURL: probeSrv.URL + "/probe",
+	})
+	if err == nil || !errors.Is(err, probe.ErrManagedSingBoxMissing) || tamperedDTO.Reachable {
+		t.Fatalf("expected RunSpeedtest to fail closed on tampered slim download, got dto=%+v err=%v", tamperedDTO, err)
+	}
+	if _, statErr := os.Stat(probe.ManagedSingBoxPath(paths2.DataDir)); !os.IsNotExist(statErr) {
+		t.Fatalf("tampered RunSpeedtest download must not leave binary on disk")
+	}
+
+	// Valid download succeeds in RunSpeedtest and persists Reachable=true with positive throughput.
+	serveTampered.Store(false)
+	beforeHits := archiveHits.Load()
+	runDTO, err := deps2.SpeedtestSvc.RunSpeedtest(RunSpeedtestRequest{
+		NodeID:         "node-slim-1",
+		TargetGroup:    probe.SpeedtestTargetCustom,
+		CustomProbeURL: probeSrv.URL + "/probe",
+	})
+	if err != nil {
+		t.Fatalf("Slim RunSpeedtest failed: %v", err)
+	}
+	if !runDTO.Reachable || runDTO.SustainedDownMbps <= 0 {
+		t.Fatalf("expected Reachable=true and SustainedDownMbps>0 from Slim RunSpeedtest, got %+v", runDTO)
+	}
+	if archiveHits.Load() != beforeHits+1 {
+		t.Fatalf("expected RunSpeedtest to trigger 1 official download, got delta=%d", archiveHits.Load()-beforeHits)
+	}
+	if p, src := probe.ResolveSingBoxBinary(paths2.DataDir, ""); src != "managed" || p != probe.ManagedSingBoxPath(paths2.DataDir) {
+		t.Fatalf("expected managed sing-box in paths2, got (%q, %q)", p, src)
 	}
 }

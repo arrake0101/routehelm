@@ -8,7 +8,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input } from '@/components/ui';
 import {
   isPureAscii,
@@ -82,7 +82,7 @@ function buildExportFilename(): string {
   return `logs-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}.${pad(d.getMinutes())}.${pad(d.getSeconds())}.txt`;
 }
 
-export function ProxyLogsView({
+function ProxyLogsViewImpl({
   locale,
   logs,
   logSeq = 0,
@@ -306,3 +306,6 @@ export function ProxyLogsView({
     </section>
   );
 }
+
+export const ProxyLogsView = memo(ProxyLogsViewImpl);
+ProxyLogsView.displayName = 'ProxyLogsView';

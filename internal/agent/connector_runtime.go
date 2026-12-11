@@ -15,7 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
+
 	"sort"
 	"strings"
 	"sync"
@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/vault"
 )
@@ -35,13 +36,13 @@ var (
 )
 
 const (
-	docFetchMaxBytes       = 5 * 1024 * 1024 // 5 MB
-	docFetchCacheTTL       = 24 * time.Hour
-	docFetchDiskCacheTTL   = 24 * time.Hour
-	docFetchMaxCacheSize   = 16
-	docFetchDiskMaxFiles   = 32
-	docFetchDefaultLimit   = 12000
-	docFetchMaxLimit       = 32000
+	docFetchMaxBytes     = 5 * 1024 * 1024 // 5 MB
+	docFetchCacheTTL     = 24 * time.Hour
+	docFetchDiskCacheTTL = 24 * time.Hour
+	docFetchMaxCacheSize = 16
+	docFetchDiskMaxFiles = 32
+	docFetchDefaultLimit = 12000
+	docFetchMaxLimit     = 32000
 
 	connectorHTTPMaxRespBytes = 2 * 1024 * 1024 // 2 MB
 	connectorHTTPMaxRedirects = 5
@@ -49,13 +50,13 @@ const (
 )
 
 var (
-	reVaultPlaceholder = regexp.MustCompile(`\{\{(vault://[^}\s]+)\}\}`)
-	reHTMLScriptStyle  = regexp.MustCompile(`(?is)<(script|style|noscript|svg|head)[^>]*>.*?</(script|style|noscript|svg|head)>`)
-	reHTMLBlockBreak   = regexp.MustCompile(`(?i)</?(?:p|div|br|li|tr|h[1-6]|section|article|header|footer|pre|blockquote)[^>]*>`)
-	reHTMLTag          = regexp.MustCompile(`<[^>]+>`)
-	reMultiBlankLines  = regexp.MustCompile(`\n{3,}`)
-	reMultiSpaces      = regexp.MustCompile(`[ \t]{2,}`)
-	reConnectorSlug    = regexp.MustCompile(`[^a-z0-9_-]+`)
+	reVaultPlaceholder = lazyre.Regexp{Pattern: `\{\{(vault://[^}\s]+)\}\}`}
+	reHTMLScriptStyle  = lazyre.Regexp{Pattern: `(?is)<(script|style|noscript|svg|head)[^>]*>.*?</(script|style|noscript|svg|head)>`}
+	reHTMLBlockBreak   = lazyre.Regexp{Pattern: `(?i)</?(?:p|div|br|li|tr|h[1-6]|section|article|header|footer|pre|blockquote)[^>]*>`}
+	reHTMLTag          = lazyre.Regexp{Pattern: `<[^>]+>`}
+	reMultiBlankLines  = lazyre.Regexp{Pattern: `\n{3,}`}
+	reMultiSpaces      = lazyre.Regexp{Pattern: `[ \t]{2,}`}
+	reConnectorSlug    = lazyre.Regexp{Pattern: `[^a-z0-9_-]+`}
 )
 
 type cachedDoc struct {
@@ -1572,7 +1573,7 @@ func shouldInterceptSecretField(key, dotPath, val string, customPaths []string) 
 	return strings.Contains(trimmed, "-----BEGIN ") && strings.Contains(trimmed, "PRIVATE KEY-----")
 }
 
-var reBracketIndex = regexp.MustCompile(`\[\d+\]`)
+var reBracketIndex = lazyre.Regexp{Pattern: `\[\d+\]`}
 
 func normalizeDotPathForMatch(p string) string {
 	cleaned := reBracketIndex.ReplaceAllString(strings.TrimSpace(p), "")

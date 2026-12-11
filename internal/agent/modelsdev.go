@@ -48,6 +48,7 @@ type cachedModelsFile struct {
 type ModelsDevSyncer struct {
 	cachePath string
 	mu        sync.RWMutex
+	loaded    bool
 	catalog   ModelsDevCatalog
 }
 
@@ -56,27 +57,41 @@ func NewModelsDevSyncer(homeDir string) *ModelsDevSyncer {
 	if strings.TrimSpace(homeDir) != "" {
 		cachePath = filepath.Join(homeDir, "models_dev_cache.json")
 	}
-	s := &ModelsDevSyncer{cachePath: cachePath}
-	s.loadInitial()
-	return s
+	return &ModelsDevSyncer{cachePath: cachePath}
 }
 
-func (s *ModelsDevSyncer) loadInitial() {
-	if s.cachePath != "" {
-		if raw, err := os.ReadFile(s.cachePath); err == nil {
+func loadInitialCatalog(cachePath string) ModelsDevCatalog {
+	if cachePath != "" {
+		if raw, err := os.ReadFile(cachePath); err == nil {
 			var cf cachedModelsFile
 			if err := json.Unmarshal(raw, &cf); err == nil && len(cf.Providers) > 0 {
-				s.catalog = buildCatalog("cache", cf.SyncedAt, "", cf.Providers)
-				return
+				return buildCatalog("cache", cf.SyncedAt, "", cf.Providers)
 			}
 		}
 	}
 	var seed map[string]rawModelsDevProvider
 	_ = json.Unmarshal(seedModelsDevJSON, &seed)
-	s.catalog = buildCatalog("seed", "embedded", "", seed)
+	return buildCatalog("seed", "embedded", "", seed)
+}
+
+func (s *ModelsDevSyncer) ensureLoaded() {
+	s.mu.RLock()
+	loaded := s.loaded
+	s.mu.RUnlock()
+	if loaded {
+		return
+	}
+	cat := loadInitialCatalog(s.cachePath)
+	s.mu.Lock()
+	if !s.loaded {
+		s.catalog = cat
+		s.loaded = true
+	}
+	s.mu.Unlock()
 }
 
 func (s *ModelsDevSyncer) Catalog() ModelsDevCatalog {
+	s.ensureLoaded()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.catalog
@@ -144,11 +159,13 @@ func (s *ModelsDevSyncer) Sync(ctx context.Context) (ModelsDevCatalog, error) {
 	cat := buildCatalog("online", syncedAt, "", rawMap)
 	s.mu.Lock()
 	s.catalog = cat
+	s.loaded = true
 	s.mu.Unlock()
 	return cat, nil
 }
 
 func (s *ModelsDevSyncer) fallbackWithWarning(warn string) ModelsDevCatalog {
+	s.ensureLoaded()
 	s.mu.RLock()
 	cat := s.catalog
 	s.mu.RUnlock()

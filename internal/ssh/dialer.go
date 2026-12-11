@@ -79,7 +79,7 @@ func (pc *pooledClient) getOrOpenSFTP() (*sftp.Client, error) {
 	if pc.sftpClient != nil {
 		return pc.sftpClient, nil
 	}
-	sc, err := sftp.NewClient(pc.client, sftp.MaxConcurrentRequestsPerFile(64))
+	sc, err := sftp.NewClient(pc.client, sftp.MaxConcurrentRequestsPerFile(64), sftp.UseConcurrentWrites(true))
 	if err != nil {
 		return nil, err
 	}

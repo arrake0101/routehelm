@@ -55,8 +55,10 @@ import {
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
 import {
   applyMonitorSnapshot,
+  getTelemetryByHostSnapshot,
   setHostsSnapshot,
   setMonitorMeta,
+  subscribeTelemetryByHost,
   useHostsSnapshot,
   useMonitorMeta,
   usePanelServers,
@@ -119,19 +121,19 @@ export function resetCachedLocalPanelInfo(): void {
 }
 
 function buildStandaloneOptimisticInfo(settings: Settings): LocalPanelInfoDTO {
-  const configured = (settings.probeHub?.dashboardTheme || 'sync').trim().toLowerCase() || 'sync';
+  const configured = (settings.probeHub?.dashboardTheme || 'sao').trim().toLowerCase() || 'sao';
   const canonical =
-    configured === 'sync' ? 'official-default' : resolveCanonicalCFSMThemeId(configured);
-  const resolvedId = BUNDLED_THEME_ID_SET.has(canonical) ? canonical : 'official-default';
+    configured === 'sync' ? 'sao' : resolveCanonicalCFSMThemeId(configured);
+  const resolvedId = BUNDLED_THEME_ID_SET.has(canonical) ? canonical : 'sao';
   return {
     baseUrl: '',
     token: '',
     iframeUrl: `/__cfsm_preview/${resolvedId}/?v=1`,
     activeThemeId: resolvedId,
-    activeThemeUrl: settings.probeHub?.localThemeUrl || '',
+    activeThemeUrl: settings.probeHub?.localThemeUrl || THEME_BY_ID.get(resolvedId)?.themeUrl || '',
     configuredTheme: configured,
     siteTitle: '',
-    themeSource: resolvedId === 'official-default' ? 'official' : 'bundled',
+    themeSource: 'bundled',
     bundledThemes: BUNDLED_THEMES.map((t) => t.id),
     cachedThemes: [],
     revision: 1,
@@ -177,6 +179,565 @@ function resolveExpectedIframeOrigin(
   }
 }
 
+interface MonitorHeaderFleetBadgesProps {
+  hosts: HostRecord[];
+  panelServers: CFPanelServerDTO[];
+  nodes: ProxyNode[];
+  locale: string;
+  monthlyQuotaWarnPct?: number;
+  staticMetaByHost: ReturnType<typeof buildHostStaticMetaMap>;
+  hubConfigured: boolean;
+  isBackgroundSyncing: boolean;
+  panelServersStale: boolean;
+}
+
+const MonitorHeaderFleetBadges = memo(function MonitorHeaderFleetBadges({
+  hosts,
+  panelServers,
+  nodes,
+  locale,
+  monthlyQuotaWarnPct,
+  staticMetaByHost,
+  hubConfigured,
+  isBackgroundSyncing,
+  panelServersStale,
+}: MonitorHeaderFleetBadgesProps): React.ReactElement {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const telemetryByHost = useTelemetryByHost();
+  const { allItems, kpis } = useMemo(
+    () =>
+      buildMonitorFleet({
+        hosts,
+        telemetryByHost,
+        panelServers,
+        nodes,
+        locale,
+        monthlyQuotaWarnPct,
+        staticMetaByHost,
+      }),
+    [hosts, telemetryByHost, panelServers, nodes, locale, monthlyQuotaWarnPct, staticMetaByHost],
+  );
+  const showSyncBadge =
+    hubConfigured && (isBackgroundSyncing || (panelServersStale && allItems.length > 0));
+  const syncBadgeLabel =
+    allItems.length > 0 && isBackgroundSyncing
+      ? t('core.monitor.cachedSyncingBadge')
+      : allItems.length > 0 && panelServersStale
+        ? t('core.monitor.cachedStaleBadge')
+        : t('core.monitor.syncingBadge');
+
+  return (
+    <>
+      <Badge
+        variant="neutral"
+        data-testid="monitor-online-badge"
+        className="mono shrink-0 px-1.5 py-0 text-[10.5px] tabular-nums"
+      >
+        {`${kpis.onlineCount}/${kpis.totalCount}`}
+      </Badge>
+      {showSyncBadge && (
+        <Badge
+          variant="neutral"
+          data-testid="monitor-sync-badge"
+          className="hidden shrink-0 gap-1 px-1.5 py-0 text-[10.5px] text-[var(--rh-text-muted)] md:inline-flex"
+        >
+          {isBackgroundSyncing && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
+          <span>{syncBadgeLabel}</span>
+        </Badge>
+      )}
+    </>
+  );
+});
+
+interface MonitorQuickOpsAttentionBadgeProps {
+  hosts: HostRecord[];
+  panelServers: CFPanelServerDTO[];
+  nodes: ProxyNode[];
+  locale: string;
+  monthlyQuotaWarnPct?: number;
+  staticMetaByHost: ReturnType<typeof buildHostStaticMetaMap>;
+}
+
+const MonitorQuickOpsAttentionBadge = memo(function MonitorQuickOpsAttentionBadge({
+  hosts,
+  panelServers,
+  nodes,
+  locale,
+  monthlyQuotaWarnPct,
+  staticMetaByHost,
+}: MonitorQuickOpsAttentionBadgeProps): React.ReactElement | null {
+  const telemetryByHost = useTelemetryByHost();
+  const attentionCount = useMemo(() => {
+    const fleet = buildMonitorFleet({
+      hosts,
+      telemetryByHost,
+      panelServers,
+      nodes,
+      locale,
+      monthlyQuotaWarnPct,
+      staticMetaByHost,
+    });
+    return fleet.unboundServers.length + fleet.unmonitoredHosts.length;
+  }, [hosts, telemetryByHost, panelServers, nodes, locale, monthlyQuotaWarnPct, staticMetaByHost]);
+
+  if (attentionCount <= 0) return null;
+  return (
+    <Badge
+      variant="warning"
+      data-testid="monitor-quick-ops-badge"
+      className="mono px-1 py-0 text-[9.5px] leading-tight"
+    >
+      {attentionCount}
+    </Badge>
+  );
+});
+
+interface MonitorQuickOpsBodyProps {
+  locale: string;
+  hosts: HostRecord[];
+  panelServers: CFPanelServerDTO[];
+  nodes: ProxyNode[];
+  monthlyQuotaWarnPct?: number;
+  staticMetaByHost: ReturnType<typeof buildHostStaticMetaMap>;
+  quickSearch: string;
+  onQuickSearchChange: (q: string) => void;
+  adoptingId: string | null;
+  linkingServerId: string | null;
+  linkTargetHostId: string;
+  deployingHostId: string | null;
+  onSetLinkingServerId: (id: string | null) => void;
+  onSetLinkTargetHostId: (id: string) => void;
+  onAdoptNewHost: (srv: CFPanelServerDTO) => Promise<void>;
+  onConfirmLinkHost: (srv: CFPanelServerDTO) => Promise<void>;
+  onDeployProbeToHost: (host: HostRecord) => Promise<void>;
+  onInspectItem: (key: string) => void;
+  onCloseQuickOps: () => void;
+  onOpenHostSsh?: (hostId: string) => void;
+  onOpenHostSftp?: (hostId: string) => void;
+  onRunHostFlow?: (hostId: string) => void;
+  onAskAgentAboutItem?: (item: MonitorItem) => void;
+}
+
+const MonitorQuickOpsBody = memo(function MonitorQuickOpsBody({
+  locale,
+  hosts,
+  panelServers,
+  nodes,
+  monthlyQuotaWarnPct,
+  staticMetaByHost,
+  quickSearch,
+  onQuickSearchChange,
+  adoptingId,
+  linkingServerId,
+  linkTargetHostId,
+  deployingHostId,
+  onSetLinkingServerId,
+  onSetLinkTargetHostId,
+  onAdoptNewHost,
+  onConfirmLinkHost,
+  onDeployProbeToHost,
+  onInspectItem,
+  onCloseQuickOps,
+  onOpenHostSsh,
+  onOpenHostSftp,
+  onRunHostFlow,
+  onAskAgentAboutItem,
+}: MonitorQuickOpsBodyProps): React.ReactElement {
+  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
+  const telemetryByHost = useTelemetryByHost();
+  const { unboundServers, unmonitoredHosts, allItems, kpis } = useMemo(
+    () =>
+      buildMonitorFleet({
+        hosts,
+        telemetryByHost,
+        panelServers,
+        nodes,
+        locale,
+        monthlyQuotaWarnPct,
+        staticMetaByHost,
+      }),
+    [hosts, telemetryByHost, panelServers, nodes, locale, monthlyQuotaWarnPct, staticMetaByHost],
+  );
+  const filteredQuickItems = useMemo(() => {
+    const q = quickSearch.trim().toLowerCase();
+    if (!q) return allItems;
+    return allItems.filter((item) => item.searchHaystack.includes(q));
+  }, [allItems, quickSearch]);
+
+  return (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <ServerIcon className="h-3.5 w-3.5 text-[var(--rh-brand-text)]" />
+          <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
+            {t('core.monitor.quickOps.title')}
+          </span>
+        </div>
+        <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
+          {`${kpis.onlineCount}/${kpis.totalCount}`}
+        </span>
+      </div>
+
+      <div className="relative flex items-center">
+        <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
+        <Input
+          value={quickSearch}
+          onChange={(e) => onQuickSearchChange(e.target.value)}
+          placeholder={t('core.monitor.searchPlaceholder')}
+          aria-label={t('core.monitor.searchPlaceholder')}
+          data-testid="monitor-quick-ops-search"
+          className="h-7 pr-7 pl-8 text-[11.5px]"
+        />
+        {quickSearch && (
+          <button
+            type="button"
+            aria-label={t('core.monitor.searchClear')}
+            onClick={() => onQuickSearchChange('')}
+            className="absolute right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
+          >
+            <XIcon className="h-3 w-3" />
+          </button>
+        )}
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
+        {unboundServers.length > 0 && (
+          <div
+            className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning)]/35 bg-[var(--rh-warning-soft)]/35 p-2"
+            data-testid="monitor-quick-ops-unbound"
+          >
+            <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--rh-text-primary)]">
+              <span>
+                {t('core.monitor.quickOps.unboundTitle', { count: unboundServers.length })}
+              </span>
+            </div>
+            {unboundServers.map((srv) => {
+              const isLinking = linkingServerId === srv.serverId;
+              return (
+                <div
+                  key={srv.serverId}
+                  data-testid={`quick-ops-unbound-${srv.serverId}`}
+                  className="flex flex-col gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
+                        {srv.name || srv.serverId}
+                      </div>
+                      <div className="mono truncate text-[10px] text-[var(--rh-text-muted)]">
+                        {stripCjkInMono(srv.ip || srv.serverId)}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="primary"
+                        disabled={Boolean(adoptingId)}
+                        data-testid={`quick-ops-adopt-${srv.serverId}`}
+                        onClick={() => void onAdoptNewHost(srv)}
+                      >
+                        <PlusCircleIcon className="h-3 w-3" />
+                        <span>{t('core.monitor.reconcile.adoptBtn')}</span>
+                      </Button>
+                      {hosts.length > 0 && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          disabled={Boolean(adoptingId)}
+                          onClick={() => {
+                            onSetLinkingServerId(isLinking ? null : srv.serverId);
+                            onSetLinkTargetHostId(hosts[0]?.id ?? '');
+                          }}
+                        >
+                          <Link2Icon className="h-3 w-3" />
+                          <span>{t('core.monitor.reconcile.linkBtn')}</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  {isLinking && hosts.length > 0 && (
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <Select
+                        value={linkTargetHostId}
+                        onValueChange={(v) => v && onSetLinkTargetHostId(v)}
+                      >
+                        <SelectTrigger className="h-6 flex-1 text-[11px]">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {hosts.map((h) => (
+                            <SelectItem key={h.id} value={h.id}>
+                              {h.name}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="primary"
+                        disabled={!linkTargetHostId || Boolean(adoptingId)}
+                        onClick={() => void onConfirmLinkHost(srv)}
+                      >
+                        {t('core.monitor.reconcile.confirmLinkBtn')}
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        <div className="flex flex-col gap-1.5" data-testid="monitor-quick-ops-hosts">
+          <div className="text-[11px] font-semibold text-[var(--rh-text-secondary)]">
+            {t('core.monitor.quickOps.hostsTitle')}
+          </div>
+          {filteredQuickItems.length === 0 ? (
+            <div className="rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] px-3 py-4 text-center text-[11px] text-[var(--rh-text-muted)]">
+              {t('core.monitor.quickOps.empty')}
+            </div>
+          ) : (
+            filteredQuickItems.map((item) => {
+              const itemSlug = item.hostId || item.serverId || item.key;
+              return (
+                <div
+                  key={item.key}
+                  data-testid={`quick-ops-item-${itemSlug}`}
+                  className="flex flex-col gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-2.5 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span
+                        className={cn(
+                          'h-2 w-2 shrink-0 rounded-full',
+                          item.online ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-text-muted)]',
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate text-[12px] font-medium text-[var(--rh-text-primary)]">
+                        {item.name}
+                      </span>
+                      {item.regionCode && (
+                        <Badge variant="neutral" className="mono px-1 py-0 text-[9.5px]">
+                          {stripCjkInMono(item.regionCode)}
+                        </Badge>
+                      )}
+                    </div>
+                    <span className="mono shrink-0 text-[10.5px] tabular-nums text-[var(--rh-text-muted)]">
+                      {`CPU ${Math.round(item.cpuPct)}% · MEM ${Math.round(item.memPct)}%`}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span
+                      className={cn(
+                        'truncate text-[10.5px] text-[var(--rh-text-muted)]',
+                        item.ip && !hasCjk(item.ip) && 'mono',
+                      )}
+                    >
+                      {item.ip
+                        ? hasCjk(item.ip)
+                          ? item.ip
+                          : stripCjkInMono(item.ip)
+                        : item.osShort || item.os || '--'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Button
+                        type="button"
+                        size="xs"
+                        variant="outline"
+                        data-testid={`quick-ops-detail-${itemSlug}`}
+                        onClick={() => onInspectItem(item.key)}
+                      >
+                        <EyeIcon className="h-3 w-3" />
+                        <span>{t('core.monitor.quickOps.detailBtn')}</span>
+                      </Button>
+                      {item.hostId && onOpenHostSsh && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid={`quick-ops-ssh-${item.hostId}`}
+                          onClick={() => {
+                            onCloseQuickOps();
+                            onOpenHostSsh(item.hostId!);
+                          }}
+                        >
+                          <TerminalIcon className="h-3 w-3" />
+                          <span className="mono">SSH</span>
+                        </Button>
+                      )}
+                      {item.hostId && onOpenHostSftp && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid={`quick-ops-sftp-${item.hostId}`}
+                          onClick={() => {
+                            onCloseQuickOps();
+                            onOpenHostSftp(item.hostId!);
+                          }}
+                        >
+                          <FolderOpenIcon className="h-3 w-3" />
+                          <span className="mono">SFTP</span>
+                        </Button>
+                      )}
+                      {item.hostId && onRunHostFlow && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => {
+                            onCloseQuickOps();
+                            onRunHostFlow(item.hostId!);
+                          }}
+                        >
+                          <PlayIcon className="h-3 w-3" />
+                          <span>{t('core.monitor.quickOps.flowBtn')}</span>
+                        </Button>
+                      )}
+                      {onAskAgentAboutItem && (
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => onAskAgentAboutItem(item)}
+                        >
+                          <BotIcon className="h-3 w-3" />
+                          <span>{t('core.monitor.quickOps.agentBtn')}</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {unmonitoredHosts.length > 0 && (
+          <div
+            className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2"
+            data-testid="monitor-quick-ops-unmonitored"
+          >
+            <div className="text-[11px] font-semibold text-[var(--rh-text-secondary)]">
+              {t('core.monitor.quickOps.unmonitoredTitle', {
+                count: unmonitoredHosts.length,
+              })}
+            </div>
+            {unmonitoredHosts.map((host) => (
+              <div
+                key={host.id}
+                className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2 py-1.5"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
+                    {host.name}
+                  </div>
+                  <div className="mono truncate text-[10px] text-[var(--rh-text-muted)]">
+                    {stripCjkInMono(host.host)}
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={Boolean(deployingHostId)}
+                  data-testid={`quick-ops-deploy-${host.id}`}
+                  onClick={() => void onDeployProbeToHost(host)}
+                >
+                  {deployingHostId === host.id ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RocketIcon className="h-3 w-3" />
+                  )}
+                  <span>{t('core.monitor.deployProbeBtn')}</span>
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+});
+
+interface MonitorDetailDialogHostProps {
+  detailItemKey: string;
+  hosts: HostRecord[];
+  panelServers: CFPanelServerDTO[];
+  nodes: ProxyNode[];
+  locale: string;
+  monthlyQuotaWarnPct?: number;
+  staticMetaByHost: ReturnType<typeof buildHostStaticMetaMap>;
+  panelUrl: string;
+  onClose: () => void;
+  onSelectItem: (key: string) => void;
+  onOpenHostSsh?: (hostId: string) => void;
+  onOpenHostSftp?: (hostId: string) => void;
+  onOpenHostOverview?: (hostId: string) => void;
+  onRunHostFlow?: (hostId: string) => void;
+  onAskAgent?: (item: MonitorItem) => void;
+}
+
+const MonitorDetailDialogHost = memo(function MonitorDetailDialogHost({
+  detailItemKey,
+  hosts,
+  panelServers,
+  nodes,
+  locale,
+  monthlyQuotaWarnPct,
+  staticMetaByHost,
+  panelUrl,
+  onClose,
+  onSelectItem,
+  onOpenHostSsh,
+  onOpenHostSftp,
+  onOpenHostOverview,
+  onRunHostFlow,
+  onAskAgent,
+}: MonitorDetailDialogHostProps): React.ReactElement | null {
+  const telemetryByHost = useTelemetryByHost();
+  const { allItems } = useMemo(
+    () =>
+      buildMonitorFleet({
+        hosts,
+        telemetryByHost,
+        panelServers,
+        nodes,
+        locale,
+        monthlyQuotaWarnPct,
+        staticMetaByHost,
+      }),
+    [hosts, telemetryByHost, panelServers, nodes, locale, monthlyQuotaWarnPct, staticMetaByHost],
+  );
+  const activeDetailItem = useMemo(
+    () => allItems.find((it) => it.key === detailItemKey) ?? null,
+    [allItems, detailItemKey],
+  );
+  if (!activeDetailItem) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyMonitorDetailDialog
+        item={activeDetailItem}
+        items={allItems}
+        panelUrl={panelUrl}
+        locale={locale}
+        onClose={onClose}
+        onSelectItem={onSelectItem}
+        onOpenHostSsh={onOpenHostSsh}
+        onOpenHostSftp={onOpenHostSftp}
+        onOpenHostOverview={onOpenHostOverview}
+        onRunHostFlow={onRunHostFlow}
+        onAskAgent={onAskAgent}
+      />
+    </Suspense>
+  );
+});
+
 function MonitorDashboardImpl({
   locale,
   settings,
@@ -194,7 +755,6 @@ function MonitorDashboardImpl({
   const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
   const isStandalone = detectRuntimeMode() === 'standalone';
 
-  const telemetryByHost = useTelemetryByHost();
   const hubStatus = useProbeHubStatus();
   const storeHosts = useHostsSnapshot();
   const panelServers = usePanelServers();
@@ -226,7 +786,13 @@ function MonitorDashboardImpl({
   const [deployingHostId, setDeployingHostId] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const wsHubRef = useRef<CfsmVirtualWsHub>(new CfsmVirtualWsHub());
+  const wsHubRef = useRef<CfsmVirtualWsHub | null>(null);
+  const getWsHub = useCallback((): CfsmVirtualWsHub => {
+    if (!wsHubRef.current) {
+      wsHubRef.current = new CfsmVirtualWsHub();
+    }
+    return wsHubRef.current;
+  }, []);
   const wsTickRef = useRef(0);
   const lastThemeNonceRef = useRef(0);
   const lastHostsRefreshTickRef = useRef(hostsRefreshTick);
@@ -459,31 +1025,9 @@ function MonitorDashboardImpl({
 
   const staticMetaByHost = useMemo(() => buildHostStaticMetaMap(hosts, locale), [hosts, locale]);
 
-  const { unboundServers, unmonitoredHosts, allItems, kpis } = useMemo(
-    () =>
-      buildMonitorFleet({
-        hosts,
-        telemetryByHost,
-        panelServers,
-        nodes,
-        locale,
-        monthlyQuotaWarnPct: settings.probeHub?.monthlyQuotaWarnPct,
-        staticMetaByHost,
-      }),
-    [
-      hosts,
-      telemetryByHost,
-      panelServers,
-      nodes,
-      locale,
-      settings.probeHub?.monthlyQuotaWarnPct,
-      staticMetaByHost,
-    ],
-  );
-
-  const activeThemeId = localPanelInfo?.activeThemeId || 'official-default';
+  const activeThemeId = localPanelInfo?.activeThemeId || 'sao';
   const configuredTheme =
-    localPanelInfo?.configuredTheme || settings.probeHub?.dashboardTheme || 'sync';
+    localPanelInfo?.configuredTheme || settings.probeHub?.dashboardTheme || 'sao';
   const cachedThemeSet = useMemo(
     () => new Set<string>(localPanelInfo?.cachedThemes ?? []),
     [localPanelInfo?.cachedThemes],
@@ -528,22 +1072,48 @@ function MonitorDashboardImpl({
     return appendReloadNonce(baseIframeUrl, iframeReloadNonce);
   }, [baseIframeUrl, iframeReloadNonce]);
 
-  const bridgeCtxRef = useRef<CFSMBridgeContext>({
-    items: allItems,
+  const bridgeInputsRef = useRef({
     hosts,
-    telemetryByHost,
+    panelServers,
+    nodes,
+    locale,
+    monthlyQuotaWarnPct: settings.probeHub?.monthlyQuotaWarnPct,
+    staticMetaByHost,
     activeThemeId,
     siteTitle: resolvedSiteTitle,
-    locale,
   });
-  bridgeCtxRef.current = {
-    items: allItems,
+  bridgeInputsRef.current = {
     hosts,
-    telemetryByHost,
+    panelServers,
+    nodes,
+    locale,
+    monthlyQuotaWarnPct: settings.probeHub?.monthlyQuotaWarnPct,
+    staticMetaByHost,
     activeThemeId,
     siteTitle: resolvedSiteTitle,
-    locale,
   };
+
+  const buildCurrentBridgeCtx = useCallback((): CFSMBridgeContext => {
+    const inputs = bridgeInputsRef.current;
+    const telemetryByHost = getTelemetryByHostSnapshot();
+    const { allItems } = buildMonitorFleet({
+      hosts: inputs.hosts,
+      telemetryByHost,
+      panelServers: inputs.panelServers,
+      nodes: inputs.nodes,
+      locale: inputs.locale,
+      monthlyQuotaWarnPct: inputs.monthlyQuotaWarnPct,
+      staticMetaByHost: inputs.staticMetaByHost,
+    });
+    return {
+      items: allItems,
+      hosts: inputs.hosts,
+      telemetryByHost,
+      activeThemeId: inputs.activeThemeId,
+      siteTitle: inputs.siteTitle,
+      locale: inputs.locale,
+    };
+  }, []);
 
   const onOpenProbeSettingsRef = useRef(onOpenProbeSettings);
   onOpenProbeSettingsRef.current = onOpenProbeSettings;
@@ -552,8 +1122,7 @@ function MonitorDashboardImpl({
   expectedIframeOriginRef.current = resolveExpectedIframeOrigin(isStandalone, localPanelInfo);
 
   useEffect(() => {
-    const wsHub = wsHubRef.current;
-    wsHub.clear();
+    wsHubRef.current?.clear();
     iframeInteractedRef.current = false;
   }, [effectiveIframeUrl]);
 
@@ -576,10 +1145,19 @@ function MonitorDashboardImpl({
 
   useEffect(() => {
     if (!isStandalone) return;
-    if (wsHubRef.current.size() > 0) {
-      wsHubRef.current.broadcast(bridgeCtxRef.current, wsTickRef.current);
+    if (wsHubRef.current && wsHubRef.current.size() > 0) {
+      wsHubRef.current.broadcast(buildCurrentBridgeCtx(), wsTickRef.current);
     }
-  }, [allItems, isStandalone]);
+  }, [hosts, panelServers, nodes, activeThemeId, resolvedSiteTitle, locale, isStandalone, buildCurrentBridgeCtx]);
+
+  useEffect(() => {
+    if (!isStandalone) return;
+    return subscribeTelemetryByHost(() => {
+      if (wsHubRef.current && wsHubRef.current.size() > 0) {
+        wsHubRef.current.broadcast(buildCurrentBridgeCtx(), wsTickRef.current);
+      }
+    });
+  }, [isStandalone, buildCurrentBridgeCtx]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -625,6 +1203,17 @@ function MonitorDashboardImpl({
         return;
       }
 
+      if (type === 'rh-cfsm-theme-fallback') {
+        const requested = typeof data.requestedTheme === 'string' ? data.requestedTheme.trim() : '';
+        const fallback = typeof data.fallbackTheme === 'string' ? data.fallbackTheme.trim() : 'sao';
+        if (requested) {
+          const reqLabel = getThemeDisplayLabel(requested, bridgeInputsRef.current.locale);
+          const fbLabel = getThemeDisplayLabel(fallback, bridgeInputsRef.current.locale);
+          setNoticeMsg(`${reqLabel} unavailable offline; showing bundled ${fbLabel}`);
+        }
+        return;
+      }
+
       if (type === 'rh-cfsm-open-external') {
         const url = typeof data.url === 'string' ? data.url : '';
         if (isSafeHttpUrl(url)) {
@@ -647,7 +1236,7 @@ function MonitorDashboardImpl({
 
       if (type === 'rh-cfsm-rpc') {
         const rpcMsg = data as unknown as CFSMRpcRequestMessage;
-        const res = handleCfsmVirtualRpc(rpcMsg, bridgeCtxRef.current);
+        const res = handleCfsmVirtualRpc(rpcMsg, buildCurrentBridgeCtx());
         postToIframe({
           type: 'rh-cfsm-rpc-response',
           id: rpcMsg.id,
@@ -659,17 +1248,17 @@ function MonitorDashboardImpl({
       }
 
       if (type === 'rh-cfsm-ws-open') {
-        wsHubRef.current.open(data as unknown as CFSMWsOpenMessage, postToIframe);
+        getWsHub().open(data as unknown as CFSMWsOpenMessage, postToIframe);
         return;
       }
 
       if (type === 'rh-cfsm-ws-send') {
-        wsHubRef.current.handleSend(data as unknown as CFSMWsSendMessage, bridgeCtxRef.current);
+        getWsHub().handleSend(data as unknown as CFSMWsSendMessage, buildCurrentBridgeCtx());
         return;
       }
 
       if (type === 'rh-cfsm-ws-close') {
-        wsHubRef.current.close((data as unknown as CFSMWsCloseMessage).wsId);
+        wsHubRef.current?.close((data as unknown as CFSMWsCloseMessage).wsId);
       }
     };
 
@@ -677,9 +1266,9 @@ function MonitorDashboardImpl({
     let timer: ReturnType<typeof setInterval> | null = null;
     if (isStandalone) {
       timer = setInterval(() => {
-        if (wsHubRef.current.size() > 0) {
+        if (wsHubRef.current && wsHubRef.current.size() > 0) {
           wsTickRef.current += 1;
-          wsHubRef.current.broadcast(bridgeCtxRef.current, wsTickRef.current);
+          wsHubRef.current.broadcast(buildCurrentBridgeCtx(), wsTickRef.current);
         }
       }, 2500);
     }
@@ -687,9 +1276,9 @@ function MonitorDashboardImpl({
     return () => {
       window.removeEventListener('message', onMessage);
       if (timer) clearInterval(timer);
-      wsHubRef.current.clear();
+      wsHubRef.current?.clear();
     };
-  }, [isStandalone]);
+  }, [isStandalone, buildCurrentBridgeCtx, getWsHub]);
 
   useEffect(() => {
     if (!themeMenuOpen) return;
@@ -885,16 +1474,9 @@ function MonitorDashboardImpl({
     [locale, onAskAgent],
   );
 
-  const activeDetailItem = useMemo(
-    () => (detailItemKey ? allItems.find((it) => it.key === detailItemKey) ?? null : null),
-    [allItems, detailItemKey],
-  );
-
-  const filteredQuickItems = useMemo(() => {
-    const q = quickSearch.trim().toLowerCase();
-    if (!q) return allItems;
-    return allItems.filter((item) => item.searchHaystack.includes(q));
-  }, [allItems, quickSearch]);
+  const handleCloseQuickOps = useCallback(() => {
+    setQuickOpsOpen(false);
+  }, []);
 
   const connState = hubStatus?.connectionState ?? 'disconnected';
   const hubConfigured = Boolean(
@@ -911,14 +1493,6 @@ function MonitorDashboardImpl({
           : { variant: 'neutral' as const, label: t('core.monitor.disconnectedBadge') };
 
   const isBackgroundSyncing = monitorMeta.syncing || connState === 'connecting';
-  const showSyncBadge =
-    hubConfigured && (isBackgroundSyncing || (monitorMeta.panelServersStale && allItems.length > 0));
-  const syncBadgeLabel =
-    allItems.length > 0 && isBackgroundSyncing
-      ? t('core.monitor.cachedSyncingBadge')
-      : allItems.length > 0 && monitorMeta.panelServersStale
-        ? t('core.monitor.cachedStaleBadge')
-        : t('core.monitor.syncingBadge');
 
   const selectedSwitcherId =
     configuredTheme === 'sync'
@@ -935,8 +1509,6 @@ function MonitorDashboardImpl({
       : configuredTheme === 'custom'
         ? t('core.monitor.themeStore.customThemeLabel')
         : getThemeDisplayLabel(activeThemeId, locale);
-
-  const attentionCount = unboundServers.length + unmonitoredHosts.length;
 
   return (
     <div
@@ -972,23 +1544,17 @@ function MonitorDashboardImpl({
             )}
             <span>{connBadge.label}</span>
           </Badge>
-          <Badge
-            variant="neutral"
-            data-testid="monitor-online-badge"
-            className="mono shrink-0 px-1.5 py-0 text-[10.5px] tabular-nums"
-          >
-            {`${kpis.onlineCount}/${kpis.totalCount}`}
-          </Badge>
-          {showSyncBadge && (
-            <Badge
-              variant="neutral"
-              data-testid="monitor-sync-badge"
-              className="hidden shrink-0 gap-1 px-1.5 py-0 text-[10.5px] text-[var(--rh-text-muted)] md:inline-flex"
-            >
-              {isBackgroundSyncing && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
-              <span>{syncBadgeLabel}</span>
-            </Badge>
-          )}
+          <MonitorHeaderFleetBadges
+            hosts={hosts}
+            panelServers={panelServers}
+            nodes={nodes}
+            locale={locale}
+            monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
+            staticMetaByHost={staticMetaByHost}
+            hubConfigured={hubConfigured}
+            isBackgroundSyncing={isBackgroundSyncing}
+            panelServersStale={monitorMeta.panelServersStale}
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -1125,7 +1691,11 @@ function MonitorDashboardImpl({
                         <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
                           {isSelected && <CheckIcon className="h-3 w-3" />}
                         </span>
-                        <span className="truncate">{theme.name}</span>
+                        <span className="truncate">
+                          {theme.official
+                            ? t('core.monitor.themeStore.officialDefault')
+                            : theme.name}
+                        </span>
                       </span>
                       <span className="shrink-0 text-[10px] text-[var(--rh-text-muted)]">
                         {cachedThemeSet.has(theme.id)
@@ -1160,15 +1730,14 @@ function MonitorDashboardImpl({
             >
               <WrenchIcon className="h-3 w-3" />
               <span className="hidden md:inline">{t('core.monitor.quickOps.btn')}</span>
-              {attentionCount > 0 && (
-                <Badge
-                  variant="warning"
-                  data-testid="monitor-quick-ops-badge"
-                  className="mono px-1 py-0 text-[9.5px] leading-tight"
-                >
-                  {attentionCount}
-                </Badge>
-              )}
+              <MonitorQuickOpsAttentionBadge
+                hosts={hosts}
+                panelServers={panelServers}
+                nodes={nodes}
+                locale={locale}
+                monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
+                staticMetaByHost={staticMetaByHost}
+              />
             </PopoverTrigger>
             <PopoverPopup
               align="end"
@@ -1176,301 +1745,33 @@ function MonitorDashboardImpl({
               data-testid="monitor-quick-ops-popover"
               className="flex max-h-[76vh] w-[460px] max-w-[calc(100vw-24px)] flex-col gap-2.5 overflow-hidden p-3"
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  <ServerIcon className="h-3.5 w-3.5 text-[var(--rh-brand-text)]" />
-                  <span className="text-[12.5px] font-semibold text-[var(--rh-text-primary)]">
-                    {t('core.monitor.quickOps.title')}
-                  </span>
-                </div>
-                <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
-                  {`${kpis.onlineCount}/${kpis.totalCount}`}
-                </span>
-              </div>
-
-              <div className="relative flex items-center">
-                <SearchIcon className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-[var(--rh-text-muted)]" />
-                <Input
-                  value={quickSearch}
-                  onChange={(e) => setQuickSearch(e.target.value)}
-                  placeholder={t('core.monitor.searchPlaceholder')}
-                  aria-label={t('core.monitor.searchPlaceholder')}
-                  data-testid="monitor-quick-ops-search"
-                  className="h-7 pr-7 pl-8 text-[11.5px]"
+              {quickOpsOpen && (
+                <MonitorQuickOpsBody
+                  locale={locale}
+                  hosts={hosts}
+                  panelServers={panelServers}
+                  nodes={nodes}
+                  monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
+                  staticMetaByHost={staticMetaByHost}
+                  quickSearch={quickSearch}
+                  onQuickSearchChange={setQuickSearch}
+                  adoptingId={adoptingId}
+                  linkingServerId={linkingServerId}
+                  linkTargetHostId={linkTargetHostId}
+                  deployingHostId={deployingHostId}
+                  onSetLinkingServerId={setLinkingServerId}
+                  onSetLinkTargetHostId={setLinkTargetHostId}
+                  onAdoptNewHost={handleAdoptNewHost}
+                  onConfirmLinkHost={handleConfirmLinkHost}
+                  onDeployProbeToHost={handleDeployProbeToHost}
+                  onInspectItem={handleInspectItem}
+                  onCloseQuickOps={handleCloseQuickOps}
+                  onOpenHostSsh={onOpenHostSsh}
+                  onOpenHostSftp={onOpenHostSftp}
+                  onRunHostFlow={onRunHostFlow}
+                  onAskAgentAboutItem={onAskAgent ? handleAskAgentAboutItem : undefined}
                 />
-                {quickSearch && (
-                  <button
-                    type="button"
-                    aria-label={t('core.monitor.searchClear')}
-                    onClick={() => setQuickSearch('')}
-                    className="absolute right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded border-0 bg-transparent text-[var(--rh-text-muted)] hover:text-[var(--rh-text-primary)]"
-                  >
-                    <XIcon className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-
-              <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto pr-0.5">
-                {unboundServers.length > 0 && (
-                  <div
-                    className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-warning)]/35 bg-[var(--rh-warning-soft)]/35 p-2"
-                    data-testid="monitor-quick-ops-unbound"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-[var(--rh-text-primary)]">
-                      <span>
-                        {t('core.monitor.quickOps.unboundTitle', { count: unboundServers.length })}
-                      </span>
-                    </div>
-                    {unboundServers.map((srv) => {
-                      const isLinking = linkingServerId === srv.serverId;
-                      return (
-                        <div
-                          key={srv.serverId}
-                          data-testid={`quick-ops-unbound-${srv.serverId}`}
-                          className="flex flex-col gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] p-2"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
-                                {srv.name || srv.serverId}
-                              </div>
-                              <div className="mono truncate text-[10px] text-[var(--rh-text-muted)]">
-                                {stripCjkInMono(srv.ip || srv.serverId)}
-                              </div>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="primary"
-                                disabled={Boolean(adoptingId)}
-                                data-testid={`quick-ops-adopt-${srv.serverId}`}
-                                onClick={() => void handleAdoptNewHost(srv)}
-                              >
-                                <PlusCircleIcon className="h-3 w-3" />
-                                <span>{t('core.monitor.reconcile.adoptBtn')}</span>
-                              </Button>
-                              {hosts.length > 0 && (
-                                <Button
-                                  type="button"
-                                  size="xs"
-                                  variant="outline"
-                                  disabled={Boolean(adoptingId)}
-                                  onClick={() => {
-                                    setLinkingServerId(isLinking ? null : srv.serverId);
-                                    setLinkTargetHostId(hosts[0]?.id ?? '');
-                                  }}
-                                >
-                                  <Link2Icon className="h-3 w-3" />
-                                  <span>{t('core.monitor.reconcile.linkBtn')}</span>
-                                </Button>
-                              )}
-                            </div>
-                          </div>
-                          {isLinking && hosts.length > 0 && (
-                            <div className="flex items-center gap-1.5 pt-0.5">
-                              <Select
-                                value={linkTargetHostId}
-                                onValueChange={(v) => v && setLinkTargetHostId(v)}
-                              >
-                                <SelectTrigger className="h-6 flex-1 text-[11px]">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectPopup>
-                                  {hosts.map((h) => (
-                                    <SelectItem key={h.id} value={h.id}>
-                                      {h.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectPopup>
-                              </Select>
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="primary"
-                                disabled={!linkTargetHostId || Boolean(adoptingId)}
-                                onClick={() => void handleConfirmLinkHost(srv)}
-                              >
-                                {t('core.monitor.reconcile.confirmLinkBtn')}
-                              </Button>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                <div className="flex flex-col gap-1.5" data-testid="monitor-quick-ops-hosts">
-                  <div className="text-[11px] font-semibold text-[var(--rh-text-secondary)]">
-                    {t('core.monitor.quickOps.hostsTitle')}
-                  </div>
-                  {filteredQuickItems.length === 0 ? (
-                    <div className="rounded-[var(--rh-radius-sm)] border border-dashed border-[var(--rh-border-subtle)] px-3 py-4 text-center text-[11px] text-[var(--rh-text-muted)]">
-                      {t('core.monitor.quickOps.empty')}
-                    </div>
-                  ) : (
-                    filteredQuickItems.map((item) => {
-                      const itemSlug = item.hostId || item.serverId || item.key;
-                      return (
-                      <div
-                        key={item.key}
-                        data-testid={`quick-ops-item-${itemSlug}`}
-                        className="flex flex-col gap-1.5 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-2.5 py-2"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <span
-                              className={cn(
-                                'h-2 w-2 shrink-0 rounded-full',
-                                item.online ? 'bg-[var(--rh-success)]' : 'bg-[var(--rh-text-muted)]',
-                              )}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate text-[12px] font-medium text-[var(--rh-text-primary)]">
-                              {item.name}
-                            </span>
-                            {item.regionCode && (
-                              <Badge variant="neutral" className="mono px-1 py-0 text-[9.5px]">
-                                {stripCjkInMono(item.regionCode)}
-                              </Badge>
-                            )}
-                          </div>
-                          <span className="mono shrink-0 text-[10.5px] tabular-nums text-[var(--rh-text-muted)]">
-                            {`CPU ${Math.round(item.cpuPct)}% · MEM ${Math.round(item.memPct)}%`}
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span
-                            className={cn(
-                              'truncate text-[10.5px] text-[var(--rh-text-muted)]',
-                              item.ip && !hasCjk(item.ip) && 'mono',
-                            )}
-                          >
-                            {item.ip
-                              ? hasCjk(item.ip)
-                                ? item.ip
-                                : stripCjkInMono(item.ip)
-                              : item.osShort || item.os || '--'}
-                          </span>
-                          <div className="flex flex-wrap items-center gap-1">
-                            <Button
-                              type="button"
-                              size="xs"
-                              variant="outline"
-                              data-testid={`quick-ops-detail-${itemSlug}`}
-                              onClick={() => handleInspectItem(item.key)}
-                            >
-                              <EyeIcon className="h-3 w-3" />
-                              <span>{t('core.monitor.quickOps.detailBtn')}</span>
-                            </Button>
-                            {item.hostId && onOpenHostSsh && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                data-testid={`quick-ops-ssh-${item.hostId}`}
-                                onClick={() => {
-                                  setQuickOpsOpen(false);
-                                  onOpenHostSsh(item.hostId!);
-                                }}
-                              >
-                                <TerminalIcon className="h-3 w-3" />
-                                <span className="mono">SSH</span>
-                              </Button>
-                            )}
-                            {item.hostId && onOpenHostSftp && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                data-testid={`quick-ops-sftp-${item.hostId}`}
-                                onClick={() => {
-                                  setQuickOpsOpen(false);
-                                  onOpenHostSftp(item.hostId!);
-                                }}
-                              >
-                                <FolderOpenIcon className="h-3 w-3" />
-                                <span className="mono">SFTP</span>
-                              </Button>
-                            )}
-                            {item.hostId && onRunHostFlow && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                onClick={() => {
-                                  setQuickOpsOpen(false);
-                                  onRunHostFlow(item.hostId!);
-                                }}
-                              >
-                                <PlayIcon className="h-3 w-3" />
-                                <span>{t('core.monitor.quickOps.flowBtn')}</span>
-                              </Button>
-                            )}
-                            {onAskAgent && (
-                              <Button
-                                type="button"
-                                size="xs"
-                                variant="ghost"
-                                onClick={() => handleAskAgentAboutItem(item)}
-                              >
-                                <BotIcon className="h-3 w-3" />
-                                <span>{t('core.monitor.quickOps.agentBtn')}</span>
-                              </Button>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                      );
-                    })
-                  )}
-                </div>
-
-                {unmonitoredHosts.length > 0 && (
-                  <div
-                    className="flex flex-col gap-1.5 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2"
-                    data-testid="monitor-quick-ops-unmonitored"
-                  >
-                    <div className="text-[11px] font-semibold text-[var(--rh-text-secondary)]">
-                      {t('core.monitor.quickOps.unmonitoredTitle', {
-                        count: unmonitoredHosts.length,
-                      })}
-                    </div>
-                    {unmonitoredHosts.map((host) => (
-                      <div
-                        key={host.id}
-                        className="flex items-center justify-between gap-2 rounded-[var(--rh-radius-sm)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-surface)] px-2 py-1.5"
-                      >
-                        <div className="min-w-0">
-                          <div className="truncate text-[11.5px] font-medium text-[var(--rh-text-primary)]">
-                            {host.name}
-                          </div>
-                          <div className="mono truncate text-[10px] text-[var(--rh-text-muted)]">
-                            {stripCjkInMono(host.host)}
-                          </div>
-                        </div>
-                        <Button
-                          type="button"
-                          size="xs"
-                          variant="outline"
-                          disabled={Boolean(deployingHostId)}
-                          data-testid={`quick-ops-deploy-${host.id}`}
-                          onClick={() => void handleDeployProbeToHost(host)}
-                        >
-                          {deployingHostId === host.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <RocketIcon className="h-3 w-3" />
-                          )}
-                          <span>{t('core.monitor.deployProbeBtn')}</span>
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              )}
             </PopoverPopup>
           </Popover>
 
@@ -1600,22 +1901,24 @@ function MonitorDashboardImpl({
         </Suspense>
       )}
 
-      {activeDetailItem && (
-        <Suspense fallback={null}>
-          <LazyMonitorDetailDialog
-            item={activeDetailItem}
-            items={allItems}
-            panelUrl={resolvedPanelUrl}
-            locale={locale}
-            onClose={handleCloseDetail}
-            onSelectItem={handleInspectItem}
-            onOpenHostSsh={onOpenHostSsh}
-            onOpenHostSftp={onOpenHostSftp}
-            onOpenHostOverview={onOpenHostOverview}
-            onRunHostFlow={onRunHostFlow}
-            onAskAgent={onAskAgent ? handleAskAgentAboutItem : undefined}
-          />
-        </Suspense>
+      {detailItemKey && (
+        <MonitorDetailDialogHost
+          detailItemKey={detailItemKey}
+          hosts={hosts}
+          panelServers={panelServers}
+          nodes={nodes}
+          locale={locale}
+          monthlyQuotaWarnPct={settings.probeHub?.monthlyQuotaWarnPct}
+          staticMetaByHost={staticMetaByHost}
+          panelUrl={resolvedPanelUrl}
+          onClose={handleCloseDetail}
+          onSelectItem={handleInspectItem}
+          onOpenHostSsh={onOpenHostSsh}
+          onOpenHostSftp={onOpenHostSftp}
+          onOpenHostOverview={onOpenHostOverview}
+          onRunHostFlow={onRunHostFlow}
+          onAskAgent={onAskAgent ? handleAskAgentAboutItem : undefined}
+        />
       )}
     </div>
   );

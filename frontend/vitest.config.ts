@@ -12,9 +12,6 @@ export default defineConfig({
       '@': path.resolve(__dirname, 'src'),
       '@bindings': path.resolve(__dirname, 'bindings'),
       '@spec-tokens': path.resolve(__dirname, '../.spec/tokens.css'),
-      'rehype-raw': path.resolve(__dirname, 'src/lib/rehype-raw-noop.ts'),
-      'rehype-harden': path.resolve(__dirname, 'src/lib/rehype-harden-noop.ts'),
-      'remark-gfm': path.resolve(__dirname, 'src/lib/remark-gfm-parse-only.ts'),
     },
   },
   test: {

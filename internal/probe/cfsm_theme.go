@@ -14,24 +14,32 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
+
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/probe/cfsmassets"
 	"routehelm/internal/store"
 )
 
 const (
-	cfsmOfficialThemeStoreRawURL = "https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/refs/heads/main/themes.json"
-	maxCFSMThemeCatalogBytes     = 2 << 20
-	maxCFSMThemeFileBytes        = 16 << 20
-	maxCFSMThemePrefetchFiles    = 24
-	cfsmOfficialDefaultName      = "Official Default"
+	cfsmOfficialThemeStoreRawURL     = "https://raw.githubusercontent.com/huilang-me/CFSM-Theme-Store/refs/heads/main/themes.json"
+	cfsmOfficialDefaultRemoteBaseURL = "https://huilang-me.github.io/CF-Server-Monitor"
+	cfsmOfficialPublicRawBaseURL     = "https://raw.githubusercontent.com/huilang-me/CF-Server-Monitor/9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c/public"
+	cfsmDefaultLocalThemeID          = "sao"
+	cfsmOfficialDefaultThemeID       = "official-default"
+	cfsmOfficialDefaultCacheKey      = "official-default-builtin"
+	cfsmSharedPublicCacheKey         = "cfsm-shared-public"
+	maxCFSMThemeCatalogBytes         = 2 << 20
+	maxCFSMThemeFileBytes            = 16 << 20
+	maxCFSMThemePrefetchFiles        = 24
+	maxCFSMOfficialPrefetchFiles     = 40
+	cfsmOfficialDefaultName          = "Official Default"
 )
 
 type CFSMThemeEntry struct {
@@ -940,8 +948,10 @@ func (m *HubManager) AdoptPanelServer(ctx context.Context, req AdoptPanelServerR
 func NormalizeCFSMThemeID(raw string) string {
 	id := strings.ToLower(strings.TrimSpace(raw))
 	switch id {
-	case "", "default", "official", "routehelm":
-		return "official-default"
+	case "", "default", "routehelm":
+		return cfsmDefaultLocalThemeID
+	case "official":
+		return cfsmOfficialDefaultThemeID
 	case "lumina":
 		return "luminaplus"
 	case "atlas":
@@ -989,25 +999,25 @@ func manifestEntryToCFSMTheme(t cfsmassets.ThemeManifestEntry) CFSMThemeEntry {
 
 func officialDefaultThemeEntry() CFSMThemeEntry {
 	for _, t := range cfsmassets.ThemeList() {
-		if strings.EqualFold(t.ID, "official-default") || t.Official {
+		if strings.EqualFold(t.ID, cfsmOfficialDefaultThemeID) || t.Official {
 			e := manifestEntryToCFSMTheme(t)
 			e.Official = true
-			e.Bundled = true
+			e.Bundled = t.Bundled
 			e.ThemeURL = ""
 			return e
 		}
 	}
 	return CFSMThemeEntry{
-		ID:          "official-default",
+		ID:          cfsmOfficialDefaultThemeID,
 		Name:        cfsmOfficialDefaultName,
 		Author:      "huilang-me",
 		Repo:        "huilang-me/CF-Server-Monitor",
 		RepoURL:     "https://github.com/huilang-me/CF-Server-Monitor",
 		Branch:      "main",
 		License:     "MIT",
-		Bundled:     true,
+		Bundled:     false,
 		ThemeURL:    "",
-		Description: "Built-in official CF-Server-Monitor Web UI.",
+		Description: "Official CF-Server-Monitor Web UI (downloaded on demand).",
 		Tags:        []string{"Official", "Builtin"},
 		Official:    true,
 		Source:      "builtin",
@@ -1023,9 +1033,9 @@ func curatedBuiltinCFSMThemes() []CFSMThemeEntry {
 	hasOfficial := false
 	for _, t := range list {
 		e := manifestEntryToCFSMTheme(t)
-		if strings.EqualFold(e.ID, "official-default") || e.Official {
+		if strings.EqualFold(e.ID, cfsmOfficialDefaultThemeID) || e.Official {
 			e.Official = true
-			e.Bundled = true
+			e.Bundled = t.Bundled
 			e.ThemeURL = ""
 			hasOfficial = true
 			out = append([]CFSMThemeEntry{e}, out...)
@@ -1115,11 +1125,12 @@ func enrichCFSMThemesWithLocalStatus(entries []CFSMThemeEntry, cacheDir string) 
 				cp.RepoURL = "https://github.com/" + strings.TrimPrefix(m.Repo, "/")
 			}
 		}
-		if cp.Official && strings.TrimSpace(cp.ThemeURL) == "" {
-			cp.Bundled = true
-		}
-		if !cp.Bundled && strings.TrimSpace(cp.ThemeURL) != "" && cacheDir != "" {
-			cp.Cached = isThemeCachedOnDisk(cacheDir, cp.ThemeURL)
+		if !cp.Bundled && cacheDir != "" {
+			if strings.TrimSpace(cp.ThemeURL) != "" {
+				cp.Cached = isThemeCachedOnDisk(cacheDir, cp.ThemeURL)
+			} else if cp.Official || strings.EqualFold(cp.ID, cfsmOfficialDefaultThemeID) {
+				cp.Cached = isOfficialDefaultCachedOnDisk(cacheDir)
+			}
 		}
 		out[i] = cp
 	}
@@ -1985,7 +1996,7 @@ func mergeCleanPanelTags(panelTags, hostTags []string) []string {
 	return out
 }
 
-var reMonitorSlugBad = regexp.MustCompile(`[^a-z0-9-]+`)
+var reMonitorSlugBad = lazyre.Regexp{Pattern: `[^a-z0-9-]+`}
 
 func slugifyMonitorID(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
@@ -2036,8 +2047,12 @@ func generateUniqueMonitorHostID(existing []store.HostRecord, name, serverID str
 }
 
 var (
-	reSafeGitHubSeg = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-	reHTMLAssetRef  = regexp.MustCompile(`(?i)(?:src|href)\s*=\s*["']((?:\.?/)?assets/[^"'#?]+)`)
+	reSafeGitHubSeg               = lazyre.Regexp{Pattern: `^[A-Za-z0-9._-]+$`}
+	reHTMLAssetRef                = lazyre.Regexp{Pattern: `(?i)(?:src|href)\s*=\s*["']((?:\.?/)?(?:assets|static)/[^"'#?]+)`}
+	reJSRelativeStaticChunk       = lazyre.Regexp{Pattern: `["']\.\/([A-Za-z0-9._-]+\.(?:js|mjs|css|jpg|jpeg|png|webp|svg|woff2?))["']`}
+	reStripCFChallengeScript      = lazyre.Regexp{Pattern: `(?is)<script\b[^>]*>[^<]*(?:__CF\$cv\$params|/cdn-cgi/challenge-platform)[\s\S]*?</script>\s*`}
+	reStripDemoBgStyle            = lazyre.Regexp{Pattern: `(?is)<style\b[^>]*>\s*body\s*\{[^<]*background-image\s*:[\s\S]*?</style>\s*`}
+	reOfficialStaticAttr          = lazyre.Regexp{Pattern: `(?i)\b(src|href)=(["'])\.?/?static/`}
 )
 
 type cachedThemeMeta struct {
@@ -2426,7 +2441,7 @@ func extractReferencedThemeAssets(html string) []string {
 		}
 		raw := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(m[1]), "./"), "/")
 		clean, ok := sanitizeThemeAssetRelPath(raw)
-		if !ok || !strings.HasPrefix(clean, "assets/") {
+		if !ok || (!strings.HasPrefix(clean, "assets/") && !strings.HasPrefix(clean, "static/")) {
 			continue
 		}
 		if _, dup := seen[clean]; dup {
@@ -2439,6 +2454,534 @@ func extractReferencedThemeAssets(html string) []string {
 		}
 	}
 	return out
+}
+
+func officialDefaultCacheDir(cacheDir string) (string, error) {
+	root := themeCacheRootDir(cacheDir)
+	if root == "" {
+		return "", errors.New("cache directory unavailable")
+	}
+	return filepath.Join(root, cfsmOfficialDefaultCacheKey), nil
+}
+
+func sharedPublicCacheDir(cacheDir string) (string, error) {
+	root := themeCacheRootDir(cacheDir)
+	if root == "" {
+		return "", errors.New("cache directory unavailable")
+	}
+	return filepath.Join(root, cfsmSharedPublicCacheKey), nil
+}
+
+func isOfficialDefaultCachedOnDisk(cacheDir string) bool {
+	if strings.TrimSpace(cacheDir) == "" {
+		return false
+	}
+	dir, err := officialDefaultCacheDir(cacheDir)
+	if err != nil {
+		return false
+	}
+	idxPath, _, ok := resolveSafeCacheFilePath(dir, "index.html")
+	if !ok {
+		return false
+	}
+	info, err := os.Stat(idxPath)
+	return err == nil && !info.IsDir() && info.Size() > 0
+}
+
+func readCachedOfficialDefaultFile(cacheDir, relPath string) ([]byte, string, bool) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return nil, "", false
+	}
+	dir, err := officialDefaultCacheDir(cacheDir)
+	if err != nil {
+		return nil, "", false
+	}
+	absPath, cleanRel, ok := resolveSafeCacheFilePath(dir, relPath)
+	if !ok {
+		return nil, "", false
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, "", false
+	}
+	return data, cfsmassets.ContentTypeForPath(cleanRel), true
+}
+
+func readCachedOfficialDefaultRawBase(cacheDir string) string {
+	dir, err := officialDefaultCacheDir(cacheDir)
+	if err != nil {
+		return ""
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "meta.json"))
+	if err != nil {
+		return ""
+	}
+	var meta cachedThemeMeta
+	if json.Unmarshal(raw, &meta) != nil {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(meta.RawBase), "/")
+}
+
+func recordOfficialDefaultMetaFiles(cacheDir, rawBase string, relPaths []string) {
+	if strings.TrimSpace(cacheDir) == "" {
+		return
+	}
+	dir, err := officialDefaultCacheDir(cacheDir)
+	if err != nil {
+		return
+	}
+	metaPath := filepath.Join(dir, "meta.json")
+	cfsmThemeCacheMetaMu.Lock()
+	defer cfsmThemeCacheMetaMu.Unlock()
+	var meta cachedThemeMeta
+	if rawMeta, rerr := os.ReadFile(metaPath); rerr == nil {
+		_ = json.Unmarshal(rawMeta, &meta)
+	}
+	meta.ThemeID = cfsmOfficialDefaultThemeID
+	meta.ThemeURL = ""
+	if strings.TrimSpace(rawBase) != "" {
+		meta.RawBase = strings.TrimRight(strings.TrimSpace(rawBase), "/")
+	}
+	meta.CachedAt = time.Now().UTC().Format(time.RFC3339)
+	existing := make(map[string]struct{}, len(meta.Files)+len(relPaths))
+	for _, f := range meta.Files {
+		existing[f] = struct{}{}
+	}
+	for _, rel := range relPaths {
+		if rel == "" {
+			continue
+		}
+		if _, ok := existing[rel]; !ok {
+			existing[rel] = struct{}{}
+			meta.Files = append(meta.Files, rel)
+		}
+	}
+	if len(meta.Files) > 0 {
+		sort.Strings(meta.Files)
+	}
+	if metaBytes, merr := json.MarshalIndent(meta, "", "  "); merr == nil {
+		_ = writeAtomicCacheFile(metaPath, metaBytes)
+	}
+}
+
+func sanitizeOfficialDefaultRemoteHTML(rawHTML string) (string, error) {
+	cleaned := reStripCFChallengeScript.ReplaceAllString(rawHTML, "")
+	cleaned = reStripDemoBgStyle.ReplaceAllString(cleaned, "")
+	cleaned = reOfficialStaticAttr.ReplaceAllString(cleaned, `$1=$2/static/`)
+
+	lower := strings.ToLower(cleaned)
+	if strings.Contains(lower, "/src/frontend/main.js") {
+		return "", errors.New("official-default source returned unbuilt Vite dev HTML")
+	}
+	hasAppRoot := strings.Contains(lower, `id="app"`) || strings.Contains(lower, `id='app'`)
+	hasBuiltAsset := strings.Contains(lower, "/static/")
+	if !hasAppRoot || !hasBuiltAsset {
+		return "", errors.New("official-default upstream did not return built dashboard HTML")
+	}
+	return cleaned, nil
+}
+
+func deriveBaseURLFromFetchedDoc(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	cp := *u
+	cp.RawQuery = ""
+	cp.Fragment = ""
+	p := cp.Path
+	for _, suffix := range []string{"/dashboard.html", "/index.html"} {
+		if strings.HasSuffix(strings.ToLower(p), suffix) {
+			p = p[:len(p)-len(suffix)]
+			break
+		}
+	}
+	cp.Path = strings.TrimRight(p, "/")
+	return strings.TrimRight(cp.String(), "/")
+}
+
+func fetchRawOfficialAsset(ctx context.Context, hc *http.Client, targetURL string) ([]byte, *url.URL, error) {
+	if _, verr := netsec.ValidatePublicURL(targetURL, allowLoopbackProbeHub()); verr != nil {
+		return nil, nil, verr
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	req.Header.Set("User-Agent", "RouteHelm-CFSM-Theme-Cache")
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, resp.Request.URL, fmt.Errorf("GET %s returned HTTP %d", targetURL, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxCFSMThemeFileBytes+1))
+	if err != nil {
+		return nil, resp.Request.URL, err
+	}
+	if len(body) > maxCFSMThemeFileBytes {
+		return nil, resp.Request.URL, fmt.Errorf("asset %s exceeds 16 MiB limit", targetURL)
+	}
+	return body, resp.Request.URL, nil
+}
+
+func extractViteLazyStaticChunks(jsText string, limit int) []string {
+	matches := reJSRelativeStaticChunk.FindAllStringSubmatch(jsText, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if len(m) < 2 {
+			continue
+		}
+		rel := "static/" + strings.TrimPrefix(strings.TrimSpace(m[1]), "/")
+		clean, ok := sanitizeThemeAssetRelPath(rel)
+		if !ok || !strings.HasPrefix(clean, "static/") {
+			continue
+		}
+		if _, dup := seen[clean]; dup {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func fetchAndCacheOfficialDefaultFileInternal(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	candidateBases []string,
+	relPath string,
+	updateMeta bool,
+) ([]byte, string, bool, error) {
+	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
+	if !ok {
+		return nil, "", false, fmt.Errorf("%w: invalid official-default asset path", ErrInvalidProbeInput)
+	}
+	if data, ct, hit := readCachedOfficialDefaultFile(cacheDir, cleanRel); hit {
+		return data, ct, false, nil
+	}
+	if hc == nil {
+		hc = netsec.NewSafeHTTPClient(25*time.Second, allowLoopbackProbeHub(), nil, nil)
+	}
+
+	seenBase := make(map[string]struct{}, len(candidateBases)+1)
+	orderedBases := make([]string, 0, len(candidateBases)+1)
+	if stored := readCachedOfficialDefaultRawBase(cacheDir); stored != "" {
+		seenBase[stored] = struct{}{}
+		orderedBases = append(orderedBases, stored)
+	}
+	for _, b := range candidateBases {
+		cleanBase := strings.TrimRight(strings.TrimSpace(b), "/")
+		if cleanBase == "" {
+			continue
+		}
+		if _, dup := seenBase[cleanBase]; dup {
+			continue
+		}
+		seenBase[cleanBase] = struct{}{}
+		orderedBases = append(orderedBases, cleanBase)
+	}
+	if len(orderedBases) == 0 {
+		orderedBases = append(orderedBases, cfsmOfficialDefaultRemoteBaseURL)
+	}
+
+	rawSegs := strings.Split(cleanRel, "/")
+	escapedSegs := make([]string, len(rawSegs))
+	for i, seg := range rawSegs {
+		escapedSegs[i] = url.PathEscape(seg)
+	}
+	escapedPath := strings.Join(escapedSegs, "/")
+
+	var lastErr error
+	for _, base := range orderedBases {
+		body, finalURL, err := fetchRawOfficialAsset(ctx, hc, base+"/"+escapedPath)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(cacheDir) != "" {
+			if dir, derr := officialDefaultCacheDir(cacheDir); derr == nil {
+				if absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel); pok {
+					_ = writeAtomicCacheFile(absPath, body)
+					if updateMeta {
+						resolvedBase := base
+						if finalURL != nil {
+							if idx := strings.Index(finalURL.Path, "/"+cleanRel); idx >= 0 {
+								cp := *finalURL
+								cp.Path = strings.TrimRight(finalURL.Path[:idx], "/")
+								cp.RawQuery = ""
+								cp.Fragment = ""
+								resolvedBase = strings.TrimRight(cp.String(), "/")
+							}
+						}
+						recordOfficialDefaultMetaFiles(cacheDir, resolvedBase, []string{cleanRel})
+					}
+				}
+			}
+		}
+		return body, cfsmassets.ContentTypeForPath(cleanRel), true, nil
+	}
+	if lastErr == nil {
+		lastErr = os.ErrNotExist
+	}
+	return nil, "", false, lastErr
+}
+
+func fetchAndCacheOfficialDefaultFile(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	candidateBases []string,
+	relPath string,
+) ([]byte, string, bool, error) {
+	return fetchAndCacheOfficialDefaultFileInternal(ctx, hc, cacheDir, candidateBases, relPath, true)
+}
+
+func prefetchOfficialDefaultTheme(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	candidateBases []string,
+) (int, error) {
+	if hc == nil {
+		hc = netsec.NewPooledSafeHTTPClient(25*time.Second, allowLoopbackProbeHub(), nil, nil)
+		defer hc.CloseIdleConnections()
+	}
+
+	var (
+		htmlStr         string
+		resolvedBase    string
+		downloadedFiles = make([]string, 0, 20)
+	)
+	if cachedHTML, _, hit := readCachedOfficialDefaultFile(cacheDir, "index.html"); hit && len(cachedHTML) > 0 {
+		htmlStr = string(cachedHTML)
+		resolvedBase = readCachedOfficialDefaultRawBase(cacheDir)
+	} else {
+		bases := make([]string, 0, len(candidateBases)+1)
+		for _, b := range candidateBases {
+			if clean := strings.TrimRight(strings.TrimSpace(b), "/"); clean != "" {
+				bases = append(bases, clean)
+			}
+		}
+		if len(bases) == 0 {
+			bases = append(bases, cfsmOfficialDefaultRemoteBaseURL)
+		}
+
+		var lastErr error
+		for _, base := range bases {
+			docCandidates := []string{base + "/dashboard.html", base + "/", base + "/index.html"}
+			for _, docURL := range docCandidates {
+				body, finalURL, err := fetchRawOfficialAsset(ctx, hc, docURL)
+				if err != nil {
+					lastErr = err
+					continue
+				}
+				sanitized, serr := sanitizeOfficialDefaultRemoteHTML(string(body))
+				if serr != nil {
+					lastErr = serr
+					continue
+				}
+				htmlStr = sanitized
+				if derived := deriveBaseURLFromFetchedDoc(finalURL); derived != "" {
+					resolvedBase = derived
+				} else {
+					resolvedBase = base
+				}
+				if strings.TrimSpace(cacheDir) != "" {
+					if dir, derr := officialDefaultCacheDir(cacheDir); derr == nil {
+						if absPath, _, pok := resolveSafeCacheFilePath(dir, "index.html"); pok {
+							_ = writeAtomicCacheFile(absPath, []byte(sanitized))
+						}
+					}
+				}
+				downloadedFiles = append(downloadedFiles, "index.html")
+				break
+			}
+			if htmlStr != "" {
+				break
+			}
+		}
+		if htmlStr == "" {
+			if lastErr == nil {
+				lastErr = errors.New("official-default upstream unavailable")
+			}
+			return 0, lastErr
+		}
+	}
+
+	assetBases := candidateBases
+	if resolvedBase != "" {
+		assetBases = append([]string{resolvedBase}, candidateBases...)
+	}
+
+	refs := extractReferencedThemeAssets(htmlStr)
+	lazyQueue := make([]string, 0, 16)
+	seenLazy := make(map[string]struct{}, len(refs)+16)
+	for _, r := range refs {
+		seenLazy[r] = struct{}{}
+	}
+
+	if len(refs) > 0 {
+		workers := cfsmThemePrefetchConcurrency
+		if len(refs) < workers {
+			workers = len(refs)
+		}
+		jobs := make(chan string, len(refs))
+		for _, rel := range refs {
+			jobs <- rel
+		}
+		close(jobs)
+
+		var (
+			mu sync.Mutex
+			wg sync.WaitGroup
+		)
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				for rel := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					data, _, downloaded, aerr := fetchAndCacheOfficialDefaultFileInternal(ctx, hc, cacheDir, assetBases, rel, false)
+					if aerr != nil {
+						continue
+					}
+					mu.Lock()
+					if downloaded {
+						downloadedFiles = append(downloadedFiles, rel)
+					}
+					if strings.HasPrefix(rel, "static/") && strings.HasSuffix(strings.ToLower(rel), ".js") && len(data) > 0 {
+						for _, chunk := range extractViteLazyStaticChunks(string(data), maxCFSMOfficialPrefetchFiles) {
+							if _, exists := seenLazy[chunk]; !exists {
+								seenLazy[chunk] = struct{}{}
+								lazyQueue = append(lazyQueue, chunk)
+							}
+						}
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	if len(lazyQueue) > maxCFSMOfficialPrefetchFiles {
+		lazyQueue = lazyQueue[:maxCFSMOfficialPrefetchFiles]
+	}
+	if len(lazyQueue) > 0 {
+		workers := cfsmThemePrefetchConcurrency
+		if len(lazyQueue) < workers {
+			workers = len(lazyQueue)
+		}
+		jobs := make(chan string, len(lazyQueue))
+		for _, rel := range lazyQueue {
+			jobs <- rel
+		}
+		close(jobs)
+
+		var (
+			mu sync.Mutex
+			wg sync.WaitGroup
+		)
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				for rel := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					if _, _, downloaded, aerr := fetchAndCacheOfficialDefaultFileInternal(ctx, hc, cacheDir, assetBases, rel, false); aerr == nil && downloaded {
+						mu.Lock()
+						downloadedFiles = append(downloadedFiles, rel)
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	if len(downloadedFiles) > 0 {
+		recordOfficialDefaultMetaFiles(cacheDir, resolvedBase, downloadedFiles)
+	}
+	return len(downloadedFiles), nil
+}
+
+func fetchAndCacheUpstreamSharedFile(
+	ctx context.Context,
+	hc *http.Client,
+	cacheDir string,
+	candidateBases []string,
+	relPath string,
+) ([]byte, string, bool, error) {
+	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
+	if !ok || (!strings.HasPrefix(cleanRel, "files/") && !strings.HasPrefix(cleanRel, "mikus/")) {
+		return nil, "", false, fmt.Errorf("%w: unsupported on-demand shared path", ErrInvalidProbeInput)
+	}
+	if strings.TrimSpace(cacheDir) != "" {
+		if dir, derr := sharedPublicCacheDir(cacheDir); derr == nil {
+			if absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel); pok {
+				if data, rerr := os.ReadFile(absPath); rerr == nil {
+					return data, cfsmassets.ContentTypeForPath(cleanRel), false, nil
+				}
+			}
+		}
+	}
+	if hc == nil {
+		hc = netsec.NewSafeHTTPClient(25*time.Second, allowLoopbackProbeHub(), nil, nil)
+	}
+	bases := make([]string, 0, len(candidateBases)+1)
+	for _, b := range candidateBases {
+		if clean := strings.TrimRight(strings.TrimSpace(b), "/"); clean != "" {
+			bases = append(bases, clean)
+		}
+	}
+	if len(bases) == 0 {
+		bases = append(bases, cfsmOfficialPublicRawBaseURL)
+	}
+
+	rawSegs := strings.Split(cleanRel, "/")
+	escapedSegs := make([]string, len(rawSegs))
+	for i, seg := range rawSegs {
+		escapedSegs[i] = url.PathEscape(seg)
+	}
+	escapedPath := strings.Join(escapedSegs, "/")
+
+	var lastErr error
+	for _, base := range bases {
+		body, _, err := fetchRawOfficialAsset(ctx, hc, base+"/"+escapedPath)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimSpace(cacheDir) != "" {
+			if dir, derr := sharedPublicCacheDir(cacheDir); derr == nil {
+				if absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel); pok {
+					_ = writeAtomicCacheFile(absPath, body)
+				}
+			}
+		}
+		return body, cfsmassets.ContentTypeForPath(cleanRel), true, nil
+	}
+	if lastErr == nil {
+		lastErr = os.ErrNotExist
+	}
+	return nil, "", false, lastErr
 }
 
 const cfsmThemePrefetchConcurrency = 6

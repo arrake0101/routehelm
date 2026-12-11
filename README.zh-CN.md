@@ -124,7 +124,7 @@
 
 ## 安装与使用
 
-### 声明式安装（推荐）
+### 声明式安装（推荐，默认安装 Slim 轻装版）
 
 **Windows (Scoop)**
 
@@ -142,17 +142,31 @@ brew install --cask routehelm
 
 ### 预编译安装包（GitHub Releases）
 
-前往 [Releases](https://github.com/arrake0101/routehelm/releases/latest) 下载对应平台产物：
+前往 [Releases](https://github.com/arrake0101/routehelm/releases/latest) 下载对应平台产物。
 
-| 平台 | 产物文件 | 说明 |
-| --- | --- | --- |
-| **Windows (x64)** | `RouteHelm_<ver>_x64-setup.exe` | NSIS 标准安装向导（卸载默认保留用户 `data/` 目录） |
-| **Windows (x64)** | `RouteHelm_<ver>_x64-portable.zip` | 免安装绿色便携包（内置 `portable.flag`，亦供 Scoop 使用） |
-| **macOS (Apple Silicon)** | `RouteHelm_<ver>_aarch64.dmg` | M1–M4 原生构建，已完成深度 Ad-hoc 签名密封 |
-| **macOS (Intel)** | `RouteHelm_<ver>_x64.dmg` | Intel Mac 构建，已完成深度 Ad-hoc 签名密封 |
-| **Linux (x64)** | `RouteHelm_<ver>_amd64.deb` | Debian 13+ / Ubuntu 24.04+ 安装包 |
-| **Linux (x64)** | `RouteHelm_<ver>_amd64.AppImage` | 通用免安装包 |
-| **校验与更新清单** | `SHA256SUMS.txt` · `latest.json` | 全量 SHA-256 校验与签名更新清单 |
+#### 如何选择版本（Slim 轻装版 vs Full 离线全量版）
+
+| 版本 | 约体积（Win x64） | 包含组件 | 适用场景 |
+| --- | --- | --- | --- |
+| **Slim 轻装版（推荐，默认）** | ~9.2–9.8 MiB（`.7z` / `setup.exe`） | `routehelm` + `routehelm-service`（不内置 `sing-box`） | 日常首选；SSH / SFTP / 监控 / 流程（Flow）/ AI 助手全部离线即用。首次使用本机代理或本机测速时自动按需下载上游官方 `sing-box`（支持镜像/代理加速并校验官方 SHA-256）。 |
+| **Full 离线全量版（`-full`）** | ~26.4–27.4 MiB（`.7z` / `setup.exe`） | 轻装版全部 + 上游官方完整版 `sing-box`（GPL-3.0）+ Windows `wintun.dll` | 纯内网、无前置网络，或希望双击即开本机代理 / TUN 模式的用户。 |
+
+- **安装版 vs 便携版**：
+  - **安装版**（`setup.exe` / `.dmg` / `.deb`）：标准系统安装集成；Windows NSIS 覆盖升级与卸载均保留用户 `data/` 及缓存目录。
+  - **便携版**（`.7z` / `.zip` / `.AppImage`）：Windows 便携包内置 `portable.flag`。**`.7z`**（BCJ2+LZMA）体积最小且为 **Scoop 默认**；**`.zip`**（Slim 约 12.1 MiB）支持 Windows 资源管理器原生直接解压，免装解压软件。
+
+| 平台 | Slim 轻装版（默认） | Full 离线全量版（`-full`） | 说明 |
+| --- | --- | --- | --- |
+| **Windows (x64) 安装版** | `RouteHelm_<ver>_x64-setup.exe` | `RouteHelm_<ver>_x64-full-setup.exe` | NSIS 标准安装向导（卸载保留用户 `data/`） |
+| **Windows (x64) 便携 `.7z`** | `RouteHelm_<ver>_x64-portable.7z` | `RouteHelm_<ver>_x64-full-portable.7z` | BCJ2+LZMA 最小体积，内置 `portable.flag`（Scoop 默认） |
+| **Windows (x64) 便携 `.zip`** | `RouteHelm_<ver>_x64-portable.zip` | — | Windows 原生免装解压软件，内置 `portable.flag` |
+| **macOS (Apple Silicon)** | `RouteHelm_<ver>_aarch64.dmg` | `RouteHelm_<ver>_aarch64-full.dmg` | M1–M4 原生构建，已完成深度 Ad-hoc 签名密封 |
+| **macOS (Intel)** | `RouteHelm_<ver>_x64.dmg` | `RouteHelm_<ver>_x64-full.dmg` | Intel Mac 构建，已完成深度 Ad-hoc 签名密封 |
+| **Linux (x64) DEB** | `RouteHelm_<ver>_amd64.deb` | `RouteHelm_<ver>_amd64-full.deb` | Debian 13+ / Ubuntu 24.04+ 安装包（GTK4 + WebKitGTK 6.0） |
+| **Linux (x64) AppImage** | `RouteHelm_<ver>_amd64.AppImage` | `RouteHelm_<ver>_amd64-full.AppImage` | 通用免安装包 |
+| **校验与更新清单** | `SHA256SUMS.txt` · `latest.json` | *（已全部纳入 `SHA256SUMS.txt`）* | 全量 SHA-256 校验与 Ed25519 签名轻装版更新清单 |
+
+- **应用内更新说明（`latest.json`）**：应用内自动更新默认推送 **Slim 轻装版**，因此纯内网 **Full 离线全量版（`-full`）** 的 macOS / Linux 用户（以及 `.deb` 安装包用户）请手动下载新版本 `-full` 安装包完成升级。
 
 > **macOS 手动下载 DMG 提示**：若通过浏览器直接下载 `.dmg`（而非 Homebrew Tap），首次拖入 `/Applications` 后如遇系统拦截，在终端执行一次：
 > ```bash
@@ -237,7 +251,7 @@ task visual-audit    # 无头浏览器双主题视觉回归巡检
 项目内置两套 GitHub Actions 工作流：
 
 - **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)**：`push` / `pull_request` 自动执行后端测试、前端检查与 Windows / Linux 生产构建冒烟校验（`--smoke-exit`）。
-- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)**：推送 `v*` tag 或手动触发 `workflow_dispatch`，自动完成 Draft Release 创建、四平台并行打包（含 macOS 深度 Ad-hoc 签名与 UDZO DMG）、`SHA256SUMS.txt` 与签名 `latest.json` 生成、转正发布，以及正式版自动同步至 Scoop Bucket 与 Homebrew Tap。
+- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)**：推送 `v*` tag 或手动触发 `workflow_dispatch`，自动完成 Draft Release 创建、四平台并行打包（同时产出默认 **Slim 轻装版** 与 **Full 离线全量版**，含 macOS 深度 Ad-hoc 签名与 ULMO DMG）、`SHA256SUMS.txt` 与 Ed25519 签名 `latest.json` 生成、转正发布，以及正式版自动同步至 Scoop Bucket 与 Homebrew Tap。
 
 ```bash
 git tag v1.0.0

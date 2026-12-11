@@ -22,15 +22,19 @@ export type MonitorCFSMThemeId = MonitorDashboardTheme | (string & {});
 
 export const PROBE_DASHBOARD_THEME_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+export const DEFAULT_LOCAL_CFSM_THEME_ID = 'sao';
+
 export const CFSM_THEME_ID_ALIASES: Record<string, string> = {
-  routehelm: 'official-default',
+  default: 'sao',
+  routehelm: 'sao',
+  official: 'official-default',
   lumina: 'luminaplus',
   atlas: 'emerald',
 };
 
 export function resolveCanonicalCFSMThemeId(raw?: string): string {
   const clean = (raw || '').trim().toLowerCase();
-  if (!clean) return 'official-default';
+  if (!clean) return DEFAULT_LOCAL_CFSM_THEME_ID;
   return CFSM_THEME_ID_ALIASES[clean] ?? clean;
 }
 
@@ -46,7 +50,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'main',
     commit: '9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: '',
     previewUrl: '',
@@ -65,7 +69,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'build',
     commit: '0939eb9d6e7638ea301f9dd18a218eedba2420c2',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/Tokinx/cf-server-monitor-theme-emerald/tree/build',
     previewUrl:
@@ -104,7 +108,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: '55083aac558ab7eae4c757b4941fef7db4ac0cba',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist',
     previewUrl:
@@ -124,7 +128,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'build',
     commit: '6cd052bc441a3c6fc5c91e48278ad813645dac9c',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build',
     previewUrl:
@@ -143,7 +147,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'build',
     commit: 'eccf70118eb3fa339e342a5624d582e5fedf6c84',
     license: 'Apache-2.0',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/huilang-me/cfsm-junimo/tree/build',
     previewUrl: 'https://raw.githubusercontent.com/huilang-me/cfsm-junimo/main/preview.png',
@@ -161,7 +165,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'build',
     commit: '28c6440d471e2e9dba9fe401ec8f86e303bcab5d',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/LanHuangJG/cf-server-monitor-theme-shadcn/tree/build',
     previewUrl:
@@ -181,7 +185,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'theme-dist',
     commit: 'c377ebdd2bcd7db18f0ffe83c6fe6221cd5b451e',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/allury/CFSM-Glassmorphism/tree/theme-dist',
     previewUrl:
@@ -201,7 +205,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'build',
     commit: '9c3f11bbec8426d94b7e28a4f1f5419599eeb255',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/finch-xu/CF-Server-Monitor-theme-win2000/tree/build',
     previewUrl:
@@ -240,7 +244,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: 'a30b96f2579c871aceb44af660cf43e80ffad5b5',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/tree/dist',
     previewUrl:
@@ -260,7 +264,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: '1c90a37edc3dde909a8d5054f5c94f47455e1b8e',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/ayingQAQ/cf-monitor-theme-hahaha/tree/dist',
     previewUrl: 'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-theme-hahaha/main/preview.png',
@@ -279,7 +283,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: 'cab34ee94adbae5b4c6901890895f2c3c2ef992c',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/huilang-me/CFSM-CRT/tree/dist',
     previewUrl: 'https://raw.githubusercontent.com/huilang-me/CFSM-CRT/main/preview.png',
@@ -298,7 +302,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: '8504b066f18d9a61bdbef3966d3d1dfab7121fd6',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/ayingQAQ/cf-monitor-ascii-pond/tree/dist',
     previewUrl:
@@ -318,7 +322,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: '3595a050aa32b50f0c99894dc65078bcc7ac658f',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/G1oow/CFSM-Theme-LuminaLite/tree/dist',
     previewUrl:
@@ -397,7 +401,7 @@ export const CFSM_BUILTIN_THEME_CATALOG: CFSMThemeEntry[] = [
     branch: 'dist',
     commit: '49fd47e1cf0438eaf3937171fafd604bc4ee0045',
     license: 'MIT',
-    bundled: true,
+    bundled: false,
     cached: false,
     themeUrl: 'https://github.com/Sa3ura/cfsm-theme-glyphscape/tree/dist',
     previewUrl:
@@ -467,7 +471,7 @@ export function defaultProbeHubSettings(): ProbeHubSettings {
     defaultThemeUrl: '',
     localThemeUrl: '',
     dashboardLayout: 'cards',
-    dashboardTheme: 'sync',
+    dashboardTheme: DEFAULT_LOCAL_CFSM_THEME_ID,
     cfAccountId: '',
     cfTokenSecretRef: '',
     cfWorkerName: DEFAULT_PROBE_WORKER_NAME,
@@ -1007,11 +1011,11 @@ export function normalizeLocalPanelInfo(raw: LocalPanelInfoDTO): LocalPanelInfoD
     iframeUrl: typeof raw?.iframeUrl === 'string' ? raw.iframeUrl : '',
     activeThemeId: typeof raw?.activeThemeId === 'string' && raw.activeThemeId.trim()
       ? raw.activeThemeId.trim()
-      : 'official-default',
+      : DEFAULT_LOCAL_CFSM_THEME_ID,
     activeThemeUrl: typeof raw?.activeThemeUrl === 'string' ? raw.activeThemeUrl : '',
-    configuredTheme: typeof raw?.configuredTheme === 'string' ? raw.configuredTheme : 'sync',
+    configuredTheme: typeof raw?.configuredTheme === 'string' ? raw.configuredTheme : DEFAULT_LOCAL_CFSM_THEME_ID,
     siteTitle: typeof raw?.siteTitle === 'string' ? raw.siteTitle : '',
-    themeSource: themeSourceRaw || 'official',
+    themeSource: themeSourceRaw || 'bundled',
     bundledThemes: Array.isArray(raw?.bundledThemes)
       ? raw.bundledThemes.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
       : [],

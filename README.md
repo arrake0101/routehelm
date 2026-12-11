@@ -124,7 +124,7 @@ No extra proxy client required. Launch and manage the embedded `sing-box` kernel
 
 ## Installation & Quick Start
 
-### Package Managers (Recommended)
+### Package Managers (Recommended — installs Slim edition)
 
 **Windows (Scoop)**
 
@@ -142,17 +142,31 @@ brew install --cask routehelm
 
 ### Prebuilt Binaries (GitHub Releases)
 
-Download the build for your platform from [Releases](https://github.com/arrake0101/routehelm/releases/latest):
+Download the build for your platform from [Releases](https://github.com/arrake0101/routehelm/releases/latest).
 
-| Platform | Artifact | Notes |
-| --- | --- | --- |
-| **Windows (x64)** | `RouteHelm_<ver>_x64-setup.exe` | NSIS installer (preserves your `data/` directory on uninstall) |
-| **Windows (x64)** | `RouteHelm_<ver>_x64-portable.zip` | Portable archive with `portable.flag` (also used by Scoop) |
-| **macOS (Apple Silicon)** | `RouteHelm_<ver>_aarch64.dmg` | Native M1–M4 build, deep Ad-hoc signed |
-| **macOS (Intel)** | `RouteHelm_<ver>_x64.dmg` | Intel Mac build, deep Ad-hoc signed |
-| **Linux (x64)** | `RouteHelm_<ver>_amd64.deb` | Debian 13+ / Ubuntu 24.04+ package |
-| **Linux (x64)** | `RouteHelm_<ver>_amd64.AppImage` | Portable Linux AppImage |
-| **Checksums & Manifest** | `SHA256SUMS.txt` · `latest.json` | Full SHA-256 checksums & signed update manifest |
+#### Choosing Slim (Default) vs. Offline Full (`-full`)
+
+| Edition | Approx. Size (Win x64) | Bundled Components | Best For |
+| --- | --- | --- | --- |
+| **Slim (Recommended, Default)** | ~9.2–9.8 MiB (`.7z` / `setup.exe`) | `routehelm` + `routehelm-service` (no `sing-box`) | Most users. SSH, SFTP, Monitoring, Flows, and AI work offline out of the box. On first Local Proxy or Speedtest use, official `sing-box` is downloaded automatically (with mirror/proxy support and mandatory official SHA-256 verification). |
+| **Full (Offline, `-full`)** | ~26.4–27.4 MiB (`.7z` / `setup.exe`) | Everything in Slim + official `sing-box` (GPL-3.0) + Windows `wintun.dll` | Air-gapped networks, machines without bootstrap connectivity, or users who want zero-download proxy/TUN right away. |
+
+- **Installer vs. Portable**:
+  - **Installers** (`setup.exe` / `.dmg` / `.deb`): standard system integration; Windows NSIS preserves your `data/` and cache directories on upgrade and uninstall.
+  - **Portables** (`.7z` / `.zip` / `.AppImage`): self-contained with `portable.flag` on Windows. Use **`.7z`** for the smallest download (BCJ2+LZMA, Scoop default) or **`.zip`** (~12.1 MiB Slim) to extract natively in Windows Explorer without installing 7-Zip.
+
+| Platform | Slim (Default) | Offline Full (`-full`) | Notes |
+| --- | --- | --- | --- |
+| **Windows (x64) Installer** | `RouteHelm_<ver>_x64-setup.exe` | `RouteHelm_<ver>_x64-full-setup.exe` | NSIS installer (preserves `data/` on uninstall) |
+| **Windows (x64) Portable `.7z`** | `RouteHelm_<ver>_x64-portable.7z` | `RouteHelm_<ver>_x64-full-portable.7z` | Smallest BCJ2+LZMA archive with `portable.flag` (Scoop default) |
+| **Windows (x64) Portable `.zip`** | `RouteHelm_<ver>_x64-portable.zip` | — | Native Windows Explorer extraction with `portable.flag` |
+| **macOS (Apple Silicon)** | `RouteHelm_<ver>_aarch64.dmg` | `RouteHelm_<ver>_aarch64-full.dmg` | Native M1–M4 build, deep Ad-hoc signed |
+| **macOS (Intel)** | `RouteHelm_<ver>_x64.dmg` | `RouteHelm_<ver>_x64-full.dmg` | Intel Mac build, deep Ad-hoc signed |
+| **Linux (x64) DEB** | `RouteHelm_<ver>_amd64.deb` | `RouteHelm_<ver>_amd64-full.deb` | Debian 13+ / Ubuntu 24.04+ (GTK4 + WebKitGTK 6.0) |
+| **Linux (x64) AppImage** | `RouteHelm_<ver>_amd64.AppImage` | `RouteHelm_<ver>_amd64-full.AppImage` | Portable Linux AppImage |
+| **Checksums & Manifest** | `SHA256SUMS.txt` · `latest.json` | *(covered in `SHA256SUMS.txt`)* | SHA-256 for all Slim + Full assets & Ed25519-signed Slim update manifest |
+
+- **In-app updates (`latest.json`)**: Auto-updates deliver the default **Slim** package, so air-gapped **Offline Full (`-full`)** users on macOS/Linux (and `.deb` users) should update by downloading the new `-full` package manually.
 
 > **macOS manual DMG note**: If you download `.dmg` directly via browser (instead of Homebrew) and macOS flags the app on first launch, run once in Terminal:
 > ```bash
@@ -237,7 +251,7 @@ task visual-audit    # Headless browser Light & Dark visual regression check
 Built-in GitHub Actions pipelines:
 
 - **[`.github/workflows/ci.yml`](./.github/workflows/ci.yml)**: Runs Go vet & race tests, frontend lint/typecheck/tests/build, and Windows + Linux `--smoke-exit` production smoke builds on every push and PR.
-- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)**: Push a `v*` tag (or trigger `workflow_dispatch`) to build across 4 targets (including deep Ad-hoc signed macOS DMGs), generate `SHA256SUMS.txt` and signed `latest.json`, publish the release, and auto-sync Scoop Bucket & Homebrew Tap.
+- **[`.github/workflows/release.yml`](./.github/workflows/release.yml)**: Push a `v*` tag (or trigger `workflow_dispatch`) to build both default **Slim** and offline **Full (`-full`)** packages across 4 targets (including deep Ad-hoc signed ULMO macOS DMGs), generate `SHA256SUMS.txt` and Ed25519-signed `latest.json`, publish the release, and auto-sync Scoop Bucket & Homebrew Tap.
 
 ```bash
 git tag v1.3.0

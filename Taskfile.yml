@@ -70,11 +70,21 @@ tasks:
 
   build:prod:
     summary: Builds frontend assets and compiles pure-Go production binary (CGO_ENABLED=0)
+    vars:
+      GO_SIZE_GCFLAGS:
+        sh: node scripts/go-size-gcflags.mjs --inline
     env:
       CGO_ENABLED: "0"
     cmds:
       - npm --prefix frontend run build
-      - go build -tags production -trimpath -ldflags="-w -s" -o {{.BIN_DIR}}/{{.APP_NAME}}{{if eq OS "windows"}}.exe{{end}} ./cmd/routehelm
+      - go build -tags production -trimpath -buildvcs=false {{.GO_SIZE_GCFLAGS}} -ldflags="-w -s -buildid=" -o {{.BIN_DIR}}/{{.APP_NAME}}{{if eq OS "windows"}}.exe{{end}} ./cmd/routehelm
+
+  build:service:
+    summary: Compiles the local IPC core service helper (routehelm-service) with size flags
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - go build -tags "production,release" -trimpath -buildvcs=false -gcflags="all=-l" -ldflags="-w -s -buildid=" -o {{.BIN_DIR}}/bin/{{.APP_NAME}}-service{{if eq OS "windows"}}.exe{{end}} ./cmd/routehelm-service
 
   visual-audit:
     summary: Runs headless visual audit verification against built frontend

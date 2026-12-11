@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,6 +22,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/ssh"
 )
 
@@ -91,23 +91,23 @@ type RouteTraceResult struct {
 
 // RouteTraceRequest configures a dual outbound + optional SSH return route trace.
 type RouteTraceRequest struct {
-	RunID         string
-	ToolCallID    string
-	TargetType    string // "host" | "node"
-	TargetID      string
-	TargetName    string
-	TargetHost    string
-	TargetPort    int
-	TargetRegion  string
-	HostID        string
-	PreferredNIC  string
-	ProbeSource   string // "auto_public" (default, like itdog/ping.pe) | "cm_public" | "ct_public" | "cu_public" | "local_nic"
-	MaxHops       int
-	OutboundOnly  bool
-	ReturnOnly    bool
-	SSHClient     *gossh.Client // when non-nil and !OutboundOnly, executes zero-install return trace
-	RemoteExec    func(ctx context.Context, script string) (string, error)
-	OnProgress    func(ev RouteTraceProgress)
+	RunID        string
+	ToolCallID   string
+	TargetType   string // "host" | "node"
+	TargetID     string
+	TargetName   string
+	TargetHost   string
+	TargetPort   int
+	TargetRegion string
+	HostID       string
+	PreferredNIC string
+	ProbeSource  string // "auto_public" (default, like itdog/ping.pe) | "cm_public" | "ct_public" | "cu_public" | "local_nic"
+	MaxHops      int
+	OutboundOnly bool
+	ReturnOnly   bool
+	SSHClient    *gossh.Client // when non-nil and !OutboundOnly, executes zero-install return trace
+	RemoteExec   func(ctx context.Context, script string) (string, error)
+	OnProgress   func(ev RouteTraceProgress)
 }
 
 // RouteTraceRunnerFunc allows deterministic unit tests without spawning OS tracert/SSH.
@@ -832,11 +832,13 @@ func ParseRemoteReturnOutput(raw string) ([]RouteHop, string, error) {
 }
 
 var (
-	reWinTracertRTT = regexp.MustCompile(`(<\s*1|\d+)\s*(?:ms|毫秒|\xba\xc1\xc3\xeb)`)
-	reIPv4OrV6Token = regexp.MustCompile(`([0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9a-fA-F:]{3,})`)
-	reMTRLine       = regexp.MustCompile(`^\s*(\d+)\.\|--\s+(\S+)(?:\s+(AS\d+|\?\?\?))?\s+([0-9.]+)%?\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)`)
-	reFloatMs       = regexp.MustCompile(`([0-9]+(?:\.[0-9]+)?)\s*ms`)
-	reASNToken      = regexp.MustCompile(`\bAS(\d{2,10})\b`)
+	reWinTracertRTT = lazyre.Regexp{Pattern: `(<\s*1|\d+)\s*(?:ms|毫秒|\xba\xc1\xc3\xeb)`}
+	reIPv4OrV6Token = lazyre.Regexp{Pattern: `([0-9]{1,3}(?:\.[0-9]{1,3}){3}|[0-9a-fA-F:]{3,})`}
+	reMTRLine       = lazyre.Regexp{Pattern: `^\s*(\d+)\.\|--\s+(\S+)(?:\s+(AS\d+|\?\?\?))?\s+([0-9.]+)%?\s+\d+\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)`}
+	reFloatMs       = lazyre.Regexp{Pattern: `([0-9]+(?:\.[0-9]+)?)\s*ms`}
+	reASNToken      = lazyre.Regexp{Pattern: `\bAS(\d{2,10})\b`}
+	rePingTimeMs    = lazyre.Regexp{Pattern: `time[=<]([0-9.]+)\s*ms`}
+	reBytesFrom     = lazyre.Regexp{Pattern: `(?i)bytes\s+from\s+([0-9a-fA-F.:]+)`}
 )
 
 // ParseWindowsTracertOutput parses full Windows `tracert -d` output.
@@ -1064,7 +1066,7 @@ func ParseMTRReport(raw string) []RouteHop {
 			LossPct:  round1(lossPct),
 			ASN:      asnTok,
 		})
-		_ = reMTRLine
+		_ = &reMTRLine
 	}
 	return out
 }
@@ -1180,8 +1182,6 @@ func ParseTracepathOutput(raw string) []RouteHop {
 func ParsePingTTLSweep(raw string) []RouteHop {
 	var out []RouteHop
 	var targetReachedIP string
-	rePingTimeMs := regexp.MustCompile(`time[=<]([0-9.]+)\s*ms`)
-	reBytesFrom := regexp.MustCompile(`(?i)bytes\s+from\s+([0-9a-fA-F.:]+)`)
 
 	for _, line := range strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n") {
 		if !strings.HasPrefix(line, "TTL=") {
@@ -1894,7 +1894,7 @@ type ipMetaInfo struct {
 
 var ipMetaCache sync.Map // map[string]ipMetaInfo
 
-var reLeadingASN = regexp.MustCompile(`(?i)\b(AS\d+)\b`)
+var reLeadingASN = lazyre.Regexp{Pattern: `(?i)\b(AS\d+)\b`}
 
 func (m ipMetaInfo) ASNCode() string {
 	if match := reLeadingASN.FindStringSubmatch(m.AS); len(match) == 2 {
@@ -2262,9 +2262,9 @@ func synthesizeActualLineVerdict(r RouteTraceResult, rawHomeIP, resolvedIP strin
 
 const (
 	// Standard Guangdong provincial public carrier DNS/router anchors for 3-carrier return traces (same as backtrace / nexttrace)
-	publicAnchorChinaMobile  = "211.136.192.6"  // 广东广州移动 (AS9808/AS56040)
-	publicAnchorChinaTelecom = "202.96.128.86"  // 广东广州电信 (AS4134)
-	publicAnchorChinaUnicom  = "210.21.196.6"   // 广东广州联通 (AS4837)
+	publicAnchorChinaMobile  = "211.136.192.6" // 广东广州移动 (AS9808/AS56040)
+	publicAnchorChinaTelecom = "202.96.128.86" // 广东广州电信 (AS4134)
+	publicAnchorChinaUnicom  = "210.21.196.6"  // 广东广州联通 (AS4837)
 )
 
 func selectReturnTargetIP(probeSrc, rawHomeIP string, homeMeta ipMetaInfo) string {

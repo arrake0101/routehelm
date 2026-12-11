@@ -5,10 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"regexp"
+
 	"strings"
 	"time"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/vault"
 )
 
@@ -447,7 +448,7 @@ ON CONFLICT(slug) DO UPDATE SET
 // RecordFlowAppWrite records an app-mediated disk write (user UI edit, agent flow_upsert,
 // undo, template creation, or .rhflow.zip import) without advancing code_digest.
 // When importReviewed is non-nil and false (external .rhflow.zip import), it also resets
-// code_digest='', trust_mode='digest', and marks import_reviewed=0 (sticky until human TrustFlow).
+// code_digest=”, trust_mode='digest', and marks import_reviewed=0 (sticky until human TrustFlow).
 func (s *Store) RecordFlowAppWrite(ctx context.Context, slug, digest, actor string, importReviewed *bool) error {
 	db, err := s.getDB()
 	if err != nil {
@@ -792,7 +793,7 @@ func (s *Store) InsertFlowRunStep(ctx context.Context, v *vault.Vault, rec FlowR
 	if strings.TrimSpace(rec.StartedAt) == "" {
 		rec.StartedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
-	wasScrubbed := scrubFlowRunStep(v, &rec)
+	_ = scrubFlowRunStep(v, &rec)
 
 	res, err := db.ExecContext(ctx, `
 INSERT INTO flow_run_steps (
@@ -810,9 +811,7 @@ INSERT INTO flow_run_steps (
 	if id, ierr := res.LastInsertId(); ierr == nil {
 		rec.ID = id
 	}
-	if wasScrubbed {
-		_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
-	}
+	// Pure INSERT of already-scrubbed data: plaintext never touched SQLite/WAL.
 	return rec, nil
 }
 
@@ -944,7 +943,7 @@ ORDER BY s.step_index ASC`, strings.TrimSpace(slug), strings.TrimSpace(hostID))
 	return out, nil
 }
 
-var reFlowVaultRef = regexp.MustCompile(`vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/[a-zA-Z0-9._-]+`)
+var reFlowVaultRef = lazyre.Regexp{Pattern: `vault://(?:ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/[a-zA-Z0-9._-]+`}
 
 // FlowVaultRefScanner returns a Vault SettingsRefScanner inspecting flow_bindings.params_json
 // and flow_run_steps.secrets_refs_json so Vault orphan cleanup never deletes active Flow v2 secret handles.

@@ -14,7 +14,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,15 +30,15 @@ const (
 	KindProbeWriteSecret = "probe_write_secret"
 	KindProbeReadToken   = "probe_read_token"
 	KindLLMAPIKey        = "llm_api_key"
-	KindAPIKey          = "api_key"
-	KindProxySecret     = "proxy_secret"
-	KindConnectorSecret = "connector_secret"
-	KindWebshareKey     = "webshare_key"
-	KindSubscriptionURL = "subscription_url"
-	KindNodeSecret      = "node_secret"
-	KindPublishToken    = "publish_token"
-	KindFlowSecret      = "flow_secret"
-	KindGenericSecret   = "generic_secret"
+	KindAPIKey           = "api_key"
+	KindProxySecret      = "proxy_secret"
+	KindConnectorSecret  = "connector_secret"
+	KindWebshareKey      = "webshare_key"
+	KindSubscriptionURL  = "subscription_url"
+	KindNodeSecret       = "node_secret"
+	KindPublishToken     = "publish_token"
+	KindFlowSecret       = "flow_secret"
+	KindGenericSecret    = "generic_secret"
 
 	ScopeSSH       = "ssh"
 	ScopeProviders = "providers"
@@ -63,9 +64,9 @@ var (
 )
 
 var (
-	reValidVaultRef     = regexp.MustCompile(`^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/([a-zA-Z0-9._-]+)$`)
-	reEphemeralVaultRef = regexp.MustCompile(`^vault://ephemeral/([a-zA-Z0-9._-]+)$`)
-	rePEMBoundary       = regexp.MustCompile(`-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`)
+	reValidVaultRef     = lazyre.Regexp{Pattern: `^vault://(ssh|providers|scripts|generic|api|proxy|secret|connector|probe|sub|node|flow)/([a-zA-Z0-9._-]+)$`}
+	reEphemeralVaultRef = lazyre.Regexp{Pattern: `^vault://ephemeral/([a-zA-Z0-9._-]+)$`}
+	rePEMBoundary       = lazyre.Regexp{Pattern: `-----BEGIN ([A-Z0-9 ]*PRIVATE KEY)-----([\s\S]+?)-----END ([A-Z0-9 ]*PRIVATE KEY)-----`}
 )
 
 // SecretPayload holds sensitive fields stored encrypted inside SQLite.
@@ -105,6 +106,7 @@ type SettingsRefScanner func(ctx context.Context) (map[string][]CredentialRefUsa
 type Vault struct {
 	db               *sql.DB
 	masterKey        []byte
+	masterAEAD       cipher.AEAD
 	keyVersion       int
 	activeSecrets    map[string]struct{}
 	activeSnap       atomic.Pointer[scrubSnapshot]
@@ -112,15 +114,15 @@ type Vault struct {
 	extraRefScanners []SettingsRefScanner
 	mu               sync.RWMutex
 
-	ephemeralMu            sync.Mutex
-	ephemeralKey           []byte
-	ephemeralSeq           uint64
-	ephemeralSlots         map[string]ephemeralSlot
-	ephemeralScrub         map[string]ephemeralScrubEntry
-	ephemeralScrubCount    atomic.Int32
-	ephemeralNextExpiryNs  atomic.Int64
-	ephemeralSnap          atomic.Pointer[scrubSnapshot]
-	mergedSnap             atomic.Pointer[mergedScrubCache]
+	ephemeralMu           sync.Mutex
+	ephemeralKey          []byte
+	ephemeralSeq          uint64
+	ephemeralSlots        map[string]ephemeralSlot
+	ephemeralScrub        map[string]ephemeralScrubEntry
+	ephemeralScrubCount   atomic.Int32
+	ephemeralNextExpiryNs atomic.Int64
+	ephemeralSnap         atomic.Pointer[scrubSnapshot]
+	mergedSnap            atomic.Pointer[mergedScrubCache]
 }
 
 // EnsureSchema creates credentials and credential_refs tables if opened standalone.
@@ -171,7 +173,7 @@ func Open(db *sql.DB, masterKeyPath string) (*Vault, error) {
 		return nil, err
 	}
 	defer zeroBytes(masterKey)
-	return OpenWithKey(db, masterKey)
+	return openWithKey(db, masterKey, false)
 }
 
 func loadOrRecoverMasterKey(db *sql.DB, masterKeyPath string) ([]byte, error) {
@@ -270,14 +272,20 @@ func dbCanDecryptWithKey(db *sql.DB, key []byte) bool {
 
 // OpenWithKey creates a Vault using an explicit 32-byte AES-256 master key.
 func OpenWithKey(db *sql.DB, key32 []byte) (*Vault, error) {
+	return openWithKey(db, key32, true)
+}
+
+func openWithKey(db *sql.DB, key32 []byte, ensureSchema bool) (*Vault, error) {
 	if db == nil {
 		return nil, errors.New("vault db cannot be nil")
 	}
 	if len(key32) != 32 {
 		return nil, fmt.Errorf("master key must be 32 bytes, got %d", len(key32))
 	}
-	if err := EnsureSchema(db); err != nil {
-		return nil, fmt.Errorf("ensure vault schema: %w", err)
+	if ensureSchema {
+		if err := EnsureSchema(db); err != nil {
+			return nil, fmt.Errorf("ensure vault schema: %w", err)
+		}
 	}
 	keyCopy := make([]byte, 32)
 	copy(keyCopy, key32)
@@ -288,9 +296,16 @@ func OpenWithKey(db *sql.DB, key32 []byte) (*Vault, error) {
 		maxVer = int(dbMax.Int64)
 	}
 
+	aead, err := newMasterAEAD(keyCopy)
+	if err != nil {
+		zeroBytes(keyCopy)
+		return nil, err
+	}
+
 	v := &Vault{
 		db:            db,
 		masterKey:     keyCopy,
+		masterAEAD:    aead,
 		keyVersion:    maxVer,
 		activeSecrets: make(map[string]struct{}),
 	}
@@ -467,8 +482,14 @@ func (v *Vault) EndDBSwapWithKey(db *sql.DB, masterKeyPath string) error {
 			zeroBytes(newKey)
 			return errors.New("restored vault key cannot decrypt restored credentials")
 		}
+		aead, aerr := newMasterAEAD(newKey)
+		if aerr != nil {
+			zeroBytes(newKey)
+			return fmt.Errorf("init restored vault cipher: %w", aerr)
+		}
 		zeroBytes(v.masterKey)
 		v.masterKey = newKey
+		v.masterAEAD = aead
 	} else if !dbCanDecryptWithKey(db, v.masterKey) {
 		return errors.New("active vault master key cannot decrypt restored credentials (snapshot missing matching vault.key)")
 	}
@@ -669,14 +690,19 @@ ON CONFLICT(ref) DO UPDATE SET
 }
 
 // Resolve decrypts the secret payload for internal Go execution only.
+// Note: meta.RefCount is NOT populated on Resolve (use ListMeta/GetMeta/ListReferences when reference counts are needed).
 func (v *Vault) Resolve(ctx context.Context, ref string) (SecretPayload, CredentialMeta, error) {
 	if !IsValidVaultRef(ref) {
 		return SecretPayload{}, CredentialMeta{}, fmt.Errorf("%w: %q", ErrInvalidRef, ref)
 	}
 
 	v.mu.RLock()
-	masterKey := make([]byte, len(v.masterKey))
-	copy(masterKey, v.masterKey)
+	aead := v.masterAEAD
+	var masterKeyCopy []byte
+	if aead == nil {
+		masterKeyCopy = make([]byte, len(v.masterKey))
+		copy(masterKeyCopy, v.masterKey)
+	}
 	var (
 		meta       CredentialMeta
 		ciphertext []byte
@@ -691,7 +717,9 @@ FROM credentials WHERE ref = ?
 `, ref).Scan(&meta.Ref, &meta.Label, &meta.Kind, &meta.Hint, &ciphertext, &meta.KeyVersion, &meta.LegacyRef, &meta.CreatedAt, &meta.UpdatedAt)
 	}
 	v.mu.RUnlock()
-	defer zeroBytes(masterKey)
+	if masterKeyCopy != nil {
+		defer zeroBytes(masterKeyCopy)
+	}
 
 	if errors.Is(err, sql.ErrNoRows) {
 		return SecretPayload{}, CredentialMeta{}, fmt.Errorf("%w: %s", ErrCredentialNotFound, ref)
@@ -700,17 +728,26 @@ FROM credentials WHERE ref = ?
 		return SecretPayload{}, CredentialMeta{}, fmt.Errorf("query credential: %w", err)
 	}
 
-	payload, err := decryptPayload(masterKey, meta.Ref, meta.Kind, meta.KeyVersion, ciphertext)
+	var payload SecretPayload
+	if aead != nil {
+		payload, err = decryptPayloadWithAEAD(aead, meta.Ref, meta.Kind, meta.KeyVersion, ciphertext)
+	} else {
+		payload, err = decryptPayload(masterKeyCopy, meta.Ref, meta.Kind, meta.KeyVersion, ciphertext)
+	}
 	if err != nil {
 		return SecretPayload{}, CredentialMeta{}, err
 	}
 
-	v.mu.Lock()
-	v.trackSecretLocked(payload)
-	v.mu.Unlock()
+	// Fast check under RLock so already-tracked secrets avoid acquiring the write lock.
+	v.mu.RLock()
+	tracked := v.isSecretTrackedLocked(payload)
+	v.mu.RUnlock()
+	if !tracked {
+		v.mu.Lock()
+		v.trackSecretLocked(payload)
+		v.mu.Unlock()
+	}
 
-	refs, _ := v.ListReferences(ctx, ref)
-	meta.RefCount = len(refs)
 	return payload, meta, nil
 }
 
@@ -900,11 +937,13 @@ func (v *Vault) RotateMasterKey(ctx context.Context, masterKeyPath string) error
 		zeroBytes(newKey)
 		return err
 	}
+	newAEAD, _ := newMasterAEAD(newKey)
 	if err := replaceFileAtomic(pendingPath, masterKeyPath, blob, 0o600); err != nil {
 		// SQLite already committed with newKey AND pendingPath holds the fsynced key for recovery;
 		// update in-memory key immediately so active process stays consistent with SQLite!
 		zeroBytes(v.masterKey)
 		v.masterKey = newKey
+		v.masterAEAD = newAEAD
 		v.keyVersion = newVersion
 		return fmt.Errorf("activate rotated master key (staged at %s for recovery): %w", pendingPath, err)
 	}
@@ -912,6 +951,7 @@ func (v *Vault) RotateMasterKey(ctx context.Context, masterKeyPath string) error
 
 	zeroBytes(v.masterKey)
 	v.masterKey = newKey
+	v.masterAEAD = newAEAD
 	v.keyVersion = newVersion
 	return nil
 }
@@ -1268,6 +1308,18 @@ func (v *Vault) warmupActiveSecrets(ctx context.Context) {
 	v.rebuildActiveSnapLocked()
 }
 
+func (v *Vault) isSecretTrackedLocked(p SecretPayload) bool {
+	for _, s := range []string{p.Secret, p.Passphrase} {
+		s = strings.TrimSpace(s)
+		if len(s) >= 4 && utf8.ValidString(s) {
+			if _, ok := v.activeSecrets[s]; !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func (v *Vault) trackSecretNoRebuildLocked(p SecretPayload) bool {
 	added := false
 	for _, s := range []string{p.Secret, p.Passphrase} {
@@ -1329,15 +1381,23 @@ func encryptPayload(masterKey []byte, ref, kind string, keyVersion int, payload 
 	return out, nil
 }
 
-func decryptPayload(masterKey []byte, ref, kind string, keyVersion int, blob []byte) (SecretPayload, error) {
+func newMasterAEAD(masterKey []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(masterKey)
 	if err != nil {
-		return SecretPayload{}, err
+		return nil, err
 	}
-	gcm, err := cipher.NewGCM(block)
+	return cipher.NewGCM(block)
+}
+
+func decryptPayload(masterKey []byte, ref, kind string, keyVersion int, blob []byte) (SecretPayload, error) {
+	gcm, err := newMasterAEAD(masterKey)
 	if err != nil {
 		return SecretPayload{}, err
 	}
+	return decryptPayloadWithAEAD(gcm, ref, kind, keyVersion, blob)
+}
+
+func decryptPayloadWithAEAD(gcm cipher.AEAD, ref, kind string, keyVersion int, blob []byte) (SecretPayload, error) {
 	ns := gcm.NonceSize()
 	if len(blob) <= ns {
 		return SecretPayload{}, errors.New("ciphertext too short")

@@ -9,7 +9,7 @@ import {
   ZapIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -109,7 +109,7 @@ function sortNodesByRtt(nodes: ProxyGroupNodeDTO[], enabled: boolean): ProxyGrou
   });
 }
 
-export function ProxyGroupsView({
+function ProxyGroupsViewImpl({
   locale,
   groups,
   loading,
@@ -424,3 +424,6 @@ export function ProxyGroupsView({
     </section>
   );
 }
+
+export const ProxyGroupsView = memo(ProxyGroupsViewImpl);
+ProxyGroupsView.displayName = 'ProxyGroupsView';

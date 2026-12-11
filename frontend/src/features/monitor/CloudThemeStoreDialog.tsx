@@ -310,8 +310,8 @@ function ThemeMiniaturePreview({ entry }: { entry: CFSMThemeEntry }): React.Reac
 export function CloudThemeStoreDialog({
   open,
   locale,
-  activeLocalTheme = 'sync',
-  activeLocalThemeId = 'official-default',
+  activeLocalTheme = 'sao',
+  activeLocalThemeId = 'sao',
   activeLocalThemeUrl = '',
   cachedThemeIds,
   onOpenChange,
@@ -576,7 +576,7 @@ export function CloudThemeStoreDialog({
     setBusyAction('local');
     try {
       const trimmedUrl = selectedUrl.trim();
-      const targetThemeId = selectedEntry ? selectedEntry.id : trimmedUrl ? 'custom' : 'official-default';
+      const targetThemeId = selectedEntry ? selectedEntry.id : trimmedUrl ? 'custom' : 'sao';
       const res = await ProbeApi.setLocalCFSMTheme({
         themeId: targetThemeId,
         themeUrl: trimmedUrl,
@@ -922,16 +922,7 @@ export function CloudThemeStoreDialog({
                       )}
 
                       <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                        {entry.official ? (
-                          <Badge
-                            variant="primary"
-                            data-testid={`theme-status-${entry.id}`}
-                            className="gap-1 px-1.5 py-0 text-[9.5px]"
-                          >
-                            <HardDriveIcon className="h-2.5 w-2.5" />
-                            <span>{t('core.monitor.themeStore.officialBadge')}</span>
-                          </Badge>
-                        ) : entry.bundled ? (
+                        {entry.bundled ? (
                           <Badge
                             variant="success"
                             data-testid={`theme-status-${entry.id}`}
@@ -957,6 +948,14 @@ export function CloudThemeStoreDialog({
                           >
                             <DownloadCloudIcon className="h-2.5 w-2.5" />
                             <span>{t('core.monitor.themeStore.onDemandBadge')}</span>
+                          </Badge>
+                        )}
+                        {entry.official && (
+                          <Badge
+                            variant="primary"
+                            className="px-1.5 py-0 text-[9.5px]"
+                          >
+                            <span>{t('core.monitor.themeStore.officialBadge')}</span>
                           </Badge>
                         )}
                         {entry.license && (

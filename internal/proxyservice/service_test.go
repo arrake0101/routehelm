@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -262,5 +263,111 @@ func TestResolveServiceBinary(t *testing.T) {
 	got := ResolveServiceBinary(t.TempDir())
 	if got != svcBin {
 		t.Fatalf("expected %q, got %q", svcBin, got)
+	}
+}
+
+func TestServerConnPanicRecovery(t *testing.T) {
+	ctx := context.Background()
+	ipcAddr := testIPCAddr(t)
+	tokenPath := filepath.Join(t.TempDir(), "service.token")
+
+	var shouldPanic atomic.Bool
+	srv, err := NewServer(ServerConfig{
+		IPCAddr:   ipcAddr,
+		TokenPath: tokenPath,
+		VerifyBinaryFn: func(_ context.Context, _ string) error {
+			if shouldPanic.Load() {
+				panic("simulated ipc handler panic secret=PanicSecret999")
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	if err := srv.StartAsync(); err != nil {
+		t.Fatalf("StartAsync: %v", err)
+	}
+	defer func() {
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutCtx); err != nil {
+			t.Errorf("Shutdown after panic recovery: %v", err)
+		}
+	}()
+
+	client := NewClientWithConfig(ipcAddr, tokenPath, "")
+	validBin := buildFakeSingBoxBinary(t, testSingBoxName(), true)
+	validCfg := filepath.Join(t.TempDir(), "runtime-config.json")
+	if err := os.WriteFile(validCfg, []byte(`{"inbounds":[],"outbounds":[{"type":"direct","tag":"Direct"}]}`), 0o600); err != nil {
+		t.Fatalf("write valid config: %v", err)
+	}
+
+	// Start a live sing-box child first to prove a recovered panic never kills the child or daemon.
+	startResp, err := client.Start(ctx, StartRequest{
+		BinaryPath: validBin,
+		ConfigPath: validCfg,
+		OwnerPID:   os.Getpid(),
+		GraceMs:    1500,
+	})
+	if err != nil || !startResp.OK || startResp.ChildPID <= 0 {
+		t.Fatalf("initial Start failed: resp=%+v err=%v", startResp, err)
+	}
+
+	// Trigger panicking requests concurrently with normal health probes under -race.
+	shouldPanic.Store(true)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = client.Start(ctx, StartRequest{
+				BinaryPath: validBin,
+				ConfigPath: validCfg,
+				OwnerPID:   os.Getpid(),
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			h, herr := client.Health(ctx)
+			if herr != nil || !h.OK {
+				t.Errorf("concurrent Health failed during panic recovery: h=%+v err=%v", h, herr)
+			}
+		}()
+	}
+	wg.Wait()
+
+	// Daemon and running sing-box child must both remain alive and healthy after recovery.
+	h, err := client.Health(ctx)
+	if err != nil || !h.OK || !h.Running || h.ChildPID != startResp.ChildPID {
+		t.Fatalf("expected daemon and child pid=%d alive after panic recovery, got h=%+v err=%v", startResp.ChildPID, h, err)
+	}
+
+	// Verify panic was logged and scrubbed (no leaked secret).
+	logsResp, err := client.Logs(ctx, 0)
+	if err != nil {
+		t.Fatalf("Logs after panic: %v", err)
+	}
+	sawRecovered := false
+	for _, entry := range logsResp.Entries {
+		if strings.Contains(entry.Payload, "PanicSecret999") {
+			t.Fatalf("recovered panic log leaked secret: %q", entry.Payload)
+		}
+		if entry.Level == "ERROR" && strings.Contains(entry.Payload, "panic recovered") && strings.Contains(entry.Payload, "[REDACTED]") {
+			sawRecovered = true
+		}
+	}
+	if !sawRecovered {
+		t.Fatalf("expected scrubbed ERROR panic recovery log entry, got %+v", logsResp.Entries)
+	}
+
+	// Disable panic injection and verify subsequent Start & Stop succeed cleanly.
+	shouldPanic.Store(false)
+	if err := client.Stop(ctx, 1500); err != nil {
+		t.Fatalf("Stop after panic recovery: %v", err)
+	}
+	hStopped, err := client.Health(ctx)
+	if err != nil || hStopped.Running {
+		t.Fatalf("expected stopped state after Stop, got h=%+v err=%v", hStopped, err)
 	}
 }

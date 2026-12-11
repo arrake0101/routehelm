@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import QRCode from 'qrcode';
+import { qrSvg } from '@/lib/qr-svg';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { HostsApi, SubscriptionsApi, type HostRecord } from '@/lib/bridge';
@@ -570,7 +570,7 @@ describe('Nodes & Subscriptions Workbench (4 Tabs, Shared Relay Hub, V4 DNS/Scen
   });
 
   it('PublishTab: 4-pill QR switcher toggles format-pinned deep links, persists localStorage preference, filters sftp_static pills, and keeps Copy Link bare', async () => {
-    const qrSpy = vi.spyOn(QRCode, 'toString');
+    const qrSpy = vi.spyOn(qrSvg, 'toSvg');
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,

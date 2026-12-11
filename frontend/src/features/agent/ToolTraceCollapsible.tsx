@@ -26,7 +26,7 @@ import {
   WorkflowIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { createContext, memo, useContext, useEffect, useRef, useState } from 'react';
+import { memo, useContext, useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -46,12 +46,12 @@ import {
 import type { UIMessagePart } from '@/lib/agent-types';
 import { resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
 
-export interface AgentWorkflowCardActions {
-  onReviewWorkflowDraft?: (workflowId: string) => void;
-  onOpenWorkflowRun?: (workflowId: string, runId: string) => void;
-}
+import {
+  AgentWorkflowCardContext,
+  type AgentWorkflowCardActions,
+} from './agentCardShared';
 
-export const AgentWorkflowCardContext = createContext<AgentWorkflowCardActions>({});
+export { AgentWorkflowCardContext, type AgentWorkflowCardActions };
 
 export interface ToolTraceCollapsibleProps {
   toolCalls: UIMessagePart[];

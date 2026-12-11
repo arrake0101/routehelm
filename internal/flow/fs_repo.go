@@ -1,8 +1,6 @@
 package flow
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -169,11 +167,7 @@ func (r *Repo) loadFlowDetailLocked(slug string) (FlowDetail, error) {
 	if err != nil {
 		return FlowDetail{}, err
 	}
-	digest, snap, err := ComputeCodeDigest(flowDir)
-	if err != nil {
-		return FlowDetail{}, err
-	}
-	files, latestMod, err := listFlowFiles(flowDir)
+	digest, snap, files, latestMod, err := computeCodeDigestAndFiles(flowDir, spec, rawYAML)
 	if err != nil {
 		return FlowDetail{}, err
 	}
@@ -648,54 +642,6 @@ func pruneUndoSnapshots(undoDir string, keep int) {
 	for _, old := range names[:len(names)-keep] {
 		_ = os.Remove(filepath.Join(undoDir, old))
 	}
-}
-
-func listFlowFiles(flowDir string) ([]FlowFileEntry, time.Time, error) {
-	var files []FlowFileEntry
-	var latest time.Time
-	err := filepath.WalkDir(flowDir, func(p string, d fs.DirEntry, werr error) error {
-		if werr != nil {
-			return werr
-		}
-		rel, rerr := filepath.Rel(flowDir, p)
-		if rerr != nil || rel == "." {
-			return rerr
-		}
-		relSlash := filepath.ToSlash(rel)
-		if relSlash == undoDirName || strings.HasPrefix(relSlash, undoDirName+"/") {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		info, ierr := d.Info()
-		if ierr != nil {
-			return ierr
-		}
-		if info.ModTime().After(latest) {
-			latest = info.ModTime()
-		}
-		data, rberr := os.ReadFile(p)
-		if rberr != nil {
-			return rberr
-		}
-		sum := sha256.Sum256(data)
-		files = append(files, FlowFileEntry{
-			Path:    relSlash,
-			Size:    info.Size(),
-			SHA256:  hex.EncodeToString(sum[:]),
-			ModTime: info.ModTime().UTC().Format(time.RFC3339),
-		})
-		return nil
-	})
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
-	return files, latest, nil
 }
 
 func atomicWriteFile(dst string, data []byte, perm os.FileMode) error {

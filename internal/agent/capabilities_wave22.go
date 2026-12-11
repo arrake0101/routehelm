@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
+
 	"strings"
 	"sync"
 	"time"
@@ -15,22 +15,23 @@ import (
 	"github.com/google/uuid"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
 
 var (
-	reWave22ChmodOctal = regexp.MustCompile(`^0?[0-7]{3}$`)
+	reWave22ChmodOctal = lazyre.Regexp{Pattern: `^0?[0-7]{3}$`}
 	// reWave22SnippetSecret mirrors and augments config snippet secret checks
 	// so Agent-proposed terminal snippets can never embed plaintext secrets/keys.
-	reWave22SnippetSecret = regexp.MustCompile(`(?i)(` +
+	reWave22SnippetSecret = lazyre.Regexp{Pattern: `(?i)(` +
 		`sshpass\s+-p\s+\S+` +
 		`|\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|bearer|private[_-]?key)\s*[:=]\s*['"]?[^\s'"${}]{4,}` +
 		`|-----BEGIN\s+[A-Z0-9 ]*PRIVATE KEY-----` +
 		`|\bsk-[A-Za-z0-9_-]{16,}\b` +
 		`|\bgh[pousr]_[A-Za-z0-9_]{20,}\b` +
 		`|Authorization:\s*Bearer\s+\S{8,}` +
-		`)`)
+		`)`}
 )
 
 func isWave22HITLKind(kind string) bool {

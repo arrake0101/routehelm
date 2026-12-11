@@ -141,12 +141,9 @@ func (m *Manager) ListSources(ctx context.Context) ([]SubscriptionSource, error)
 	if err != nil {
 		return nil, err
 	}
-	nodes, _ := m.store.ListProxyNodes(ctx)
-	counts := make(map[string]int)
-	for _, n := range nodes {
-		if n.SubscriptionID != "" {
-			counts[n.SubscriptionID]++
-		}
+	counts, err := m.store.CountProxyNodesBySubscription(ctx)
+	if err != nil || counts == nil {
+		counts = make(map[string]int)
 	}
 	out := make([]SubscriptionSource, 0, len(recs))
 	for _, r := range recs {
@@ -382,11 +379,14 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 		existingByFP[en.StableFingerprint] = en
 	}
 
-	seenFPs := make(map[string]bool)
+	seenFPs := make(map[string]bool, len(parsed))
 	res := SyncSourceResult{
 		FormatDetected: formatDetected,
 		Warnings:       warnings,
 	}
+	nodesToUpsert := make([]store.ProxyNodeRecord, 0, len(parsed))
+	var createdSecretRefs []string
+	var staleSecretRefs []string
 
 	for _, pn := range parsed {
 		if excRe != nil && excRe.MatchString(pn.Name) {
@@ -410,20 +410,29 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 		prev, existed := existingByFP[pn.StableFingerprint]
 
 		secretRef := prev.SecretRef
-		var newNodeSecretRef string
-		var oldNodeSecretRef string
 		if pn.SecretPayload != "" {
-			meta, serr := m.vault.Store(ctx, vault.ScopeNode, "Node: "+displayName, vault.KindNodeSecret, vault.SecretPayload{
-				Secret: pn.SecretPayload,
-			})
-			if serr != nil {
-				return SyncSourceResult{}, serr
+			unchanged := false
+			if existed && secretRef != "" {
+				if cur, _, rerr := m.vault.Resolve(ctx, secretRef); rerr == nil && cur.Secret == pn.SecretPayload {
+					unchanged = true
+				}
 			}
-			if secretRef != "" && secretRef != meta.Ref {
-				oldNodeSecretRef = secretRef
+			if !unchanged {
+				meta, serr := m.vault.Store(ctx, vault.ScopeNode, "Node: "+displayName, vault.KindNodeSecret, vault.SecretPayload{
+					Secret: pn.SecretPayload,
+				})
+				if serr != nil {
+					for _, ref := range createdSecretRefs {
+						_ = m.vault.Delete(ctx, ref)
+					}
+					return SyncSourceResult{}, serr
+				}
+				if secretRef != "" && secretRef != meta.Ref {
+					staleSecretRefs = append(staleSecretRefs, secretRef)
+				}
+				createdSecretRefs = append(createdSecretRefs, meta.Ref)
+				secretRef = meta.Ref
 			}
-			newNodeSecretRef = meta.Ref
-			secretRef = meta.Ref
 		}
 
 		detourID := NormalizeDetourNodeID(prev.DetourNodeID)
@@ -467,16 +476,17 @@ func (m *Manager) SyncSource(ctx context.Context, sourceID string) (SyncSourceRe
 		} else {
 			res.AddedCount++
 		}
+		nodesToUpsert = append(nodesToUpsert, nodeRec)
+	}
 
-		if _, uerr := m.store.UpsertProxyNode(ctx, m.vault, nodeRec); uerr != nil {
-			if newNodeSecretRef != "" {
-				_ = m.vault.Delete(ctx, newNodeSecretRef)
-			}
-			return SyncSourceResult{}, uerr
+	if uerr := m.store.UpsertProxyNodesBatch(ctx, m.vault, nodesToUpsert); uerr != nil {
+		for _, ref := range createdSecretRefs {
+			_ = m.vault.Delete(ctx, ref)
 		}
-		if oldNodeSecretRef != "" {
-			_ = m.vault.Delete(ctx, oldNodeSecretRef)
-		}
+		return SyncSourceResult{}, uerr
+	}
+	for _, oldRef := range staleSecretRefs {
+		_ = m.vault.Delete(ctx, oldRef)
 	}
 
 	// Remove vanished nodes + clean up their orphaned Vault secrets!

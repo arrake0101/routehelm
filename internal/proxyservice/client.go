@@ -1,14 +1,12 @@
 package proxyservice
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
@@ -21,11 +19,11 @@ type Client struct {
 	ipcAddr   string
 	tokenPath string
 	dataDir   string
+	timeout   time.Duration
 
 	mu            sync.RWMutex
 	cachedToken   string
 	explicitToken string
-	httpClient    *http.Client
 }
 
 // NewClient constructs a Client bound to the platform default IPC endpoint and token file.
@@ -43,22 +41,11 @@ func NewClientWithConfig(ipcAddr, tokenPath, dataDir string) *Client {
 	if tokPath == "" {
 		tokPath = DefaultTokenPath()
 	}
-	tr := &http.Transport{
-		Proxy: nil,
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return DialIPC(ctx, addr)
-		},
-		MaxIdleConns:    4,
-		IdleConnTimeout: 30 * time.Second,
-	}
 	return &Client{
 		ipcAddr:   addr,
 		tokenPath: tokPath,
 		dataDir:   strings.TrimSpace(dataDir),
-		httpClient: &http.Client{
-			Transport: tr,
-			Timeout:   10 * time.Second,
-		},
+		timeout:   ipcClientTimeout,
 	}
 }
 
@@ -108,43 +95,52 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, o
 	}
 
 	attempt := func(forceTokenReload bool) (int, []byte, error) {
-		var bodyReader io.Reader
-		if payload != nil {
-			bodyReader = bytes.NewReader(payload)
+		timeout := c.timeout
+		if timeout <= 0 {
+			timeout = ipcClientTimeout
 		}
-		req, err := http.NewRequestWithContext(ctx, method, "http://routehelm.service"+path, bodyReader)
-		if err != nil {
-			return 0, nil, err
+		deadline := time.Now().Add(timeout)
+		if ctxDL, ok := ctx.Deadline(); ok && ctxDL.Before(deadline) {
+			deadline = ctxDL
 		}
-		if payload != nil {
-			req.Header.Set("Content-Type", "application/json")
-		}
-		if tok := c.loadToken(forceTokenReload); tok != "" {
-			req.Header.Set(HeaderToken, tok)
-		}
-		resp, err := c.httpClient.Do(req)
+		reqCtx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
+
+		conn, err := DialIPC(reqCtx, c.ipcAddr)
 		if err != nil {
 			return 0, nil, fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
 		}
-		defer resp.Body.Close()
-		raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		if rerr != nil {
-			return resp.StatusCode, nil, rerr
+		stopClose := context.AfterFunc(reqCtx, func() {
+			_ = conn.Close()
+		})
+		defer func() {
+			stopClose()
+			_ = conn.Close()
+		}()
+		_ = conn.SetDeadline(deadline)
+
+		tok := c.loadToken(forceTokenReload)
+		if err := writeIPCRequest(conn, method, path, tok, payload); err != nil {
+			return 0, nil, fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
 		}
-		return resp.StatusCode, raw, nil
+		resp, err := readIPCResponse(bufio.NewReaderSize(conn, 4096), ipcMaxResponseBody)
+		if err != nil {
+			return 0, nil, fmt.Errorf("%w: %v", ErrServiceUnavailable, err)
+		}
+		return resp.StatusCode, resp.Body, nil
 	}
 
 	status, raw, err := attempt(false)
 	if err != nil {
 		return err
 	}
-	if status == http.StatusUnauthorized {
+	if status == statusUnauthorized {
 		status, raw, err = attempt(true)
 		if err != nil {
 			return err
 		}
 	}
-	if status == http.StatusUnauthorized {
+	if status == statusUnauthorized {
 		return ErrServiceUnauthorized
 	}
 	if status < 200 || status >= 300 {
@@ -177,7 +173,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody any, o
 // Health queries GET /v1/health on the core service daemon.
 func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 	var resp HealthResponse
-	if err := c.doJSON(ctx, http.MethodGet, "/v1/health", nil, &resp); err != nil {
+	if err := c.doJSON(ctx, httpMethodGet, "/v1/health", nil, &resp); err != nil {
 		return HealthResponse{}, err
 	}
 	return resp, nil
@@ -186,7 +182,7 @@ func (c *Client) Health(ctx context.Context) (HealthResponse, error) {
 // Start requests the core service daemon to launch sing-box with the validated binary and config.
 func (c *Client) Start(ctx context.Context, req StartRequest) (StartResponse, error) {
 	var resp StartResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/start", req, &resp); err != nil {
+	if err := c.doJSON(ctx, httpMethodPost, "/v1/start", req, &resp); err != nil {
 		return StartResponse{}, err
 	}
 	return resp, nil
@@ -195,14 +191,14 @@ func (c *Client) Start(ctx context.Context, req StartRequest) (StartResponse, er
 // Stop requests the core service daemon to gracefully stop the running sing-box child.
 func (c *Client) Stop(ctx context.Context, graceMs int) error {
 	var resp StopResponse
-	return c.doJSON(ctx, http.MethodPost, "/v1/stop", StopRequest{GraceMs: graceMs}, &resp)
+	return c.doJSON(ctx, httpMethodPost, "/v1/stop", StopRequest{GraceMs: graceMs}, &resp)
 }
 
 // Logs fetches scrubbed sing-box log entries emitted after sequence number since.
 func (c *Client) Logs(ctx context.Context, since uint64) (LogsResponse, error) {
 	var resp LogsResponse
 	path := "/v1/logs?since=" + strconv.FormatUint(since, 10)
-	if err := c.doJSON(ctx, http.MethodGet, path, nil, &resp); err != nil {
+	if err := c.doJSON(ctx, httpMethodGet, path, nil, &resp); err != nil {
 		return LogsResponse{}, err
 	}
 	return resp, nil

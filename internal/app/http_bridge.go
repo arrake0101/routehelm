@@ -479,6 +479,9 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 				serveIndexWithBridge(w)
 				return
 			}
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			fileServer.ServeHTTP(w, r)
 		})
 	}
@@ -490,6 +493,7 @@ func NewHTTPHandler(deps *Deps, assets fs.FS) http.Handler {
 }
 
 func ServeHeadless(ctx context.Context, deps *Deps, assets fs.FS, addr string) error {
+	prewarmFrontendAssets(assets)
 	if strings.TrimSpace(addr) == "" {
 		addr = "127.0.0.1:18490"
 	}
@@ -533,7 +537,11 @@ func dispatchRPCWithRev(deps *Deps, name string, raw []byte) (any, int, uint64, 
 	switch name {
 	// ShellService
 	case "ShellService.GetBootstrapState":
-		return deps.Shell.GetBootstrapState(), http.StatusOK, 0, nil
+		var in struct {
+			IncludeCatalog bool `json:"includeCatalog"`
+		}
+		_ = json.Unmarshal([]byte(trimmed), &in)
+		return deps.Shell.getBootstrapState(in.IncludeCatalog), http.StatusOK, 0, nil
 	case "ShellService.SetRailExpanded":
 		var in struct {
 			Expanded bool `json:"expanded"`

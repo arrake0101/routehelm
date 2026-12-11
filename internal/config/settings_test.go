@@ -78,6 +78,9 @@ func TestManagerCreatesDefaultSettingsOnFreshHome(t *testing.T) {
 	if mgr.Get().Updater.DownloadPolicy != "notify-only" {
 		t.Fatalf("expected default notify-only downloadPolicy")
 	}
+	if got := mgr.Get().ProbeHub.DashboardTheme; got != DefaultProbeHubDashboardTheme {
+		t.Fatalf("expected default probeHub.dashboardTheme=%q, got %q", DefaultProbeHubDashboardTheme, got)
+	}
 }
 
 func TestManagerRestoreFromFileAndConcurrentPersistRace(t *testing.T) {

@@ -1,6 +1,7 @@
 package routehelm
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
@@ -12,32 +13,51 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ulikunitz/xz/lzma"
 )
 
-const packedAssetMagic = "RHPK"
+const (
+	packedAssetMagic          = "RHPK"
+	packedLZMAHeaderMagic     = "RHLZ"
+	maxPackedLZMA1DictCap     = 8 << 20
+	maxPackedUncompressedSize = 64 << 20
+)
 
 type lazyPackedFS struct {
-	src      fs.FS
-	packPath string
-	once     sync.Once
-	files    map[string][]byte
-	dirs     map[string][]fs.DirEntry
-	initErr  error
+	src       fs.FS
+	packPaths []string
+	once      sync.Once
+	files     map[string][]byte
+	dirs      map[string][]fs.DirEntry
+	initErr   error
 }
 
-func newLazyPackedFS(src fs.FS, packPath string) *lazyPackedFS {
-	return &lazyPackedFS{src: src, packPath: packPath}
+func newLazyPackedFS(src fs.FS, packPaths ...string) *lazyPackedFS {
+	return &lazyPackedFS{src: src, packPaths: packPaths}
 }
 
 func (p *lazyPackedFS) load() error {
 	p.once.Do(func() {
-		raw, err := fs.ReadFile(p.src, p.packPath)
-		if err != nil {
+		var f fs.File
+		var err error
+		for _, candidate := range p.packPaths {
+			if candidate == "" {
+				continue
+			}
+			f, err = p.src.Open(candidate)
+			if err == nil {
+				break
+			}
+		}
+		if f == nil {
 			p.files = map[string][]byte{}
 			p.dirs = map[string][]fs.DirEntry{".": nil}
 			return
 		}
-		files, dirs, err := unpackAssetBundle(raw)
+		defer f.Close()
+
+		files, dirs, err := unpackAssetStream(f)
 		if err != nil {
 			p.initErr = err
 			return
@@ -48,14 +68,91 @@ func (p *lazyPackedFS) load() error {
 	return p.initErr
 }
 
-func unpackAssetBundle(gz []byte) (map[string][]byte, map[string][]fs.DirEntry, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(gz))
-	if err != nil {
-		return nil, nil, err
+func decompressAssetStream(r io.Reader) ([]byte, error) {
+	var hdr [lzma.HeaderLen]byte
+	n, err := io.ReadFull(r, hdr[:])
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, err
 	}
-	defer zr.Close()
+	if n < 2 {
+		return nil, errors.New("unsupported packed asset compression header")
+	}
 
-	data, err := io.ReadAll(zr)
+	// Format 1: RHLZ + uint32BE(rawLen) + standard LZMA1 stream (dict <= 3MiB).
+	if n >= 8 && string(hdr[:4]) == packedLZMAHeaderMagic {
+		rawLen := binary.BigEndian.Uint32(hdr[4:8])
+		if rawLen == 0 || rawLen > maxPackedUncompressedSize {
+			return nil, errors.New("invalid packed asset uncompressed size")
+		}
+		stream := io.MultiReader(bytes.NewReader(hdr[8:n]), r)
+		lr, err := (lzma.ReaderConfig{DictCap: maxPackedLZMA1DictCap}).NewReader(bufio.NewReaderSize(stream, 32*1024))
+		if err != nil {
+			return nil, err
+		}
+		data := make([]byte, int(rawLen))
+		if _, err := io.ReadFull(lr, data); err != nil {
+			return nil, err
+		}
+		var extra [1]byte
+		nExtra, err := lr.Read(extra[:])
+		if nExtra > 0 {
+			return nil, errors.New("packed asset stream exceeds header uncompressed size")
+		}
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		return data, nil
+	}
+
+	stream := io.MultiReader(bytes.NewReader(hdr[:n]), r)
+
+	// Format 2: dual-magic gzip fallback (0x1f 0x8b).
+	if hdr[0] == 0x1f && hdr[1] == 0x8b {
+		zr, err := gzip.NewReader(stream)
+		if err != nil {
+			return nil, err
+		}
+		defer zr.Close()
+		return io.ReadAll(zr)
+	}
+
+	// Format 3: raw classic LZMA1 stream (with optional uncompressed size in header bytes 5..12).
+	if n == lzma.HeaderLen && hdr[0] < 225 {
+		dictSize := binary.LittleEndian.Uint32(hdr[1:5])
+		if dictSize >= lzma.MinDictCap && dictSize <= maxPackedLZMA1DictCap {
+			lr, err := (lzma.ReaderConfig{DictCap: maxPackedLZMA1DictCap}).NewReader(bufio.NewReaderSize(stream, 32*1024))
+			if err != nil {
+				return nil, err
+			}
+			uncompressedSize := binary.LittleEndian.Uint64(hdr[5:13])
+			if uncompressedSize > 0 && uncompressedSize <= maxPackedUncompressedSize {
+				data := make([]byte, int(uncompressedSize))
+				if _, err := io.ReadFull(lr, data); err != nil {
+					return nil, err
+				}
+				var extra [1]byte
+				nExtra, err := lr.Read(extra[:])
+				if nExtra > 0 {
+					return nil, errors.New("packed asset stream exceeds header uncompressed size")
+				}
+				if err != nil && !errors.Is(err, io.EOF) {
+					return nil, err
+				}
+				return data, nil
+			}
+			return io.ReadAll(lr)
+		}
+	}
+
+	return nil, errors.New("unsupported packed asset compression header")
+}
+
+func unpackAssetBundle(packed []byte) (map[string][]byte, map[string][]fs.DirEntry, error) {
+	return unpackAssetStream(bytes.NewReader(packed))
+}
+
+func unpackAssetStream(r io.Reader) (map[string][]byte, map[string][]fs.DirEntry, error) {
+	data, err := decompressAssetStream(r)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -25,12 +25,12 @@
       "branch": "main",
       "commit": "9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": true,
       "themeUrl": "",
       "previewUrl": "",
-      "fileCount": 16,
-      "rawBytes": 1049052
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "emerald",
@@ -48,12 +48,12 @@
       "branch": "build",
       "commit": "0939eb9d6e7638ea301f9dd18a218eedba2420c2",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/Tokinx/cf-server-monitor-theme-emerald/tree/build",
       "previewUrl": "https://raw.githubusercontent.com/Tokinx/cf-server-monitor-theme-emerald/main/docs/preview.png",
-      "fileCount": 28,
-      "rawBytes": 1241418
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "pulse",
@@ -96,12 +96,12 @@
       "branch": "dist",
       "commit": "55083aac558ab7eae4c757b4941fef7db4ac0cba",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/volcano-1025/CFSM-Theme-LuminaPlus/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/volcano-1025/CFSM-Theme-LuminaPlus/main/docs/preview.png",
-      "fileCount": 27,
-      "rawBytes": 1214918
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "horizon",
@@ -120,12 +120,12 @@
       "branch": "build",
       "commit": "6cd052bc441a3c6fc5c91e48278ad813645dac9c",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/akasls/Horizon-CF-Server-Monitor/tree/build",
       "previewUrl": "https://raw.githubusercontent.com/akasls/Horizon-CF-Server-Monitor/main/docs/preview.png",
-      "fileCount": 6,
-      "rawBytes": 283604
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "junimo",
@@ -144,12 +144,12 @@
       "branch": "build",
       "commit": "eccf70118eb3fa339e342a5624d582e5fedf6c84",
       "license": "Apache-2.0",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/huilang-me/cfsm-junimo/tree/build",
       "previewUrl": "https://raw.githubusercontent.com/huilang-me/cfsm-junimo/main/preview.png",
-      "fileCount": 21,
-      "rawBytes": 1886550
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "shadcn",
@@ -169,12 +169,12 @@
       "branch": "build",
       "commit": "28c6440d471e2e9dba9fe401ec8f86e303bcab5d",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/LanHuangJG/cf-server-monitor-theme-shadcn/tree/build",
       "previewUrl": "https://raw.githubusercontent.com/LanHuangJG/cf-server-monitor-theme-shadcn/master/docs/preview.png",
-      "fileCount": 5,
-      "rawBytes": 921569
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "glassmorphism",
@@ -194,12 +194,12 @@
       "branch": "theme-dist",
       "commit": "c377ebdd2bcd7db18f0ffe83c6fe6221cd5b451e",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/allury/CFSM-Glassmorphism/tree/theme-dist",
       "previewUrl": "https://raw.githubusercontent.com/allury/CFSM-Glassmorphism/main/docs/preview.webp",
-      "fileCount": 25,
-      "rawBytes": 6308973
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "win2000",
@@ -218,12 +218,12 @@
       "branch": "build",
       "commit": "9c3f11bbec8426d94b7e28a4f1f5419599eeb255",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/finch-xu/CF-Server-Monitor-theme-win2000/tree/build",
       "previewUrl": "https://raw.githubusercontent.com/finch-xu/CF-Server-Monitor-theme-win2000/main/docs/preview.png",
-      "fileCount": 9,
-      "rawBytes": 1030568
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "sao",
@@ -268,12 +268,12 @@
       "branch": "dist",
       "commit": "a30b96f2579c871aceb44af660cf43e80ffad5b5",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/main/docs/preview.png",
-      "fileCount": 24,
-      "rawBytes": 1426704
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "hahaha",
@@ -293,12 +293,12 @@
       "branch": "dist",
       "commit": "1c90a37edc3dde909a8d5054f5c94f47455e1b8e",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/ayingQAQ/cf-monitor-theme-hahaha/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/ayingQAQ/cf-monitor-theme-hahaha/main/preview.png",
-      "fileCount": 61,
-      "rawBytes": 3541749
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "crt",
@@ -318,12 +318,12 @@
       "branch": "dist",
       "commit": "cab34ee94adbae5b4c6901890895f2c3c2ef992c",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/huilang-me/CFSM-CRT/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/huilang-me/CFSM-CRT/main/preview.png",
-      "fileCount": 9,
-      "rawBytes": 384264
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "ascii-pond",
@@ -343,12 +343,12 @@
       "branch": "dist",
       "commit": "8504b066f18d9a61bdbef3966d3d1dfab7121fd6",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/ayingQAQ/cf-monitor-ascii-pond/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/ayingQAQ/cf-monitor-ascii-pond/main/previews/overview-light.png",
-      "fileCount": 12,
-      "rawBytes": 281149
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "luminalite",
@@ -368,12 +368,12 @@
       "branch": "dist",
       "commit": "3595a050aa32b50f0c99894dc65078bcc7ac658f",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/G1oow/CFSM-Theme-LuminaLite/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/G1oow/CFSM-Theme-LuminaLite/main/docs/preview.png",
-      "fileCount": 25,
-      "rawBytes": 1815990
+      "fileCount": 0,
+      "rawBytes": 0
     },
     {
       "id": "stardew-monitor",
@@ -470,12 +470,12 @@
       "branch": "dist",
       "commit": "49fd47e1cf0438eaf3937171fafd604bc4ee0045",
       "license": "MIT",
-      "bundled": true,
+      "bundled": false,
       "official": false,
       "themeUrl": "https://github.com/Sa3ura/cfsm-theme-glyphscape/tree/dist",
       "previewUrl": "https://raw.githubusercontent.com/Sa3ura/cfsm-theme-glyphscape/main/docs/screenshots/home-pond-light.png",
-      "fileCount": 13,
-      "rawBytes": 695754
+      "fileCount": 0,
+      "rawBytes": 0
     }
   ]
 }

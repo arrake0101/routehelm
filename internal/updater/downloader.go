@@ -18,9 +18,18 @@ import (
 )
 
 const (
-	defaultOfficialReleasesBase = "https://github.com/routehelm/routehelm/releases/latest/download"
-	MaxDownloadBytes      int64 = 512 << 20 // 512 MiB hard safety cap against disk exhaustion
+	MaxDownloadBytes int64 = 512 << 20 // 512 MiB hard safety cap against disk exhaustion
+
+	// betaChannelTag is the rolling prerelease that always carries the current
+	// beta-channel manifest. GitHub's "releases/latest" alias only resolves to
+	// non-prerelease releases, so beta needs its own stable tag.
+	betaChannelTag = "beta"
 )
+
+// DefaultRepoBase is the canonical GitHub repository hosting official release
+// artifacts. It is a var (not a const) so release builds can rebake it from
+// ${{ github.repository }} via -ldflags, keeping forks and repo moves working.
+var DefaultRepoBase = "https://github.com/arrake0101/routehelm"
 
 type ManifestHTTPError struct {
 	StatusCode int
@@ -51,7 +60,16 @@ func ResolveManifestURL(cfg config.UpdaterSettings) string {
 	if env := strings.TrimRight(strings.TrimSpace(os.Getenv("ROUTEHELM_UPDATER_URL")), "/"); env != "" {
 		return fmt.Sprintf("%s/%s/manifest.json", env, ch)
 	}
-	return fmt.Sprintf("%s/%s/manifest.json", defaultOfficialReleasesBase, ch)
+	base := strings.TrimRight(strings.TrimSpace(DefaultRepoBase), "/")
+	if ch == "beta" {
+		// GitHub's releases/latest alias never resolves to a prerelease, so the
+		// beta channel reads from a dedicated rolling "beta" tag instead.
+		return fmt.Sprintf("%s/releases/download/%s/latest.json", base, betaChannelTag)
+	}
+	// GitHub Release assets are flat: a "{channel}/manifest.json" path can never
+	// exist as an asset name. The stable manifest is published as "latest.json"
+	// on the latest non-prerelease release.
+	return fmt.Sprintf("%s/releases/latest/download/latest.json", base)
 }
 
 func ResolveAssetURL(cfg config.UpdaterSettings, rawAssetURL string) string {

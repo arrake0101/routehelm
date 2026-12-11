@@ -2,10 +2,17 @@ package cfsmassets
 
 import (
 	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"os"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/ulikunitz/xz/lzma"
 )
 
 func TestManifestContainsAll19Themes(t *testing.T) {
@@ -31,27 +38,27 @@ func TestManifestContainsAll19Themes(t *testing.T) {
 	}
 
 	wantBundled := map[string]bool{
+		"sao": true,
+	}
+	wantOnDemand := map[string]bool{
 		"official-default":  true,
 		"emerald":           true,
+		"pulse":             true,
 		"luminaplus":        true,
 		"horizon":           true,
 		"junimo":            true,
 		"shadcn":            true,
 		"glassmorphism":     true,
 		"win2000":           true,
-		"sao":               true,
 		"anotherluminaplus": true,
 		"hahaha":            true,
 		"crt":               true,
 		"ascii-pond":        true,
 		"luminalite":        true,
+		"stardew-monitor":   true,
+		"emerald-light":     true,
+		"cfsmonond":         true,
 		"glyphscape":        true,
-	}
-	wantOnDemand := map[string]bool{
-		"pulse":           true,
-		"stardew-monitor": true,
-		"emerald-light":   true,
-		"cfsmonond":       true,
 	}
 
 	bundledCount := 0
@@ -79,13 +86,16 @@ func TestManifestContainsAll19Themes(t *testing.T) {
 			if HasTheme(entry.ID) {
 				t.Errorf("HasTheme(%q) returned true for non-bundled theme", entry.ID)
 			}
+			if entry.FileCount != 0 || entry.RawBytes != 0 {
+				t.Errorf("non-bundled theme %q expected fileCount=0 rawBytes=0, got %d / %d", entry.ID, entry.FileCount, entry.RawBytes)
+			}
 			if _, _, ok := OpenThemeFile(entry.ID, "index.html"); ok {
 				t.Errorf("OpenThemeFile(%q, index.html) unexpectedly succeeded for non-bundled theme", entry.ID)
 			}
 		}
 	}
-	if bundledCount != 15 || onDemandCount != 4 {
-		t.Fatalf("expected 15 bundled + 4 on-demand themes, got %d + %d", bundledCount, onDemandCount)
+	if bundledCount != 1 || onDemandCount != 18 {
+		t.Fatalf("expected 1 bundled (sao) + 18 on-demand themes, got %d + %d", bundledCount, onDemandCount)
 	}
 
 	m.Themes[0].Name = "mutated"
@@ -160,30 +170,25 @@ func TestSharedAssetsLoadCleanly(t *testing.T) {
 		t.Fatalf("failed loading shared /os-icons/os-debian.svg: ok=%v ct=%q len=%d", ok, ct, len(osIcon))
 	}
 
-	worldJSON, ct, ok := OpenSharedFile("files/world.zh.json")
-	if !ok || ct != "application/json; charset=utf-8" || !json.Valid(worldJSON) {
-		t.Fatalf("failed loading shared files/world.zh.json: ok=%v ct=%q len=%d", ok, ct, len(worldJSON))
+	favicon, ct, ok := OpenSharedFile("/favicon.ico")
+	if !ok || ct != "image/x-icon" || len(favicon) == 0 {
+		t.Fatalf("failed loading shared /favicon.ico: ok=%v ct=%q len=%d", ok, ct, len(favicon))
 	}
 
-	var foundJS, foundCSS bool
-	for _, p := range ListBundlePaths() {
-		if !strings.HasPrefix(p, "shared/static/") {
-			continue
-		}
-		rel := strings.TrimPrefix(p, "shared/")
-		data, mediaType, ok := OpenSharedFile(rel)
-		if !ok || len(data) == 0 {
-			t.Fatalf("OpenSharedFile(%q) failed", rel)
-		}
-		if strings.HasSuffix(rel, ".js") && mediaType == "application/javascript; charset=utf-8" {
-			foundJS = true
-		}
-		if strings.HasSuffix(rel, ".css") && mediaType == "text/css; charset=utf-8" {
-			foundCSS = true
-		}
+	manifestRaw, ct, ok := OpenSharedFile("manifest.json")
+	if !ok || ct != "application/json; charset=utf-8" || !json.Valid(manifestRaw) {
+		t.Fatalf("failed loading shared manifest.json: ok=%v ct=%q len=%d", ok, ct, len(manifestRaw))
 	}
-	if !foundJS || !foundCSS {
-		t.Fatalf("expected built official panel JS and CSS under shared/static/, got js=%v css=%v", foundJS, foundCSS)
+
+	// Only sao + essential shared assets (flags, os-icons, root favicon/manifest) are bundled;
+	// non-bundled themes and large optional official-panel directories (static, files, mikus) are on-demand.
+	for _, p := range ListBundlePaths() {
+		if strings.HasPrefix(p, "themes/") && !strings.HasPrefix(p, "themes/sao/") {
+			t.Fatalf("unexpected non-sao theme file in slim bundle: %q", p)
+		}
+		if strings.HasPrefix(p, "shared/static/") || strings.HasPrefix(p, "shared/files/") || strings.HasPrefix(p, "shared/mikus/") {
+			t.Fatalf("unexpected on-demand shared file in slim bundle: %q", p)
+		}
 	}
 }
 
@@ -215,8 +220,8 @@ func TestPathTraversalRejected(t *testing.T) {
 		"..",
 	}
 	for _, rel := range badRelPaths {
-		if _, _, ok := OpenThemeFile("emerald", rel); ok {
-			t.Errorf("OpenThemeFile(emerald, %q) should reject traversal", rel)
+		if _, _, ok := OpenThemeFile("sao", rel); ok {
+			t.Errorf("OpenThemeFile(sao, %q) should reject traversal", rel)
 		}
 		if _, _, ok := OpenSharedFile(rel); ok {
 			t.Errorf("OpenSharedFile(%q) should reject traversal", rel)
@@ -239,6 +244,339 @@ func TestThirdPartyNoticesPresent(t *testing.T) {
 		}
 		if !strings.Contains(txt, entry.Repo) {
 			t.Errorf("THIRD_PARTY_NOTICES.txt missing attribution for %s (%s)", entry.ID, entry.Repo)
+		}
+	}
+}
+
+func TestRHP2LazyPerChunkDecodingAndDedup(t *testing.T) {
+	store, err := parseBundleStore(embeddedBundle)
+	if err != nil {
+		t.Fatalf("parseBundleStore: %v", err)
+	}
+	if store.legacyFiles != nil {
+		t.Fatalf("expected embedded bundle to use indexed RHP2 format, got legacy RHPK")
+	}
+	if got := store.decodedChunkCount(); got != 0 {
+		t.Fatalf("expected 0 decoded chunks after index parse, got %d", got)
+	}
+
+	// Opening sao/index.html must decode ONLY its single chunk.
+	html, ok := store.readFile("themes/sao/index.html")
+	if !ok || len(html) == 0 {
+		t.Fatalf("readFile(themes/sao/index.html) failed")
+	}
+	if got := store.decodedChunkCount(); got != 1 {
+		t.Fatalf("expected exactly 1 decoded chunk after opening sao/index.html, got %d", got)
+	}
+
+	// Opening bundled SAO woff2 fonts (stored RAW) must decode 0 additional compressed chunks.
+	fontPaths := []string{
+		"themes/sao/assets/inter-latin-ext-wght-normal-DO1Apj_S.woff2",
+		"themes/sao/assets/inter-latin-wght-normal-Dx4kXJAl.woff2",
+	}
+	for _, p := range fontPaths {
+		loc, ok := store.entries[p]
+		if !ok {
+			t.Fatalf("missing expected font entry %s", p)
+		}
+		if store.chunks[loc.chunkIdx].codec != rhp2CodecRaw {
+			t.Fatalf("expected %s to be stored RAW, got codec=%d", p, store.chunks[loc.chunkIdx].codec)
+		}
+		gotBytes, ok := store.readFile(p)
+		if !ok || len(gotBytes) == 0 {
+			t.Fatalf("readFile(%s) failed", p)
+		}
+	}
+	if got := store.decodedChunkCount(); got != 1 {
+		t.Fatalf("expected RAW woff2 reads not to decode compressed chunks, decoded=%d", got)
+	}
+
+	// Concurrent reads across sao theme and shared assets must be race-free.
+	var wg sync.WaitGroup
+	for _, p := range []string{
+		"themes/sao/index.html",
+		"themes/sao/assets/index-VP840kAr.js",
+		"shared/flags/jp.svg",
+		"shared/os-icons/os-debian.svg",
+		"shared/favicon.ico",
+	} {
+		targetPath := p
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 4; i++ {
+				if data, ok := store.readFile(targetPath); !ok || len(data) == 0 {
+					t.Errorf("concurrent read failed for %s", targetPath)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestLegacyGzipRHPKFallback(t *testing.T) {
+	var raw bytes.Buffer
+	raw.WriteString(packedAssetMagic)
+	writeEntry := func(name string, body []byte) {
+		var hdr [4]byte
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(name)))
+		raw.Write(hdr[:])
+		raw.WriteString(name)
+		binary.BigEndian.PutUint32(hdr[:], uint32(len(body)))
+		raw.Write(hdr[:])
+		raw.Write(body)
+	}
+	writeEntry("themes/official-default/index.html", []byte("<!doctype html><title>legacy</title>"))
+	writeEntry("shared/flags/jp.svg", []byte("<svg/>"))
+
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	if _, err := zw.Write(raw.Bytes()); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+
+	store, err := parseBundleStore(gz.String())
+	if err != nil {
+		t.Fatalf("parseBundleStore(legacy gzip): %v", err)
+	}
+	got, ok := store.readFile("themes/official-default/index.html")
+	if !ok || string(got) != "<!doctype html><title>legacy</title>" {
+		t.Fatalf("unexpected legacy read: ok=%v got=%q", ok, string(got))
+	}
+}
+
+func buildTestRHP2(t *testing.T, files map[string][]byte) string {
+	t.Helper()
+	paths := make([]string, 0, len(files))
+	for p := range files {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+
+	type blobInfo struct {
+		data  []byte
+		paths []string
+	}
+	byHash := map[[32]byte]*blobInfo{}
+	var hashOrder [][32]byte
+	for _, p := range paths {
+		h := sha256.Sum256(files[p])
+		if _, exists := byHash[h]; !exists {
+			byHash[h] = &blobInfo{data: files[p]}
+			hashOrder = append(hashOrder, h)
+		}
+		byHash[h].paths = append(byHash[h].paths, p)
+	}
+
+	type chunkSpec struct {
+		codec   uint8
+		rawLen  uint32
+		payload []byte
+	}
+	type loc struct {
+		chunkIdx uint32
+		blobOff  uint32
+		blobLen  uint32
+	}
+	var chunks []chunkSpec
+	locs := map[[32]byte]loc{}
+
+	// Encode chunk 0 as RAW (for small/binary files), chunk 1 as LZMA1, chunk 2 as GZIP.
+	var rawChunk, lzmaChunk, gzChunk bytes.Buffer
+	var rawHashes, lzmaHashes, gzHashes [][32]byte
+	for i, h := range hashOrder {
+		b := byHash[h]
+		switch i % 3 {
+		case 0:
+			locs[h] = loc{chunkIdx: 0, blobOff: uint32(rawChunk.Len()), blobLen: uint32(len(b.data))}
+			rawChunk.Write(b.data)
+			rawHashes = append(rawHashes, h)
+		case 1:
+			locs[h] = loc{chunkIdx: 1, blobOff: uint32(lzmaChunk.Len()), blobLen: uint32(len(b.data))}
+			lzmaChunk.Write(b.data)
+			lzmaHashes = append(lzmaHashes, h)
+		case 2:
+			locs[h] = loc{chunkIdx: 2, blobOff: uint32(gzChunk.Len()), blobLen: uint32(len(b.data))}
+			gzChunk.Write(b.data)
+			gzHashes = append(gzHashes, h)
+		}
+	}
+	_ = rawHashes
+	_ = lzmaHashes
+	_ = gzHashes
+
+	chunks = append(chunks, chunkSpec{
+		codec:   rhp2CodecRaw,
+		rawLen:  uint32(rawChunk.Len()),
+		payload: rawChunk.Bytes(),
+	})
+
+	var lzBuf bytes.Buffer
+	dictCap := lzmaChunk.Len()
+	if dictCap < lzma.MinDictCap {
+		dictCap = lzma.MinDictCap
+	}
+	lw, err := (lzma.WriterConfig{DictCap: dictCap}).NewWriter(&lzBuf)
+	if err != nil {
+		t.Fatalf("lzma writer: %v", err)
+	}
+	if _, err := lw.Write(lzmaChunk.Bytes()); err != nil {
+		t.Fatalf("lzma write: %v", err)
+	}
+	if err := lw.Close(); err != nil {
+		t.Fatalf("lzma close: %v", err)
+	}
+	chunks = append(chunks, chunkSpec{
+		codec:   rhp2CodecLZMA1,
+		rawLen:  uint32(lzmaChunk.Len()),
+		payload: lzBuf.Bytes(),
+	})
+
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write(gzChunk.Bytes()); err != nil {
+		t.Fatalf("gzip write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	chunks = append(chunks, chunkSpec{
+		codec:   rhp2CodecGzip,
+		rawLen:  uint32(gzChunk.Len()),
+		payload: gzBuf.Bytes(),
+	})
+
+	entryTableSize := 0
+	for _, p := range paths {
+		entryTableSize += 2 + len(p) + 12
+	}
+	dataOff := uint32(12 + len(chunks)*13 + entryTableSize)
+
+	var out bytes.Buffer
+	out.WriteString(packedAssetV2Magic)
+	_ = binary.Write(&out, binary.BigEndian, uint32(len(chunks)))
+	_ = binary.Write(&out, binary.BigEndian, uint32(len(paths)))
+	for _, ch := range chunks {
+		out.WriteByte(ch.codec)
+		_ = binary.Write(&out, binary.BigEndian, dataOff)
+		_ = binary.Write(&out, binary.BigEndian, uint32(len(ch.payload)))
+		_ = binary.Write(&out, binary.BigEndian, ch.rawLen)
+		dataOff += uint32(len(ch.payload))
+	}
+	for _, p := range paths {
+		h := sha256.Sum256(files[p])
+		l := locs[h]
+		_ = binary.Write(&out, binary.BigEndian, uint16(len(p)))
+		out.WriteString(p)
+		_ = binary.Write(&out, binary.BigEndian, l.chunkIdx)
+		_ = binary.Write(&out, binary.BigEndian, l.blobOff)
+		_ = binary.Write(&out, binary.BigEndian, l.blobLen)
+	}
+	for _, ch := range chunks {
+		out.Write(ch.payload)
+	}
+	return out.String()
+}
+
+func TestCFSMAssets_ByteIdenticalRoundTrip(t *testing.T) {
+	// 1. Synthetic multi-codec + deduplicated RHP2 round-trip against exact source bytes.
+	sharedFont := bytes.Repeat([]byte{0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x02, 0x03}, 512)
+	sharedJS := bytes.Repeat([]byte("export const reactRuntime = 1;\n"), 256)
+	source := map[string][]byte{
+		"themes/official-default/index.html": []byte("<!doctype html><html>official</html>"),
+		"themes/alpha/index.html":            []byte("<!doctype html><html>alpha</html>"),
+		"themes/alpha/assets/inter.woff2":    sharedFont,
+		"themes/alpha/assets/react.js":       sharedJS,
+		"themes/beta/index.html":             []byte("<!doctype html><html>beta</html>"),
+		"themes/beta/assets/inter.woff2":     sharedFont,
+		"themes/beta/assets/react.js":        sharedJS,
+		"shared/flags/jp.svg":                []byte("<svg viewBox='0 0 10 10'><circle cx='5' cy='5' r='3'/></svg>"),
+		"shared/static/app.css":              bytes.Repeat([]byte("body{color:#fff}\n"), 128),
+	}
+
+	rawRHP2 := buildTestRHP2(t, source)
+	store, err := parseBundleStore(rawRHP2)
+	if err != nil {
+		t.Fatalf("parseBundleStore(test RHP2): %v", err)
+	}
+	if len(store.sortedPaths) != len(source) {
+		t.Fatalf("entry count mismatch: got %d want %d", len(store.sortedPaths), len(source))
+	}
+	for p, want := range source {
+		got, ok := store.readFile(p)
+		if !ok {
+			t.Fatalf("readFile(%s) failed", p)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("byte mismatch for %s: got %d B want %d B", p, len(got), len(want))
+		}
+	}
+
+	// 2. Verify every single file in the embedded production CFSM bundle decodes cleanly and
+	// matches manifest.json per-theme file counts and exact byte totals.
+	allPaths := ListBundlePaths()
+	if len(allPaths) == 0 {
+		t.Fatalf("ListBundlePaths returned empty")
+	}
+	themeCounts := map[string]int{}
+	themeBytes := map[string]int64{}
+
+	for _, fullPath := range allPaths {
+		var data []byte
+		var ok bool
+		if strings.HasPrefix(fullPath, "themes/") {
+			rest := strings.TrimPrefix(fullPath, "themes/")
+			slash := strings.IndexByte(rest, '/')
+			if slash <= 0 {
+				t.Fatalf("malformed theme path %q", fullPath)
+			}
+			themeID, rel := rest[:slash], rest[slash+1:]
+			data, _, ok = OpenThemeFile(themeID, rel)
+			if !ok {
+				t.Fatalf("OpenThemeFile(%q, %q) failed", themeID, rel)
+			}
+			themeCounts[themeID]++
+			themeBytes[themeID] += int64(len(data))
+		} else if strings.HasPrefix(fullPath, "shared/") {
+			rel := strings.TrimPrefix(fullPath, "shared/")
+			data, _, ok = OpenSharedFile(rel)
+			if !ok {
+				t.Fatalf("OpenSharedFile(%q) failed", rel)
+			}
+		} else {
+			t.Fatalf("unexpected bundle path prefix: %q", fullPath)
+		}
+	}
+
+	for _, entry := range ThemeList() {
+		if !entry.Bundled {
+			if themeCounts[entry.ID] != 0 {
+				t.Errorf("non-bundled theme %q unexpectedly present in bundle with %d files", entry.ID, themeCounts[entry.ID])
+			}
+			continue
+		}
+		gotCount := themeCounts[entry.ID]
+		gotBytes := themeBytes[entry.ID]
+		if gotCount != entry.FileCount || gotBytes != entry.RawBytes {
+			t.Errorf("theme %q manifest stats mismatch: decoded (%d files, %d B) vs manifest (%d files, %d B)",
+				entry.ID, gotCount, gotBytes, entry.FileCount, entry.RawBytes)
+		}
+	}
+}
+
+func BenchmarkCFSMAssets_OpenDefaultSAOIndex(b *testing.B) {
+	b.ReportAllocs()
+	for i := 0; i < b.N; i++ {
+		store, err := parseBundleStore(embeddedBundle)
+		if err != nil {
+			b.Fatalf("parseBundleStore: %v", err)
+		}
+		data, ok := store.readFile("themes/sao/index.html")
+		if !ok || len(data) == 0 {
+			b.Fatalf("readFile(themes/sao/index.html) failed")
 		}
 	}
 }

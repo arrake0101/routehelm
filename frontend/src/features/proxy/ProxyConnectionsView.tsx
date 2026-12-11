@@ -1,6 +1,6 @@
 import { PauseIcon, PlayIcon, SearchIcon, Trash2Icon, XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useMemo, useState } from 'react';
+import { memo, useMemo, useState } from 'react';
 import {
   Badge,
   Button,
@@ -124,7 +124,7 @@ function matchesStructuredToken(conn: ProxyConnectionDTO, rawToken: string): boo
   return hay.includes(token);
 }
 
-export function ProxyConnectionsView({
+function ProxyConnectionsViewImpl({
   locale,
   snapshot,
   paused,
@@ -593,6 +593,9 @@ export function ProxyConnectionsView({
     </section>
   );
 }
+
+export const ProxyConnectionsView = memo(ProxyConnectionsViewImpl);
+ProxyConnectionsView.displayName = 'ProxyConnectionsView';
 
 function DetailRow({
   label,

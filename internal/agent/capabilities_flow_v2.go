@@ -6,12 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"regexp"
+
 	"strings"
 	"sync"
 	"time"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/vault"
 )
 
@@ -98,9 +99,9 @@ type FlowAgentPort interface {
 }
 
 var (
-	reFlowV2Slug       = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]{0,63}$`)
-	rePlaintextPrivKey = regexp.MustCompile(`(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[A-Za-z0-9+/=]`)
-	rePlaintextSecret  = regexp.MustCompile(`(?i)\b(?:sk-[a-z0-9_-]{20,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`)
+	reFlowV2Slug       = lazyre.Regexp{Pattern: `^[a-z0-9_][a-z0-9_-]{0,63}$`}
+	rePlaintextPrivKey = lazyre.Regexp{Pattern: `(?i)-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*\r?\n[A-Za-z0-9+/=]`}
+	rePlaintextSecret  = lazyre.Regexp{Pattern: `(?i)\b(?:sk-[a-z0-9_-]{20,}|ghp_[a-z0-9]{20,}|AKIA[0-9A-Z]{16})\b`}
 )
 
 // SetFlowAgentPort registers the Wave 29 Flow v2 adapter on Manager and CapabilityRegistry.

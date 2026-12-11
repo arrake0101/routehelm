@@ -9,7 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,8 +28,8 @@ const (
 var (
 	ErrEphemeralScopeForbidden = errors.New("ephemeral secret scope mismatch")
 
-	reAirlockPlaceholder      = regexp.MustCompile(`\{\{(SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_([1-9][0-9]*)\}\}`)
-	reAirlockPlaceholderExact = regexp.MustCompile(`^\{\{(SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_([1-9][0-9]*)\}\}$`)
+	reAirlockPlaceholder      = lazyre.Regexp{Pattern: `\{\{(SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_([1-9][0-9]*)\}\}`}
+	reAirlockPlaceholderExact = lazyre.Regexp{Pattern: `^\{\{(SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_([1-9][0-9]*)\}\}$`}
 )
 
 // IsAirlockPlaceholder returns true if ref is an Option B session-scoped semantic placeholder
@@ -395,8 +396,8 @@ func (v *Vault) StoreAirlockSecret(sessionID, kind, secret string) (string, erro
 	v.ephemeralSeq++
 	seq := v.ephemeralSeq
 	v.ephemeralSlots[key] = ephemeralSlot{
-		ref:         key,
-		ciphertext:  ct,
+		ref:        key,
+		ciphertext: ct,
 		meta: EphemeralMeta{
 			SessionID: sid,
 			FieldPath: normKind,

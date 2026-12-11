@@ -246,9 +246,9 @@ function createInitialState(): StandaloneProbeState {
     frames,
     tokenRev: 1,
     activeThemeUrl: '',
-    configuredTheme: 'sync',
-    localThemeId: 'official-default',
-    localThemeUrl: '',
+    configuredTheme: 'sao',
+    localThemeId: 'sao',
+    localThemeUrl: 'https://github.com/WAOR/CFSM-SAO/tree/dist',
     localRevision: 1,
     cachedThemes: new Set(),
     siteTitle: 'RouteHelm Status',
@@ -960,6 +960,9 @@ function findStandaloneThemeById(themeId: string): CFSMThemeEntry | undefined {
   return STANDALONE_CFSM_THEMES.find((t) => t.id === canonical);
 }
 
+const DEFAULT_STANDALONE_THEME =
+  STANDALONE_CFSM_THEMES.find((t) => t.id === 'sao') ?? STANDALONE_CFSM_THEMES[0];
+
 function resolveStandaloneActiveLocalTheme(st: StandaloneProbeState): {
   activeThemeId: string;
   activeThemeUrl: string;
@@ -971,13 +974,13 @@ function resolveStandaloneActiveLocalTheme(st: StandaloneProbeState): {
       return {
         activeThemeId: cloudEntry.id,
         activeThemeUrl: cloudEntry.themeUrl,
-        themeSource: cloudEntry.id === 'official-default' ? 'official' : 'bundled',
+        themeSource: 'bundled',
       };
     }
     return {
-      activeThemeId: 'official-default',
-      activeThemeUrl: st.activeThemeUrl,
-      themeSource: 'official',
+      activeThemeId: 'sao',
+      activeThemeUrl: st.activeThemeUrl || DEFAULT_STANDALONE_THEME?.themeUrl || '',
+      themeSource: 'bundled',
     };
   }
   const canonical = resolveCanonicalCFSMThemeId(st.localThemeId || st.configuredTheme);
@@ -986,13 +989,13 @@ function resolveStandaloneActiveLocalTheme(st: StandaloneProbeState): {
     return {
       activeThemeId: canonical,
       activeThemeUrl: st.localThemeUrl || entry?.themeUrl || '',
-      themeSource: canonical === 'official-default' ? 'official' : 'bundled',
+      themeSource: 'bundled',
     };
   }
   return {
-    activeThemeId: 'official-default',
-    activeThemeUrl: st.localThemeUrl,
-    themeSource: 'official',
+    activeThemeId: 'sao',
+    activeThemeUrl: st.localThemeUrl || DEFAULT_STANDALONE_THEME?.themeUrl || '',
+    themeSource: 'bundled',
   };
 }
 
@@ -1052,7 +1055,7 @@ export function standaloneSetLocalCFSMTheme(
     st.configuredTheme = 'sync';
     st.localThemeUrl = '';
     const synced = findStandaloneThemeByUrl(st.activeThemeUrl);
-    st.localThemeId = synced && synced.bundled ? synced.id : 'official-default';
+    st.localThemeId = synced && synced.bundled ? synced.id : 'sao';
     notice = 'Local probe panel set to follow cloud theme';
   } else if (rawThemeId && rawThemeId !== 'custom') {
     const canonical = resolveCanonicalCFSMThemeId(rawThemeId);
@@ -1066,17 +1069,17 @@ export function standaloneSetLocalCFSMTheme(
       st.localThemeId = canonical;
       notice = `Switched local probe panel to ${canonical}`;
     } else {
-      st.localThemeId = 'official-default';
+      st.localThemeId = 'sao';
       notice = matched
-        ? `${matched.name} requires Go runtime disk-cache download; showing Official Default in standalone preview`
-        : 'Theme is not bundled in standalone preview; showing Official Default';
+        ? `${matched.name} requires Go runtime disk-cache download; showing SAO in standalone preview`
+        : 'Theme is not bundled in standalone preview; showing SAO';
     }
   } else if (req.themeUrl !== undefined) {
     if (!rawThemeUrl) {
-      st.configuredTheme = 'official-default';
-      st.localThemeId = 'official-default';
-      st.localThemeUrl = '';
-      notice = 'Switched local probe panel to Official Default';
+      st.configuredTheme = 'sao';
+      st.localThemeId = 'sao';
+      st.localThemeUrl = DEFAULT_STANDALONE_THEME?.themeUrl || '';
+      notice = 'Switched local probe panel to SAO';
     } else {
       const matched = findStandaloneThemeByUrl(rawThemeUrl);
       if (matched && matched.bundled) {
@@ -1086,11 +1089,11 @@ export function standaloneSetLocalCFSMTheme(
         notice = `Switched local probe panel to ${matched.name}`;
       } else {
         st.configuredTheme = matched ? matched.id : 'custom';
-        st.localThemeId = 'official-default';
+        st.localThemeId = 'sao';
         st.localThemeUrl = rawThemeUrl;
         notice = matched
-          ? `${matched.name} requires Go runtime disk-cache download; showing Official Default in standalone preview`
-          : 'Custom remote theme URL requires Go runtime; showing Official Default in standalone preview';
+          ? `${matched.name} requires Go runtime disk-cache download; showing SAO in standalone preview`
+          : 'Custom remote theme URL requires Go runtime; showing SAO in standalone preview';
       }
     }
   }

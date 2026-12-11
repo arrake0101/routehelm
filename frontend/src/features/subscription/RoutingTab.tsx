@@ -168,7 +168,7 @@ function localizeMatchType(locale: string, mt: RoutingRuleMatchType): string {
 }
 
 function cloneProfile(p: RoutingProfile): RoutingProfile {
-  return normalizeRoutingProfile(JSON.parse(JSON.stringify(p)) as RoutingProfile);
+  return normalizeRoutingProfile(structuredClone(p));
 }
 
 export function RoutingTab({

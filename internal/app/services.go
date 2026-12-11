@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"routehelm/internal/agent"
@@ -244,7 +245,7 @@ type Deps struct {
 	UpdaterSvc      *UpdaterService
 
 	mu                    sync.RWMutex
-	emitFns               []func(event string, data any)
+	emitFns               atomic.Pointer[[]func(event string, data any)]
 	pathPickerFn          func(mode string) (string, error)
 	pathPickerWithTitleFn func(mode, title string) (string, error)
 	minimizeToTrayFn      func() error
@@ -602,11 +603,31 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 	d.ProxySvc.startAutoRestoreIfConfigured()
 	d.ProxySvc.startRemoteProfileAutoUpdater()
 
-	// Run bounded SQLite retention pruning on startup (non-blocking) and daily thereafter.
+	// Defer bounded SQLite retention pruning past cold startup (45s) so it never competes
+	// with initial UI reads or smoke-exit, and gate by a 24h app_kv timestamp.
 	d.goBackground(func(bgCtx context.Context) {
-		if d.Store != nil {
-			_, _ = d.Store.PruneRetention(bgCtx)
+		const pruneKVKey = "retention_last_pruned_at"
+		runIfDue := func() {
+			if d.Store == nil {
+				return
+			}
+			if raw, err := d.Store.GetKV(bgCtx, pruneKVKey); err == nil && raw != "" {
+				if ts, perr := time.Parse(time.RFC3339, strings.TrimSpace(raw)); perr == nil && time.Since(ts) < 24*time.Hour {
+					return
+				}
+			}
+			if _, err := d.Store.PruneRetention(bgCtx); err == nil {
+				_ = d.Store.SetKV(bgCtx, pruneKVKey, time.Now().UTC().Format(time.RFC3339))
+			}
 		}
+		startupDelay := time.NewTimer(45 * time.Second)
+		select {
+		case <-bgCtx.Done():
+			startupDelay.Stop()
+			return
+		case <-startupDelay.C:
+		}
+		runIfDue()
 		ticker := time.NewTicker(24 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -614,9 +635,7 @@ func NewDeps(paths config.HomePaths) (*Deps, error) {
 			case <-bgCtx.Done():
 				return
 			case <-ticker.C:
-				if d.Store != nil {
-					_, _ = d.Store.PruneRetention(bgCtx)
-				}
+				runIfDue()
 			}
 		}
 	})
@@ -662,8 +681,8 @@ func (d *Deps) cachedHostCount(ctx context.Context) int {
 		ctx = context.Background()
 	}
 	n := 0
-	if hosts, err := d.Store.ListHosts(ctx); err == nil {
-		n = len(hosts)
+	if count, err := d.Store.CountHosts(ctx); err == nil {
+		n = count
 	}
 	d.hostCountMu.Lock()
 	d.cachedHostCountVal = n
@@ -795,8 +814,15 @@ func (d *Deps) AddEmitter(fn func(event string, data any)) {
 		return
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.emitFns = append(d.emitFns, fn)
+	var prev []func(event string, data any)
+	if p := d.emitFns.Load(); p != nil {
+		prev = *p
+	}
+	next := make([]func(event string, data any), len(prev)+1)
+	copy(next, prev)
+	next[len(prev)] = fn
+	d.emitFns.Store(&next)
+	d.mu.Unlock()
 }
 
 func (d *Deps) SetLocalPathPicker(fn func(mode string) (string, error)) {
@@ -1063,6 +1089,9 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 				}
 			}
 			scrubbed = typed
+		case proxy.TrafficSample, *proxy.TrafficSample, proxy.MemorySample, *proxy.MemorySample:
+			// Pure numeric telemetry structs (int64 fields only); provably cannot carry secret strings.
+			scrubbed = typed
 		case ssh.StreamChunk:
 			// Fast typed path for high-frequency PTY chunks without reflection overhead.
 			if typed.Data != "" {
@@ -1095,12 +1124,10 @@ func (d *Deps) emitInternal(event string, data any, evID string) {
 		}
 	}
 
-	d.mu.RLock()
-	fns := append([]func(string, any){}, d.emitFns...)
-	d.mu.RUnlock()
-
-	for _, fn := range fns {
-		fn(event, scrubbed)
+	if fnsPtr := d.emitFns.Load(); fnsPtr != nil {
+		for _, fn := range *fnsPtr {
+			fn(event, scrubbed)
+		}
 	}
 	// In HTTP headless mode, PTY bytes stream over dedicated /api/ws/ssh/* WebSockets;
 	// do not flood the 512-slot SSE bus with ssh:data and starve agent:stream / hitl / settings events!
@@ -1136,32 +1163,142 @@ type ShellService struct{ deps *Deps }
 
 func NewShellService(deps *Deps) *ShellService { return &ShellService{deps: deps} }
 
+type BootstrapCronSession struct {
+	ScheduleID string `json:"scheduleId"`
+	Slug       string `json:"slug"`
+	Name       string `json:"name"`
+	CronExpr   string `json:"cronExpr"`
+	Kind       string `json:"kind"`
+}
+
 type BootstrapState struct {
-	Settings            config.Settings      `json:"settings"`
-	EffectiveLocale     string               `json:"effectiveLocale"`
-	Catalog             map[string]string    `json:"catalog"`
-	Locales             []i18n.LocaleInfo    `json:"locales"`
-	RecentLogs          []LogEntry           `json:"recentLogs"`
-	ThemePresets        []config.ThemePreset `json:"themePresets"`
-	HomeDir             string               `json:"homeDir"`
-	DataDir             string               `json:"dataDir"`
-	CacheDir            string               `json:"cacheDir"`
-	DataDirMode         string               `json:"dataDirMode,omitempty"`
-	NeedsDataDirConfirm bool                 `json:"needsDataDirConfirm,omitempty"`
-	LegacyDir           string               `json:"legacyDir,omitempty"`
-	LegacyDetected      bool                 `json:"legacyDetected,omitempty"`
+	Settings            config.Settings           `json:"settings"`
+	EffectiveLocale     string                    `json:"effectiveLocale"`
+	Catalog             map[string]string         `json:"catalog,omitempty"`
+	Locales             []i18n.LocaleInfo         `json:"locales"`
+	RecentLogs          []LogEntry                `json:"recentLogs"`
+	ThemePresets        []config.ThemePreset      `json:"themePresets"`
+	Credentials         []vault.CredentialMeta    `json:"credentials"`
+	UnreadCronCount     int                       `json:"unreadCronCount"`
+	CronSessions        []BootstrapCronSession    `json:"cronSessions"`
+	UpdaterStatus       *updater.StatusDTO        `json:"updaterStatus,omitempty"`
+	SetupInbox          *SetupInboxStatus         `json:"setupInbox,omitempty"`
+	ProxyStatus         *ProxyRuntimeStatusDTO    `json:"proxyStatus,omitempty"`
+	MonitorSnapshot     *probe.MonitorSnapshotDTO `json:"monitorSnapshot,omitempty"`
+	HomeDir             string                    `json:"homeDir"`
+	DataDir             string                    `json:"dataDir"`
+	CacheDir            string                    `json:"cacheDir"`
+	DataDirMode         string                    `json:"dataDirMode,omitempty"`
+	NeedsDataDirConfirm bool                      `json:"needsDataDirConfirm,omitempty"`
+	LegacyDir           string                    `json:"legacyDir,omitempty"`
+	LegacyDetected      bool                      `json:"legacyDetected,omitempty"`
 }
 
 func (s *ShellService) GetBootstrapState() BootstrapState {
-	cfg := s.deps.Config.Get()
-	loc := s.deps.I18n.ResolveEffectiveUILocale(cfg.UI.Locale, "zh-CN")
+	return s.getBootstrapState(false)
+}
+
+func (s *ShellService) getBootstrapState(includeCatalog bool) BootstrapState {
+	if s == nil || s.deps == nil {
+		return BootstrapState{
+			Locales:      []i18n.LocaleInfo{},
+			RecentLogs:   []LogEntry{},
+			ThemePresets: config.GetBuiltinPresets(),
+			Credentials:  []vault.CredentialMeta{},
+			CronSessions: []BootstrapCronSession{},
+		}
+	}
+	ctx := context.Background()
+	cfg := config.DefaultSettings()
+	if s.deps.Config != nil {
+		cfg = s.deps.Config.Get()
+	}
+	loc := "zh-CN"
+	locales := []i18n.LocaleInfo{}
+	var catalog map[string]string
+	if s.deps.I18n != nil {
+		loc = s.deps.I18n.ResolveEffectiveUILocale(cfg.UI.Locale, "zh-CN")
+		if includeCatalog {
+			catalog = s.deps.I18n.Catalog(loc)
+		}
+		if list := s.deps.I18n.ListLocales(); list != nil {
+			locales = list
+		}
+	}
+	recentLogs := []LogEntry{}
+	if s.deps.Logs != nil {
+		if list := s.deps.Logs.List("all", "", 100); list != nil {
+			recentLogs = list
+		}
+	}
+	creds := []vault.CredentialMeta{}
+	if s.deps.Vault != nil {
+		if list, err := s.deps.Vault.ListMeta(ctx, ""); err == nil && list != nil {
+			creds = list
+		}
+	}
+	unreadCron := 0
+	if s.deps.Agent != nil {
+		unreadCron = s.deps.Agent.UnreadCronCount(ctx)
+	}
+	cronSessions := []BootstrapCronSession{}
+	if s.deps.Store != nil {
+		if scheds, err := s.deps.Store.ListEnabledFlowSchedules(ctx); err == nil && len(scheds) > 0 {
+			cronSessions = make([]BootstrapCronSession, 0, len(scheds))
+			for idx, sch := range scheds {
+				schedID := strings.TrimSpace(sch.ID)
+				if schedID == "" {
+					schedID = strconv.Itoa(idx)
+				}
+				name := strings.TrimSpace(sch.Name)
+				if name == "" {
+					name = sch.Slug
+				}
+				cronSessions = append(cronSessions, BootstrapCronSession{
+					ScheduleID: schedID,
+					Slug:       sch.Slug,
+					Name:       name,
+					CronExpr:   sch.CronExpr,
+					Kind:       "CRON",
+				})
+			}
+		}
+	}
+	var updSt *updater.StatusDTO
+	if s.deps.Updater != nil {
+		st := s.deps.Updater.GetStatus()
+		updSt = &st
+	}
+	var setupInbox *SetupInboxStatus
+	if s.deps.Settings != nil {
+		inbox := s.deps.Settings.GetSetupInboxStatus()
+		setupInbox = &inbox
+	}
+	var proxyStatus *ProxyRuntimeStatusDTO
+	if s.deps.ProxySvc != nil && s.deps.Proxy != nil {
+		if st, err := s.deps.ProxySvc.GetStatus(); err == nil {
+			proxyStatus = &st
+		}
+	}
+	var monitorSnap *probe.MonitorSnapshotDTO
+	if s.deps.ProbeSvc != nil && s.deps.ProbeHub != nil {
+		snap := s.deps.ProbeSvc.GetMonitorSnapshot()
+		monitorSnap = &snap
+	}
 	return BootstrapState{
 		Settings:            cfg,
 		EffectiveLocale:     loc,
-		Catalog:             s.deps.I18n.Catalog(loc),
-		Locales:             s.deps.I18n.ListLocales(),
-		RecentLogs:          s.deps.Logs.List("all", "", 100),
+		Catalog:             catalog,
+		Locales:             locales,
+		RecentLogs:          recentLogs,
 		ThemePresets:        config.GetBuiltinPresets(),
+		Credentials:         creds,
+		UnreadCronCount:     unreadCron,
+		CronSessions:        cronSessions,
+		UpdaterStatus:       updSt,
+		SetupInbox:          setupInbox,
+		ProxyStatus:         proxyStatus,
+		MonitorSnapshot:     monitorSnap,
 		HomeDir:             s.deps.Paths.HomeDir,
 		DataDir:             s.deps.Paths.DataDir,
 		CacheDir:            s.deps.Paths.CacheDir,

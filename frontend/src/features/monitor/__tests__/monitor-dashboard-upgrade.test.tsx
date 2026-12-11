@@ -506,11 +506,13 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId('theme-store-count-badge').textContent).toContain('19 themes · 15 bundled');
+      expect(screen.getByTestId('theme-store-count-badge').textContent).toContain('19 themes · 1 bundled');
     });
     expect(screen.queryByText('CFSM-Theme-Store')).not.toBeInTheDocument();
 
-    expect(screen.getByTestId('theme-status-crt').textContent).toContain('Bundled Offline');
+    expect(screen.getByTestId('theme-status-sao').textContent).toContain('Bundled Offline');
+    expect(screen.getByTestId('theme-status-crt').textContent).toContain('On-Demand Fetch');
+    expect(screen.getByTestId('theme-status-official-default').textContent).toContain('On-Demand Fetch');
     expect(screen.getByTestId('theme-license-crt').textContent).toBe('MIT');
     expect(screen.getByTestId('theme-status-pulse').textContent).toContain('On-Demand Fetch');
     expect(screen.getByTestId('theme-store-apply-btn')).toBeDisabled();
@@ -546,8 +548,10 @@ describe('1:1 Embedded CF-Server-Monitor Shell, 19-Theme Store & Quick Ops', () 
         onLocalThemeApplied={onLocalThemeApplied}
       />,
     );
+    // Non-bundled 'crt' triggers one catalog refresh after local download to update its cached badge,
+    // and rerendering with updated activeLocalTheme props must not trigger another fetch.
     expect(screen.getByTestId('theme-store-notice')).toBeInTheDocument();
-    expect(listThemesSpy).toHaveBeenCalledTimes(1);
+    expect(listThemesSpy).toHaveBeenCalledTimes(2);
   });
 
   it('switches themes reliably on manual clicks via bottom-anchored popover, allows sync from custom theme, remounts clean iframe, and lets latest rapid click win', async () => {

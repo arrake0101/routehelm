@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
-import QRCode from 'qrcode';
+import { qrSvg } from '@/lib/qr-svg';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   SUBSCRIPTION_QR_PREF_KEY,
@@ -2136,7 +2136,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
         ]}
       />,
     );
-    expect(screen.getByTestId('agent-workflow-draft-card')).toBeInTheDocument();
+    expect(await screen.findByTestId('agent-workflow-draft-card')).toBeInTheDocument();
     expect(screen.getByTestId('agent-workflow-draft-card').textContent).toContain('Nginx 校验重载流程');
 
     // AgentDrawer uses FlowApi.listFlows(), shows activeFlow @flow:<slug> pill & handles agent_rescue seed!
@@ -2331,7 +2331,7 @@ describe('Wave 12 Track 4: TextShimmer, StepsTimeline, ThinkingBar & Default-Col
 
   it('SubscriptionDeliveryCard: switches 4-mode QR pills with format pinning, persists preference, filters sftp_static pills, and copies bare subscribeUrl', async () => {
     window.localStorage.clear();
-    const qrSpy = vi.spyOn(QRCode, 'toString');
+    const qrSpy = vi.spyOn(qrSvg, 'toSvg');
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,

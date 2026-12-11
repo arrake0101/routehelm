@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"strconv"
 	"strings"
 	"time"
@@ -33,21 +34,21 @@ type ParsedHostEmail struct {
 }
 
 var (
-	reUserAtHost     = regexp.MustCompile(`\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b`)
-	reIPv4           = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`)
-	reBandwidth      = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b`)
-	rePortRange      = regexp.MustCompile(`\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b`)
-	reHostnameStr    = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`)
-	reYMDDate              = regexp.MustCompile(`(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})`)
-	reDateTimeVal          = regexp.MustCompile(`^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}`)
-	reVaultRefToken        = regexp.MustCompile(`^(vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\})`)
-	reAirlockPrivKeyHolder = regexp.MustCompile(`\{\{SSH_PRIVATE_KEY_[1-9][0-9]*\}\}`)
-	reAirlockPassHolder    = regexp.MustCompile(`\{\{SSH_PASSWORD_[1-9][0-9]*\}\}`)
-	reInlineKeySplit       = regexp.MustCompile(`(?:[ \t]{1,}|[，,;；][ \t]*)((?:root[ \t]*|ssh[ \t]*|内网[ \t]*|公网[ \t]*|登录[ \t]*|初始[ \t]*|默认[ \t]*)?(?:IPv4[ \t]*Address|IP[ \t]*Address|IP地址|IP|主机地址|主机|服务器地址|端口范围|可用端口|映射端口|转发端口|SSH[ \t]*Port|SSH端口|端口|Port|Username|User|用户名|登录账号|账号|用户|Root[ \t]*Password|SSH[ \t]*Password|Initial[ \t]*Password|Password|Passwd|Pass|Pwd|Private[ \t]*Key|SSH[ \t]*Private[ \t]*Key|密码|口令|密钥|私钥|到期时间|到期日期|到期|流量|月流量|带宽|地区|机房|节点|名称))[ \t]*[:：=][ \t]*`)
-	reSSHPassFlag          = regexp.MustCompile(`(?i)\bsshpass\s+-p\s*(?:"([^"]+)"|'([^']+)'|(\S+))`)
-	reNaturalPass          = regexp.MustCompile(`(?i)(?:(root)[ \t]*)?(?:密码|密碼|口令|password|passwd|pass)[ \t]*(?:[为為是][ \t]*[:：]?[ \t]*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'，。！？；：、“”‘’「」『』（）]+))`)
-	reColonTuple           = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:/](\d{1,5}))?[:/](root|ubuntu|debian|alpine|centos|admin|ec2-user)[:/](vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}|[^\s，。；]{4,96})`)
-	reSpaceTuple           = regexp.MustCompile(`\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:\s]+(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+(vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}|[^\s，。；]{4,96})`)
+	reUserAtHost           = lazyre.Regexp{Pattern: `\b([a-zA-Z0-9._-]+)@(\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})(?::(\d+))?\b`}
+	reIPv4                 = lazyre.Regexp{Pattern: `\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})\b`}
+	reBandwidth            = lazyre.Regexp{Pattern: `(?i)(\d+(?:\.\d+)?)\s*(TB|TiB|GB|GiB)\b`}
+	rePortRange            = lazyre.Regexp{Pattern: `\b(\d{2,5}\s*[-~:]\s*\d{2,5})\b`}
+	reHostnameStr          = lazyre.Regexp{Pattern: `^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$`}
+	reYMDDate              = lazyre.Regexp{Pattern: `(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})`}
+	reDateTimeVal          = lazyre.Regexp{Pattern: `^\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}`}
+	reVaultRefToken        = lazyre.Regexp{Pattern: `^(vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\})`}
+	reAirlockPrivKeyHolder = lazyre.Regexp{Pattern: `\{\{SSH_PRIVATE_KEY_[1-9][0-9]*\}\}`}
+	reAirlockPassHolder    = lazyre.Regexp{Pattern: `\{\{SSH_PASSWORD_[1-9][0-9]*\}\}`}
+	reInlineKeySplit       = lazyre.Regexp{Pattern: `(?:[ \t]{1,}|[，,;；][ \t]*)((?:root[ \t]*|ssh[ \t]*|内网[ \t]*|公网[ \t]*|登录[ \t]*|初始[ \t]*|默认[ \t]*)?(?:IPv4[ \t]*Address|IP[ \t]*Address|IP地址|IP|主机地址|主机|服务器地址|端口范围|可用端口|映射端口|转发端口|SSH[ \t]*Port|SSH端口|端口|Port|Username|User|用户名|登录账号|账号|用户|Root[ \t]*Password|SSH[ \t]*Password|Initial[ \t]*Password|Password|Passwd|Pass|Pwd|Private[ \t]*Key|SSH[ \t]*Private[ \t]*Key|密码|口令|密钥|私钥|到期时间|到期日期|到期|流量|月流量|带宽|地区|机房|节点|名称))[ \t]*[:：=][ \t]*`}
+	reSSHPassFlag          = lazyre.Regexp{Pattern: `(?i)\bsshpass\s+-p\s*(?:"([^"]+)"|'([^']+)'|(\S+))`}
+	reNaturalPass          = lazyre.Regexp{Pattern: `(?i)(?:(root)[ \t]*)?(?:密码|密碼|口令|password|passwd|pass)[ \t]*(?:[为為是][ \t]*[:：]?[ \t]*)(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"'，。！？；：、“”‘’「」『』（）]+))`}
+	reColonTuple           = lazyre.Regexp{Pattern: `\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:/](\d{1,5}))?[:/](root|ubuntu|debian|alpine|centos|admin|ec2-user)[:/](vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}|[^\s，。；]{4,96})`}
+	reSpaceTuple           = lazyre.Regexp{Pattern: `\b((?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3})(?:[:\s]+(\d{1,5}))?\s+(root|ubuntu|debian|alpine|centos|admin|ec2-user)\s+(vault://[a-z0-9_-]+/[A-Za-z0-9._-]+|\{\{(?:SSH_PASSWORD|SSH_PRIVATE_KEY|SECRET_TOKEN)_[1-9][0-9]*\}\}|[^\s，。；]{4,96})`}
 )
 
 type kvPair struct {

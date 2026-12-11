@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	_ "modernc.org/sqlite"
 
 	"routehelm/internal/vault"
 )
@@ -124,19 +123,18 @@ func Open(dbPath string) (*Store, error) {
 }
 
 func applySQLitePragmas(ctx context.Context, db *sql.DB) error {
-	pragmas := []string{
-		`PRAGMA journal_mode = WAL;`,
-		`PRAGMA synchronous = NORMAL;`,
-		`PRAGMA busy_timeout = 5000;`,
-		`PRAGMA foreign_keys = ON;`,
-		`PRAGMA temp_store = MEMORY;`,
-		`PRAGMA cache_size = -16000;`,
-		`PRAGMA journal_size_limit = 67108864;`,
+	if _, err := db.ExecContext(ctx, `PRAGMA journal_mode = WAL;`); err != nil {
+		return fmt.Errorf("exec %q: %w", `PRAGMA journal_mode = WAL;`, err)
 	}
-	for _, p := range pragmas {
-		if _, err := db.ExecContext(ctx, p); err != nil {
-			return fmt.Errorf("exec %q: %w", p, err)
-		}
+	const batchPragmas = `
+PRAGMA synchronous = NORMAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = ON;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -16000;
+PRAGMA journal_size_limit = 67108864;`
+	if _, err := db.ExecContext(ctx, batchPragmas); err != nil {
+		return fmt.Errorf("exec sqlite pragmas: %w", err)
 	}
 	return nil
 }
@@ -971,6 +969,11 @@ ALTER TABLE subscription_profiles ADD COLUMN publish_version INTEGER NOT NULL DE
 		version: 21,
 		sql:     speedtestAndRouteTablesDDL,
 	},
+	{
+		version: 22,
+		sql: `
+CREATE INDEX IF NOT EXISTS idx_credential_refs_owner ON credential_refs(owner_type, owner_id);`,
+	},
 }
 
 const speedtestAndRouteTablesDDL = `
@@ -1228,6 +1231,26 @@ func (s *Store) GetHostMonthlyBwGB(ctx context.Context, id string) (float64, err
 }
 
 func (s *Store) migrate(ctx context.Context) error {
+	latestVer := 0
+	if len(migrations) > 0 {
+		latestVer = migrations[len(migrations)-1].version
+	}
+	latestVerStr := fmt.Sprintf("%d", latestVer)
+
+	// Fast path for already-migrated existing DBs: 1 lightweight metadata query instead of 24+ roundtrips,
+	// while still preserving self-healing if speedtest_runs / route_trace_runs were dropped.
+	var appliedCount, maxVer, selfHealTables int
+	var bootVer sql.NullString
+	if err := s.db.QueryRowContext(ctx, `
+SELECT
+	(SELECT COUNT(*) FROM schema_migrations),
+	(SELECT COALESCE(MAX(version), 0) FROM schema_migrations),
+	(SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('speedtest_runs', 'route_trace_runs')),
+	(SELECT value FROM app_kv WHERE key = 'schema_bootstrap_version')`).Scan(&appliedCount, &maxVer, &selfHealTables, &bootVer); err == nil &&
+		appliedCount >= len(migrations) && maxVer >= latestVer && selfHealTables == 2 && bootVer.Valid && bootVer.String == latestVerStr {
+		return nil
+	}
+
 	if _, err := s.db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS schema_migrations (
 	version INTEGER PRIMARY KEY,
@@ -1236,13 +1259,19 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	for _, m := range migrations {
-		var exists int
-		err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.version).Scan(&exists)
-		if err != nil {
-			return fmt.Errorf("check migration %d: %w", m.version, err)
+	applied := make(map[int]bool, len(migrations))
+	if rows, err := s.db.QueryContext(ctx, `SELECT version FROM schema_migrations`); err == nil {
+		for rows.Next() {
+			var v int
+			if scanErr := rows.Scan(&v); scanErr == nil {
+				applied[v] = true
+			}
 		}
-		if exists > 0 {
+		_ = rows.Close()
+	}
+
+	for _, m := range migrations {
+		if applied[m.version] {
 			continue
 		}
 		tx, err := s.db.BeginTx(ctx, nil)
@@ -1264,11 +1293,21 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 	}
 	// Self-healing idempotent guard: even if an existing user DB already had overlapping
 	// schema_migrations version numbers recorded from another branch/build, guarantee
-	// speedtest_runs and route_trace_runs tables & indexes exist.
+	// speedtest_runs, route_trace_runs, and credential_refs owner index exist.
 	if _, err := s.db.ExecContext(ctx, speedtestAndRouteTablesDDL); err != nil {
 		return fmt.Errorf("ensure speedtest & route_trace tables: %w", err)
 	}
-	return seedBuiltinRoutingProfileDB(ctx, s.db)
+	if _, err := s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_credential_refs_owner ON credential_refs(owner_type, owner_id);`); err != nil {
+		return fmt.Errorf("ensure idx_credential_refs_owner: %w", err)
+	}
+	if err := seedBuiltinRoutingProfileDB(ctx, s.db); err != nil {
+		return err
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	_, _ = s.db.ExecContext(ctx, `
+INSERT INTO app_kv (key, value, updated_at) VALUES ('schema_bootstrap_version', ?, ?)
+ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, latestVerStr, now)
+	return nil
 }
 
 func (s *Store) SetKV(ctx context.Context, key, value string) error {

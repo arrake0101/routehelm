@@ -214,7 +214,7 @@ describe('cfsmVirtualBridge — Exact Upstream CF-Server-Monitor RPC & WS Contra
     const catalog = themeRes.body as { schema: number; themes: Array<{ id: string; bundled: boolean }> };
     expect(catalog.schema).toBe(1);
     expect(catalog.themes).toHaveLength(19);
-    expect(catalog.themes.filter((t) => t.bundled)).toHaveLength(15);
+    expect(catalog.themes.filter((t) => t.bundled).map((t) => t.id)).toEqual(['sao']);
   });
 
   it('speaks exact CFSM WebSocket hello, subscribe, ping/pong, and filtered batchUpdate protocol', () => {

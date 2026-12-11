@@ -1278,3 +1278,89 @@ func TestHTTPBridgeSubscriptionV4AndAgentIntegration(t *testing.T) {
 		t.Fatalf("agentSubscriptionPortBridge.TestProfileConnectivity failed: err=%v out=%+v", err, adapterOut)
 	}
 }
+
+func TestShellServiceGetBootstrapStateLeanAndComplete(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("ROUTEHELM_HOME", home)
+	paths, err := config.ResolveHomePathsAt(home)
+	if err != nil {
+		t.Fatalf("ResolveHomePathsAt: %v", err)
+	}
+	deps, err := NewDeps(paths)
+	if err != nil {
+		t.Fatalf("NewDeps: %v", err)
+	}
+	defer deps.Close()
+
+	ctx := context.Background()
+	if _, err := deps.Vault.Store(ctx, "connector", "CF Token", "api_key", vault.SecretPayload{Secret: "cf-tok-secret"}); err != nil {
+		t.Fatalf("Vault.Store: %v", err)
+	}
+	if _, err := deps.Store.UpsertFlowSchedule(ctx, store.FlowScheduleRecord{
+		ID:       "sch-boot-1",
+		Slug:     "nightly-check",
+		Name:     "Nightly Health Check",
+		CronExpr: "0 3 * * *",
+		Enabled:  true,
+	}); err != nil {
+		t.Fatalf("UpsertFlowSchedule enabled: %v", err)
+	}
+	if _, err := deps.Store.UpsertFlowSchedule(ctx, store.FlowScheduleRecord{
+		ID:       "sch-boot-2",
+		Slug:     "disabled-check",
+		Name:     "Disabled Check",
+		CronExpr: "0 4 * * *",
+		Enabled:  false,
+	}); err != nil {
+		t.Fatalf("UpsertFlowSchedule disabled: %v", err)
+	}
+
+	lean := deps.Shell.GetBootstrapState()
+	if len(lean.Catalog) != 0 {
+		t.Fatalf("expected default GetBootstrapState to omit unused Catalog, got %d keys", len(lean.Catalog))
+	}
+	if len(lean.Locales) < 2 {
+		t.Fatalf("expected built-in locales in GetBootstrapState, got %d", len(lean.Locales))
+	}
+	if len(lean.Credentials) != 1 {
+		t.Fatalf("expected 1 credential meta in GetBootstrapState, got %d", len(lean.Credentials))
+	}
+	if len(lean.CronSessions) != 1 || lean.CronSessions[0].ScheduleID != "sch-boot-1" || lean.CronSessions[0].Name != "Nightly Health Check" {
+		t.Fatalf("expected 1 enabled SQLite cron session without YAML scan, got %+v", lean.CronSessions)
+	}
+	if lean.UpdaterStatus == nil || lean.SetupInbox == nil || lean.ProxyStatus == nil || lean.MonitorSnapshot == nil {
+		t.Fatalf("expected updater/setupInbox/proxyStatus/monitorSnapshot in GetBootstrapState, got updater=%v setupInbox=%v proxy=%v monitor=%v",
+			lean.UpdaterStatus != nil, lean.SetupInbox != nil, lean.ProxyStatus != nil, lean.MonitorSnapshot != nil)
+	}
+
+	leanBytes, err := json.Marshal(lean)
+	if err != nil {
+		t.Fatalf("marshal lean BootstrapState: %v", err)
+	}
+	withCat := deps.Shell.getBootstrapState(true)
+	if len(withCat.Catalog) < 500 {
+		t.Fatalf("expected includeCatalog=true to populate full catalog, got %d keys", len(withCat.Catalog))
+	}
+	fullBytes, err := json.Marshal(withCat)
+	if err != nil {
+		t.Fatalf("marshal full BootstrapState: %v", err)
+	}
+	t.Logf("BootstrapState JSON bytes: lean=%d B, withCatalog=%d B (saved=%d B)", len(leanBytes), len(fullBytes), len(fullBytes)-len(leanBytes))
+	if len(fullBytes)-len(leanBytes) < 100_000 {
+		t.Fatalf("expected omitting Catalog to save >100 KB, saved only %d B", len(fullBytes)-len(leanBytes))
+	}
+
+	// Verify HTTP bridge default omits catalog and includeCatalog=true restores it.
+	srv, _ := newTestBridgeServer(t, deps, nil)
+	defaultRPC := callRPC(t, srv.URL, "ShellService.GetBootstrapState", map[string]any{}, http.StatusOK)
+	defaultRes := defaultRPC["result"].(map[string]any)
+	if _, hasCat := defaultRes["catalog"]; hasCat {
+		t.Fatalf("expected HTTP default GetBootstrapState to omit catalog key")
+	}
+	optInRPC := callRPC(t, srv.URL, "ShellService.GetBootstrapState", map[string]any{"includeCatalog": true}, http.StatusOK)
+	optInRes := optInRPC["result"].(map[string]any)
+	catMap, ok := optInRes["catalog"].(map[string]any)
+	if !ok || len(catMap) < 500 {
+		t.Fatalf("expected HTTP includeCatalog=true to return full catalog, got %T len=%d", optInRes["catalog"], len(catMap))
+	}
+}

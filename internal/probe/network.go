@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
+
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +19,7 @@ import (
 
 	gossh "golang.org/x/crypto/ssh"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
@@ -480,9 +481,9 @@ func loadUnlockTargets() []unlockTarget {
 }
 
 var (
-	reRegionCode  = regexp.MustCompile(`(?i)(?:^|[\s|;])(?:loc=|region[=:]\s*|country[=:]\s*|unlocked[:\s]+)([A-Z]{2,4})\b`)
-	reHTTPCode    = regexp.MustCompile(`(?i)\bHTTP_CODE=(\d{3})\b`)
-	reTraceLoc    = regexp.MustCompile(`(?i)\bloc=([A-Z]{2})\b`)
+	reRegionCode            = lazyre.Regexp{Pattern: `(?i)(?:^|[\s|;])(?:loc=|region[=:]\s*|country[=:]\s*|unlocked[:\s]+)([A-Z]{2,4})\b`}
+	reHTTPCode              = lazyre.Regexp{Pattern: `(?i)\bHTTP_CODE=(\d{3})\b`}
+	reTraceLoc              = lazyre.Regexp{Pattern: `(?i)\bloc=([A-Z]{2})\b`}
 	chatGPTBlockedCountries = map[string]bool{
 		"CN": true, "HK": true, "MO": true, "RU": true, "BY": true,
 		"IR": true, "KP": true, "SY": true, "CU": true, "VE": true, "AF": true,
@@ -590,7 +591,7 @@ func parseUnlockLines(raw string, targets []unlockTarget) []UnlockStatus {
 	return out
 }
 
-var reFraudScore = regexp.MustCompile(`(?i)Fraud\s*Score\s*[:=]\s*(\d{1,3})`)
+var reFraudScore = lazyre.Regexp{Pattern: `(?i)Fraud\s*Score\s*[:=]\s*(\d{1,3})`}
 
 // ProbeFraudScore queries Scamalytics (or ROUTEHELM_SCAMALYTICS_URL) for IP risk score.
 func ProbeFraudScore(ctx context.Context, client *gossh.Client, publicIP string) FraudReport {

@@ -223,7 +223,7 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     assertStrictAsciiMono(container);
   });
 
-  it('renders chronological interleaved assistant segments (prose 1 -> HostCreatedInlinePill -> RunbookSheetCard -> prose 2) in exact DOM order', () => {
+  it('renders chronological interleaved assistant segments (prose 1 -> HostCreatedInlinePill -> RunbookSheetCard -> prose 2) in exact DOM order', async () => {
     const onJumpToHost = vi.fn();
     const now = new Date().toISOString();
 
@@ -411,8 +411,8 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     );
 
     const prose1 = screen.getByText(/已提取机器信息并完成录入，密码已本地封存。现在开始跑标准化上线与测速流程/);
-    const hostPill = screen.getByTestId('agent-host-created-pill-hk-prod-01');
-    const runbookSheet = screen.getByTestId('agent-runbook-sheet-tc-runbook-hk');
+    const hostPill = await screen.findByTestId('agent-host-created-pill-hk-prod-01');
+    const runbookSheet = await screen.findByTestId('agent-runbook-sheet-tc-runbook-hk');
     const prose2 = screen.getByText(/已完成复核：原生低风险 IP 配合 486 Mbps 吞吐/);
 
     // Verify exact chronological DOM order
@@ -801,14 +801,14 @@ describe('Conversational Ops Panel, Pre-send Airlock & Inline Runbook Sheet', ()
     );
 
     // RepairDiffCard starts collapsed -> clicking toggle expands strict ASCII diff
-    expect(screen.getByTestId('agent-repair-card-tc-repair-openrc')).toBeInTheDocument();
+    expect(await screen.findByTestId('agent-repair-card-tc-repair-openrc')).toBeInTheDocument();
     expect(screen.queryByTestId('agent-repair-diff-tc-repair-openrc')).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId('agent-repair-toggle-tc-repair-openrc'));
     const repairDiff = await screen.findByTestId('agent-repair-diff-tc-repair-openrc');
     expect(repairDiff.textContent).toContain('rc-service sing-box restart');
 
     // Progressive disclosure: prep Steps 1-2 collapsed, Step 4 speedtest bars auto-expanded
-    expect(screen.getByTestId('agent-runbook-step-toggle-01-inspect')).toHaveAttribute(
+    expect(await screen.findByTestId('agent-runbook-step-toggle-01-inspect')).toHaveAttribute(
       'aria-expanded',
       'false',
     );

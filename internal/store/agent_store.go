@@ -290,8 +290,16 @@ func (s *Store) ListChatSessions(ctx context.Context, filter ChatSessionFilter) 
 	query := strings.TrimSpace(filter.Query)
 	if query != "" {
 		likePattern := "%" + escapeLike(query) + "%"
-		ftsToken := buildFTSQuery(query)
-		if ftsToken != "" {
+		if ftsPrefix := buildASCIIFTSPrefixQuery(query); ftsPrefix != "" {
+			// Pure ASCII token/prefix search is served directly by chat_messages_fts without
+			// scanning every chat_messages row via LIKE, while still checking session metadata.
+			where = append(where, `(
+				cs.title LIKE ? ESCAPE '\'
+				OR cs.compacted_summary LIKE ? ESCAPE '\'
+				OR cs.id IN (SELECT session_id FROM chat_messages_fts WHERE chat_messages_fts MATCH ?)
+			)`)
+			args = append(args, likePattern, likePattern, ftsPrefix)
+		} else if ftsToken := buildFTSQuery(query); ftsToken != "" {
 			where = append(where, `(
 				cs.title LIKE ? ESCAPE '\'
 				OR cs.compacted_summary LIKE ? ESCAPE '\'
@@ -558,11 +566,9 @@ func (s *Store) AppendChatMessage(ctx context.Context, v *vault.Vault, msg ChatM
 		msg.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
 
-	origParts, origPlain, origCtx := msg.PartsJSON, msg.PlainText, msg.ContextRefsJSON
 	msg.PartsJSON = scrubJSONStr(v, msg.PartsJSON)
 	msg.PlainText = scrubStr(v, msg.PlainText)
 	msg.ContextRefsJSON = scrubJSONStr(v, msg.ContextRefsJSON)
-	wasScrubbed := msg.PartsJSON != origParts || msg.PlainText != origPlain || msg.ContextRefsJSON != origCtx
 
 	if s == nil {
 		return ChatMessageRecord{}, errStoreClosed
@@ -623,9 +629,7 @@ INSERT INTO chat_messages (
 	if err := tx.Commit(); err != nil {
 		return ChatMessageRecord{}, err
 	}
-	if wasScrubbed {
-		_, _ = s.db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE);`)
-	}
+	// Pure INSERT of already-scrubbed data: plaintext never touched SQLite/WAL.
 	return msg, nil
 }
 
@@ -1975,6 +1979,40 @@ func escapeLike(s string) string {
 	s = strings.ReplaceAll(s, `%`, `\%`)
 	s = strings.ReplaceAll(s, `_`, `\_`)
 	return s
+}
+
+// buildASCIIFTSPrefixQuery builds a prefix-enabled FTS5 query when raw consists solely of
+// ASCII word tokens (letters, digits, whitespace, '-', '_') so chat_messages_fts can serve the
+// search directly without a full-table LIKE fallback on chat_messages. CJK, single-character,
+// and punctuated queries (IPs, paths, URLs) return "" to preserve LIKE substring parity.
+func buildASCIIFTSPrefixQuery(raw string) string {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return ""
+	}
+	tokens := make([]string, 0, len(fields))
+	for _, f := range fields {
+		if len(f) < 2 {
+			return ""
+		}
+		hasAlnum := false
+		for _, r := range f {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+				hasAlnum = true
+				continue
+			}
+			if r == '-' || r == '_' {
+				continue
+			}
+			return ""
+		}
+		trimmed := strings.Trim(f, "-_")
+		if !hasAlnum || len(trimmed) < 2 || trimmed != f {
+			return ""
+		}
+		tokens = append(tokens, `"`+trimmed+`"*`)
+	}
+	return strings.Join(tokens, " AND ")
 }
 
 func buildFTSQuery(raw string) string {

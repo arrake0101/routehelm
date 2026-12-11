@@ -203,7 +203,7 @@ function readOptionsMap(): Record<string, Record<string, unknown>> {
 }
 
 export function loadStandaloneThemeOptions(themeId: string): Record<string, unknown> {
-  const key = (themeId || 'official-default').trim().toLowerCase() || 'official-default';
+  const key = (themeId || 'sao').trim().toLowerCase() || 'sao';
   const map = readOptionsMap();
   return map[key] ? { ...map[key] } : {};
 }
@@ -212,7 +212,7 @@ export function saveStandaloneThemeOptions(
   themeId: string,
   options: Record<string, unknown>,
 ): Record<string, unknown> {
-  const key = (themeId || 'official-default').trim().toLowerCase() || 'official-default';
+  const key = (themeId || 'sao').trim().toLowerCase() || 'sao';
   const clean = { ...options };
   if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
     try {
@@ -433,7 +433,7 @@ export function monitorItemToCFSMServer(
 }
 
 export function buildCFSMConfigPayload(ctx: CFSMBridgeContext): Record<string, unknown> {
-  const themeId = (ctx.activeThemeId || 'official-default').trim().toLowerCase();
+  const themeId = (ctx.activeThemeId || 'sao').trim().toLowerCase();
   const defaultLang = (ctx.locale || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en';
   return {
     version: '2.8.8 Beta3',
@@ -784,7 +784,7 @@ export function handleCfsmVirtualRpc(
   const pathname = parsed.pathname.replace(/^\/__cfsm_preview\/[^/]+/, '') || '/';
   const effectiveCtx: CFSMBridgeContext = {
     ...ctx,
-    activeThemeId: (req.themeId || ctx.activeThemeId || 'official-default').trim(),
+    activeThemeId: (req.themeId || ctx.activeThemeId || 'sao').trim(),
   };
 
   if (pathname === '/theme' && method === 'GET') {

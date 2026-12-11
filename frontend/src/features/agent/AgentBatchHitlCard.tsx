@@ -19,7 +19,7 @@ import {
   formatCommandPreview,
   normalizeHitlTitle,
   resolveHitlHostLabels,
-} from './HitlApprovalCard';
+} from './agentCardShared';
 
 export interface AgentBatchHitlCardProps {
   isWorkspace: boolean;

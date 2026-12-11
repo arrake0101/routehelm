@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"regexp"
+
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/store"
 	"routehelm/internal/vault"
 )
@@ -88,7 +89,7 @@ func isVaultRefFieldName(key string) bool {
 		strings.HasSuffix(lk, "cred_ref")
 }
 
-var reWave23AllowedPlaceholder = regexp.MustCompile(`\{\{\s*(?:vault://[A-Za-z0-9/_-]+|(?:inputs|steps|env|host)\.[A-Za-z0-9_.-]+)\s*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*`)
+var reWave23AllowedPlaceholder = lazyre.Regexp{Pattern: `\{\{\s*(?:vault://[A-Za-z0-9/_-]+|(?:inputs|steps|env|host)\.[A-Za-z0-9_.-]+)\s*\}\}|\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Za-z_][A-Za-z0-9_]*`}
 
 func containsPlaintextSecretText(scrubber func(string) string, s string) bool {
 	if strings.TrimSpace(s) == "" {

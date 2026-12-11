@@ -1,6 +1,6 @@
 import { FolderOpenIcon, Loader2, XIcon } from 'lucide-react';
 import type * as React from 'react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   Button,
@@ -13,34 +13,26 @@ import {
   Input,
   TooltipProvider,
 } from '@/components/ui';
-import {
-  detectRuntimeMode,
-  HostsApi,
-  I18nApi,
-  LogsApi,
-  ProbeApi,
-  ProxyApi,
-  SettingsApi,
-  ShellApi,
-  SshApi,
-  UpdaterApi,
-  VaultApi,
-  type ActiveSessionInfo,
-  type BackupSnapshotInfo,
-  type CredentialMeta,
-  type FlowListItemDTO,
-  type GuardChoice,
-  type HostRecord,
-  type LogEntry,
-  type MonitorCFSMThemeId,
-  type MonitorDashboardLayout,
-  type ProxyRuntimeStatus,
-  type ProxyTrafficSample,
-  type QuitGuardStatus,
-  type SetupInboxStatus,
-  type SshStreamChunk,
-  type UpdaterStatus,
-} from '@/lib/bridge';
+import { detectRuntimeMode, LogsApi } from '@/lib/bridge/shared';
+import { HostsApi, ProbeApi, SshApi } from '@/lib/bridge/host';
+import { ProxyApi } from '@/lib/bridge/proxy';
+import { I18nApi, SettingsApi, VaultApi } from '@/lib/bridge/settings';
+import { ShellApi, UpdaterApi } from '@/lib/bridge/system';
+import type {
+  ActiveSessionInfo,
+  BackupSnapshotInfo,
+  CredentialMeta,
+  GuardChoice,
+  HostRecord,
+  LogEntry,
+  QuitGuardStatus,
+  SshStreamChunk,
+  UpdaterStatus,
+} from '@/lib/bridge/types';
+import type { FlowListItemDTO } from '@/lib/flow-types';
+import type { MonitorCFSMThemeId, MonitorDashboardLayout } from '@/lib/probe-types';
+import type { ProxyRuntimeStatus, ProxyTrafficSample } from '@/lib/proxy-types';
+import type { SetupInboxStatus } from '@/lib/settings-schema';
 import {
   ensureLocaleLoaded,
   hasCjk,
@@ -65,6 +57,7 @@ import {
 } from '@/features/agent/agentSessionStore';
 import {
   applyMonitorSnapshot,
+  applyProxyTrafficSample,
   applyTelemetryEventsBatch,
   pushLogEntries,
   pushProxyTrafficSample,
@@ -73,6 +66,8 @@ import {
   setInitialLogs,
   setInitialTelemetry,
   setProbeHubStatus,
+  setProxyStatus,
+  useHasProxyActive,
   useProbeHubStatus,
   type HostProbeStage,
 } from '@/lib/runtime-stores';
@@ -218,15 +213,22 @@ function TitlebarWithAgentStatus(
 }
 
 function NavRailWithMonitorAlert(
-  props: Omit<NavRailProps, 'hasMonitorOfflineAlert'>,
+  props: Omit<NavRailProps, 'hasMonitorOfflineAlert' | 'hasProxyActive'>,
 ): React.ReactElement {
   const probeHubStatus = useProbeHubStatus();
+  const hasProxyActive = useHasProxyActive();
   const hasMonitorOfflineAlert = Boolean(
     probeHubStatus &&
       probeHubStatus.totalHosts > 0 &&
       probeHubStatus.onlineHosts < probeHubStatus.totalHosts,
   );
-  return <NavRail {...props} hasMonitorOfflineAlert={hasMonitorOfflineAlert} />;
+  return (
+    <NavRail
+      {...props}
+      hasMonitorOfflineAlert={hasMonitorOfflineAlert}
+      hasProxyActive={hasProxyActive}
+    />
+  );
 }
 
 function SettingsWorkspaceWithProbeStatus(
@@ -363,13 +365,28 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   pendingHitlCardRef.current = pendingHitlCard;
   const hitlRejectCleanupRef = useRef<Map<string, () => Promise<void>>>(new Map());
   const [hitlError, setHitlError] = useState('');
-  const [activeRoute, setActiveRoute] = useState<ActiveRoute>(initialRoute);
+  const [activeRoute, setActiveRouteRaw] = useState<ActiveRoute>(initialRoute);
+  const setActiveRoute = useCallback((next: React.SetStateAction<ActiveRoute>) => {
+    startTransition(() => {
+      setActiveRouteRaw(next);
+    });
+  }, []);
   const activeRouteRef = useRef<ActiveRoute>(activeRoute);
   activeRouteRef.current = activeRoute;
-  const [settingsTab, setSettingsTab] = useState<SettingsTabId>('appearance');
+  const [settingsTab, setSettingsTabRaw] = useState<SettingsTabId>('appearance');
+  const setSettingsTab = useCallback((next: React.SetStateAction<SettingsTabId>) => {
+    startTransition(() => {
+      setSettingsTabRaw(next);
+    });
+  }, []);
   const [selectedHostId, setSelectedHostId] = useState('');
   const [checkedHostIds, setCheckedHostIds] = useState<Set<string>>(() => new Set());
-  const [hostTab, setHostTab] = useState<HostTabId>('overview');
+  const [hostTab, setHostTabRaw] = useState<HostTabId>('overview');
+  const setHostTab = useCallback((next: React.SetStateAction<HostTabId>) => {
+    startTransition(() => {
+      setHostTabRaw(next);
+    });
+  }, []);
   const [addHostTick, setAddHostTick] = useState(0);
   const [hostsRefreshTick, setHostsRefreshTick] = useState(0);
   const [subscriptionHosts, setSubscriptionHosts] = useState<HostRecord[]>([]);
@@ -379,7 +396,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   const [speedtestNodeId, setSpeedtestNodeId] = useState<string>('');
   const [routeTraceView, setRouteTraceView] = useState<RouteTraceViewMode>('dual');
   const [routeTraceTargetId, setRouteTraceTargetId] = useState<string>('');
-  const [proxyStatus, setProxyStatus] = useState<ProxyRuntimeStatus | null>(null);
   const [proxyView, setProxyView] = useState<ProxySubViewId>('overview');
   const [proxyViewNonce, setProxyViewNonce] = useState(0);
   const [proxyTunPrompt, setProxyTunPrompt] = useState<{ nonce: number; startProxy: boolean }>({
@@ -1150,6 +1166,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
   }, [agentOpen, agentSeed, activeRoute]);
 
   // Subscribe to Local Proxy status & live traffic; pause high-frequency updates while hidden/minimized to tray and re-sync on wake
+  const receivedLiveProxyStatusRef = useRef(false);
   useEffect(() => {
     let active = true;
     let pendingStatus: ProxyRuntimeStatus | null = null;
@@ -1157,17 +1174,7 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
     let pausedWhileHidden = false;
 
     const applyTrafficToStatus = (sample: ProxyTrafficSample) => {
-      setProxyStatus((prev) =>
-        prev
-          ? {
-              ...prev,
-              upRateBps: sample.upRateBps,
-              downRateBps: sample.downRateBps,
-              upTotalBytes: sample.upTotalBytes ?? prev.upTotalBytes,
-              downTotalBytes: sample.downTotalBytes ?? prev.downTotalBytes,
-            }
-          : prev,
-      );
+      applyProxyTrafficSample(sample);
     };
 
     const syncStatus = () => {
@@ -1180,11 +1187,10 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
         .catch(() => {});
     };
 
-    syncStatus();
-
     const unsubStatus = ProxyApi.subscribeStatus
       ? ProxyApi.subscribeStatus((next) => {
           if (!active) return;
+          receivedLiveProxyStatusRef.current = true;
           recordProxyStatusTraffic(next.upRateBps, next.downRateBps);
           if (typeof document !== 'undefined' && document.hidden) {
             pendingStatus = next;
@@ -1261,81 +1267,112 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
 
   useEffect(() => {
     let active = true;
-    // Decoupled fast local probe hydration (<5ms): never wait on FlowApi.listFlows / VaultApi.list.
+    const isStandalone = detectRuntimeMode() === 'standalone';
     // Keep standalone mode calling getAllTelemetry/getHubStatus so existing standalone test spies stay green.
-    void (async () => {
-      try {
-        if (detectRuntimeMode() !== 'standalone') {
-          const snap = await ProbeApi.getMonitorSnapshot();
-          if (active && snap) {
-            applyMonitorSnapshot(snap);
-          }
-          return;
-        }
-        const [teleFrames, hubSt] = await Promise.all([
-          ProbeApi.getAllTelemetry().catch(() => []),
-          ProbeApi.getHubStatus().catch(() => null),
-        ]);
-        if (!active) return;
-        if (Array.isArray(teleFrames) && teleFrames.length > 0) {
-          setInitialTelemetry(teleFrames);
-        }
-        if (hubSt) {
-          setProbeHubStatus(hubSt, true);
-        }
-      } catch {
-        // ignore probe bootstrap failure
-      }
-    })();
-
-    void (async () => {
-      try {
-        const [s, locs, creds, recentLogs, unread, flows, updSt, bootstrap] =
-          await Promise.all([
-            SettingsApi.get(),
-            I18nApi.listLocales(),
-            VaultApi.list(),
-            LogsApi.list('all', '', 100),
-            loadAgentApi()
-              .then((agentApi) => agentApi.unreadCronCount())
-              .catch(() => 0),
-            loadFlowApi()
-              .then((flowApi) => flowApi.listFlows())
-              .catch(() => []),
-            UpdaterApi.getStatus().catch(() => null),
-            ShellApi.getBootstrapState().catch(() => null),
+    if (isStandalone) {
+      void (async () => {
+        try {
+          const [teleFrames, hubSt] = await Promise.all([
+            ProbeApi.getAllTelemetry().catch(() => []),
+            ProbeApi.getHubStatus().catch(() => null),
           ]);
-        if (!active) return;
-        if (!userCommittedSettingsRef.current) {
-          savedSettingsRef.current = s;
-          setSavedSettings(s);
-          if (!userDirtyPreviewRef.current) {
-            settingsRef.current = s;
-            dirtyPreviewRef.current = false;
-            setSettings(s);
-            setDirtyPreview(false);
+          if (!active) return;
+          if (Array.isArray(teleFrames) && teleFrames.length > 0) {
+            setInitialTelemetry(teleFrames);
+          }
+          if (hubSt) {
+            setProbeHubStatus(hubSt, true);
+          }
+        } catch {
+          // ignore probe bootstrap failure
+        }
+      })();
+    }
+
+    // Single lean cold-boot IPC call: ShellService.GetBootstrapState carries settings, locales,
+    // vault metadata, recent logs, unread cron count, SQLite-backed cron schedules, updater status,
+    // setup inbox, proxy status, and monitor snapshot without scanning flow YAML or marshaling Catalog.
+    void (async () => {
+      try {
+        const bootstrap = await ShellApi.getBootstrapState();
+        if (!active || !bootstrap) return;
+        const s = bootstrap.settings;
+        if (s) {
+          if (!userCommittedSettingsRef.current) {
+            savedSettingsRef.current = s;
+            setSavedSettings(s);
+            if (!userDirtyPreviewRef.current) {
+              settingsRef.current = s;
+              dirtyPreviewRef.current = false;
+              setSettings(s);
+              setDirtyPreview(false);
+            }
+          }
+          if (!userToggledRailRef.current) {
+            railExpandedRef.current = s.ui.railExpanded;
+            setRailExpanded(s.ui.railExpanded);
+          }
+          if (!userToggledLogRef.current) {
+            logExpandedRef.current = s.ui.logBarExpanded;
+            setLogExpanded(s.ui.logBarExpanded);
           }
         }
-        if (!userToggledRailRef.current) {
-          railExpandedRef.current = s.ui.railExpanded;
-          setRailExpanded(s.ui.railExpanded);
+        if (Array.isArray(bootstrap.locales)) {
+          setLocales(bootstrap.locales);
         }
-        if (!userToggledLogRef.current) {
-          logExpandedRef.current = s.ui.logBarExpanded;
-          setLogExpanded(s.ui.logBarExpanded);
+        if (Array.isArray(bootstrap.credentials)) {
+          setCredentials(bootstrap.credentials);
         }
-        setLocales(locs);
-        setCredentials(creds);
-        setInitialLogs(recentLogs);
-        setUnreadCronCount(unread);
-        setCronSessions(extractCronSessionsFromFlows(flows));
-        void refreshSetupInbox(false);
-        if (updSt) setUpdaterStatus(updSt);
-        if (bootstrap) {
-          if (bootstrap.needsDataDirConfirm || bootstrap.needsConfirm) {
-            setDataDirDraft(bootstrap.recommendedDataDir || bootstrap.dataDir || '');
-            setDataDirConfirmOpen(true);
+        if (Array.isArray(bootstrap.recentLogs)) {
+          setInitialLogs(bootstrap.recentLogs);
+        }
+        if (typeof bootstrap.unreadCronCount === 'number') {
+          setUnreadCronCount(bootstrap.unreadCronCount);
+        }
+        if (Array.isArray(bootstrap.cronSessions)) {
+          setCronSessions(bootstrap.cronSessions);
+        }
+        if (bootstrap.updaterStatus) {
+          setUpdaterStatus(bootstrap.updaterStatus);
+        }
+        if (bootstrap.setupInbox) {
+          setSetupInbox(bootstrap.setupInbox);
+        } else {
+          void refreshSetupInbox(false);
+        }
+        if (bootstrap.proxyStatus) {
+          if (!receivedLiveProxyStatusRef.current) {
+            setProxyStatus(bootstrap.proxyStatus);
+            recordProxyStatusTraffic(
+              bootstrap.proxyStatus.upRateBps,
+              bootstrap.proxyStatus.downRateBps,
+            );
           }
+        } else if (!receivedLiveProxyStatusRef.current) {
+          void ProxyApi.getStatus()
+            .then((st) => {
+              if (!active || receivedLiveProxyStatusRef.current) return;
+              setProxyStatus(st);
+              recordProxyStatusTraffic(st.upRateBps, st.downRateBps);
+            })
+            .catch(() => {});
+        }
+        if (!isStandalone) {
+          if (bootstrap.monitorSnapshot) {
+            applyMonitorSnapshot(bootstrap.monitorSnapshot);
+          } else {
+            void ProbeApi.getMonitorSnapshot()
+              .then((snap) => {
+                if (active && snap) {
+                  applyMonitorSnapshot(snap);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+        if (bootstrap.needsDataDirConfirm || bootstrap.needsConfirm) {
+          setDataDirDraft(bootstrap.recommendedDataDir || bootstrap.dataDir || '');
+          setDataDirConfirmOpen(true);
         }
       } catch {
         // fallback defaults already hydrated
@@ -2197,7 +2234,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
       <div className="rh-app" data-testid="rh-app">
         <TitlebarWithAgentStatus
           breadcrumb={breadcrumb}
-          proxyStatus={proxyStatus}
           setupInboxSlot={
             <SetupInboxBar
               status={setupInbox}
@@ -2231,7 +2267,6 @@ export function App({ initialRoute = 'hosts' }: { initialRoute?: ActiveRoute } =
             activeRoute={activeRoute}
             agentDrawerOpen={activeRoute !== 'agent' && agentOpen}
             locale={effectiveLocale}
-            hasProxyActive={Boolean(proxyStatus?.running)}
             hasAgentUnread={unreadCronCount > 0}
             hasUpdateNotice={Boolean(updaterStatus.updateAvailable && !updaterStatus.skipped)}
             activeSessions={navActiveSessions}

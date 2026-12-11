@@ -26,7 +26,7 @@ import {
   type UpdateManagedProfileInput,
 } from '../proxy-types';
 import type { SimulateRouteInput, SimulateRouteResult } from '../subscription-types';
-import { detectRuntimeMode, callBackend, standalone, emitStandalone, subscribeEvent } from './shared';
+import { detectRuntimeMode, callBackend, loadStandaloneBridgeState, emitStandalone, subscribeEvent } from './shared';
 
 type ProxyStandaloneModule = typeof import('../proxy-standalone');
 
@@ -506,7 +506,10 @@ export const ProxyApi: ProxyApiBridge = {
 
   async saveSettings(settings: LocalProxySettings): Promise<LocalProxySettings> {
     if (detectRuntimeMode() === 'standalone') {
-      const { standaloneProxyApi } = await loadProxyStandalone();
+      const [{ standaloneProxyApi }, { standalone }] = await Promise.all([
+        loadProxyStandalone(),
+        loadStandaloneBridgeState(),
+      ]);
       const saved = await standaloneProxyApi.saveSettings(settings);
       standalone.settings = {
         ...standalone.settings,

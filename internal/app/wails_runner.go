@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -170,62 +171,67 @@ func resolveTrayMenuLabels(deps *Deps) (string, trayMenuLabels) {
 		}
 	}
 	if deps != nil && deps.I18n != nil {
-		cat := deps.I18n.Catalog(locale)
-		if v := strings.TrimSpace(cat["core.tray.openWindow"]); v != "" {
+		lookup := func(key string) string {
+			if v, ok := deps.I18n.Lookup(locale, key); ok {
+				return strings.TrimSpace(v)
+			}
+			return ""
+		}
+		if v := lookup("core.tray.openWindow"); v != "" {
 			labels.OpenWindow = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyRunning"]); v != "" {
+		if v := lookup("core.tray.proxyRunning"); v != "" {
 			labels.ProxyRunning = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyStopped"]); v != "" {
+		if v := lookup("core.tray.proxyStopped"); v != "" {
 			labels.ProxyStopped = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyStart"]); v != "" {
+		if v := lookup("core.tray.proxyStart"); v != "" {
 			labels.ProxyStart = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.proxyStop"]); v != "" {
+		if v := lookup("core.tray.proxyStop"); v != "" {
 			labels.ProxyStop = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.systemProxy"]); v != "" {
+		if v := lookup("core.tray.systemProxy"); v != "" {
 			labels.SystemProxy = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.systemProxyOn"]); v != "" {
+		if v := lookup("core.tray.systemProxyOn"); v != "" {
 			labels.SystemProxyOn = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.systemProxyOff"]); v != "" {
+		if v := lookup("core.tray.systemProxyOff"); v != "" {
 			labels.SystemProxyOff = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunMode"]); v != "" {
+		if v := lookup("core.tray.tunMode"); v != "" {
 			labels.TunMode = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunOn"]); v != "" {
+		if v := lookup("core.tray.tunOn"); v != "" {
 			labels.TunOn = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunOff"]); v != "" {
+		if v := lookup("core.tray.tunOff"); v != "" {
 			labels.TunOff = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.tunPending"]); v != "" {
+		if v := lookup("core.tray.tunPending"); v != "" {
 			labels.TunPending = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.serviceReady"]); v != "" {
+		if v := lookup("core.tray.serviceReady"); v != "" {
 			labels.ServiceReady = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.serviceTag"]); v != "" {
+		if v := lookup("core.tray.serviceTag"); v != "" {
 			labels.ServiceTag = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.routingMode"]); v != "" {
+		if v := lookup("core.tray.routingMode"); v != "" {
 			labels.RoutingMode = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.modeRule"]); v != "" {
+		if v := lookup("core.tray.modeRule"); v != "" {
 			labels.ModeRule = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.modeGlobal"]); v != "" {
+		if v := lookup("core.tray.modeGlobal"); v != "" {
 			labels.ModeGlobal = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.modeDirect"]); v != "" {
+		if v := lookup("core.tray.modeDirect"); v != "" {
 			labels.ModeDirect = v
 		}
-		if v := strings.TrimSpace(cat["core.tray.quit"]); v != "" {
+		if v := lookup("core.tray.quit"); v != "" {
 			labels.Quit = v
 		}
 	}
@@ -532,6 +538,173 @@ func shouldUseNativeTrayMenuFallback(goos string) bool {
 	return goos == "linux"
 }
 
+type trayPopoverWindow interface {
+	Hide() application.Window
+	SetBackgroundColour(colour application.RGBA) application.Window
+}
+
+type lazyTrayPopoverControllerConfig struct {
+	Quitting      *atomic.Bool
+	TrayVisible   *atomic.Bool
+	ToggleGuard   *trayPopoverToggleGuard
+	UseNativeMenu bool
+	CreateWindow  func() trayPopoverWindow
+	AttachAndShow func(w trayPopoverWindow)
+	ToggleShown   func()
+	OnVisibility  func()
+	NowFn         func() time.Time
+}
+
+// lazyTrayPopoverController defers creating the hidden WebView2 tray popover window
+// until the first right-click so idle startups avoid paying ~25-45 MB WebView2 RSS.
+type lazyTrayPopoverController struct {
+	mu            sync.Mutex
+	win           trayPopoverWindow
+	creating      bool
+	pendingBg     *application.RGBA
+	quitting      *atomic.Bool
+	trayVisible   *atomic.Bool
+	toggleGuard   *trayPopoverToggleGuard
+	useNativeMenu bool
+	createWindow  func() trayPopoverWindow
+	attachAndShow func(w trayPopoverWindow)
+	toggleShown   func()
+	onVisibility  func()
+	nowFn         func() time.Time
+}
+
+func newLazyTrayPopoverController(cfg lazyTrayPopoverControllerConfig) *lazyTrayPopoverController {
+	quitting := cfg.Quitting
+	if quitting == nil {
+		quitting = &atomic.Bool{}
+	}
+	trayVisible := cfg.TrayVisible
+	if trayVisible == nil {
+		trayVisible = &atomic.Bool{}
+	}
+	toggleGuard := cfg.ToggleGuard
+	if toggleGuard == nil {
+		toggleGuard = &trayPopoverToggleGuard{}
+	}
+	nowFn := cfg.NowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &lazyTrayPopoverController{
+		quitting:      quitting,
+		trayVisible:   trayVisible,
+		toggleGuard:   toggleGuard,
+		useNativeMenu: cfg.UseNativeMenu,
+		createWindow:  cfg.CreateWindow,
+		attachAndShow: cfg.AttachAndShow,
+		toggleShown:   cfg.ToggleShown,
+		onVisibility:  cfg.OnVisibility,
+		nowFn:         nowFn,
+	}
+}
+
+func (c *lazyTrayPopoverController) Created() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	created := c.win != nil
+	c.mu.Unlock()
+	return created
+}
+
+func (c *lazyTrayPopoverController) OnRightClick() {
+	if c == nil || c.useNativeMenu || c.quitting.Load() {
+		return
+	}
+	if !c.toggleGuard.ShouldToggle(c.nowFn()) {
+		return
+	}
+
+	c.mu.Lock()
+	if c.quitting.Load() {
+		c.mu.Unlock()
+		return
+	}
+	if c.win != nil {
+		c.mu.Unlock()
+		if c.toggleShown != nil {
+			c.toggleShown()
+		}
+		return
+	}
+	if c.creating || c.createWindow == nil {
+		c.mu.Unlock()
+		return
+	}
+	c.creating = true
+	c.mu.Unlock()
+
+	w := c.createWindow()
+
+	c.mu.Lock()
+	c.creating = false
+	bg := c.pendingBg
+	c.pendingBg = nil
+	if w == nil || c.quitting.Load() {
+		c.mu.Unlock()
+		if w != nil {
+			w.Hide()
+		}
+		return
+	}
+	c.win = w
+	c.mu.Unlock()
+
+	if bg != nil {
+		w.SetBackgroundColour(*bg)
+	}
+	if c.attachAndShow != nil {
+		c.attachAndShow(w)
+	}
+}
+
+func (c *lazyTrayPopoverController) Hide() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	w := c.win
+	c.mu.Unlock()
+	if w != nil {
+		c.toggleGuard.MarkHidden(c.nowFn())
+		w.Hide()
+	}
+	c.trayVisible.Store(false)
+	if c.onVisibility != nil {
+		c.onVisibility()
+	}
+}
+
+func (c *lazyTrayPopoverController) SyncBackgroundColour(colour application.RGBA) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	w := c.win
+	if w == nil && c.creating {
+		cp := colour
+		c.pendingBg = &cp
+	}
+	c.mu.Unlock()
+	if w != nil {
+		w.SetBackgroundColour(colour)
+	}
+}
+
+func (c *lazyTrayPopoverController) Shutdown() {
+	if c == nil {
+		return
+	}
+	c.quitting.Store(true)
+	c.Hide()
+}
+
 func trayPopoverWindowOptions(deps *Deps) application.WebviewWindowOptions {
 	return application.WebviewWindowOptions{
 		Name:                       "routehelm-tray",
@@ -669,7 +842,32 @@ func buildTrayTooltipWithSnapshot(deps *Deps, snap trayProxySnapshot) string {
 	return clampTrayTooltip(tip, 120)
 }
 
+func withImmutableAssetCache(next http.Handler) http.Handler {
+	if next == nil {
+		return nil
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/assets/") {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// prewarmFrontendAssets triggers lazy packed-asset decompression asynchronously
+// so LZMA1 unpack overlaps WebView2 COM initialization or HTTP server startup.
+// Never call from --smoke-exit.
+func prewarmFrontendAssets(assets fs.FS) {
+	if assets == nil {
+		return
+	}
+	go func() {
+		_, _ = fs.Stat(assets, "index.html")
+	}()
+}
+
 func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
+	prewarmFrontendAssets(assets)
 	webView2Path := strings.TrimSpace(deps.Paths.WebView2Dir)
 	if webView2Path == "" && strings.TrimSpace(deps.Paths.CacheDir) != "" {
 		webView2Path = filepath.Join(deps.Paths.CacheDir, "webview2")
@@ -695,7 +893,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			application.NewService(deps.UpdaterSvc),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler: withImmutableAssetCache(application.AssetFileServerFS(assets)),
 		},
 		Windows: application.WindowsOptions{
 			DisableQuitOnLastWindowClosed: true,
@@ -709,7 +907,6 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 
 	var winMu sync.Mutex
 	var mainWin *application.WebviewWindow
-	var trayWin *application.WebviewWindow
 	var mainVisible atomic.Bool
 	var trayVisible atomic.Bool
 	var quitting atomic.Bool
@@ -721,16 +918,66 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		}
 	}
 
+	systray := wailsApp.SystemTray.New()
+	if len(trayIcon) > 0 {
+		systray.SetIcon(trayIcon)
+	}
+	systray.WindowOffset(8).WindowDebounce(200 * time.Millisecond)
+
+	trayPopover := newLazyTrayPopoverController(lazyTrayPopoverControllerConfig{
+		Quitting:      &quitting,
+		TrayVisible:   &trayVisible,
+		ToggleGuard:   &toggleGuard,
+		UseNativeMenu: shouldUseNativeTrayMenuFallback(runtime.GOOS),
+		CreateWindow: func() trayPopoverWindow {
+			tw := wailsApp.Window.NewWithOptions(trayPopoverWindowOptions(deps))
+			tw.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
+				if !quitting.Load() {
+					if ev != nil {
+						ev.Cancel()
+					}
+					toggleGuard.MarkHidden(time.Now())
+					tw.Hide()
+					trayVisible.Store(false)
+					syncProxyWindowVisibility()
+				}
+			})
+			tw.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
+				trayVisible.Store(true)
+				syncProxyWindowVisibility()
+			})
+			tw.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
+				trayVisible.Store(true)
+				syncProxyWindowVisibility()
+			})
+			tw.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
+				toggleGuard.MarkHidden(time.Now())
+				trayVisible.Store(false)
+				syncProxyWindowVisibility()
+			})
+			tw.OnWindowEvent(events.Common.WindowLostFocus, func(_ *application.WindowEvent) {
+				toggleGuard.MarkHidden(time.Now())
+				if !tw.IsVisible() {
+					trayVisible.Store(false)
+					syncProxyWindowVisibility()
+				}
+			})
+			return tw
+		},
+		AttachAndShow: func(w trayPopoverWindow) {
+			if appWin, ok := w.(application.Window); ok {
+				systray.AttachWindow(appWin).WindowOffset(8).WindowDebounce(200 * time.Millisecond)
+				systray.ToggleWindow()
+			}
+		},
+		ToggleShown: func() {
+			systray.ToggleWindow()
+		},
+		OnVisibility: syncProxyWindowVisibility,
+	})
+
 	hideTrayPopover := func() {
-		winMu.Lock()
-		tw := trayWin
-		winMu.Unlock()
-		if tw != nil {
-			toggleGuard.MarkHidden(time.Now())
-			tw.Hide()
-		}
-		trayVisible.Store(false)
-		syncProxyWindowVisibility()
+		trayPopover.Hide()
 	}
 
 	deps.SetLocalPathPickerWithTitle(func(mode, title string) (string, error) {
@@ -842,54 +1089,12 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		return nil
 	})
 	deps.SetQuitApp(func() error {
-		quitting.Store(true)
+		trayPopover.Shutdown()
 		wailsApp.Quit()
 		return nil
 	})
 
 	openMainWindow()
-
-	tw := wailsApp.Window.NewWithOptions(trayPopoverWindowOptions(deps))
-	tw.RegisterHook(events.Common.WindowClosing, func(ev *application.WindowEvent) {
-		if !quitting.Load() {
-			if ev != nil {
-				ev.Cancel()
-			}
-			toggleGuard.MarkHidden(time.Now())
-			tw.Hide()
-			trayVisible.Store(false)
-			syncProxyWindowVisibility()
-		}
-	})
-	tw.OnWindowEvent(events.Common.WindowShow, func(_ *application.WindowEvent) {
-		trayVisible.Store(true)
-		syncProxyWindowVisibility()
-	})
-	tw.OnWindowEvent(events.Common.WindowFocus, func(_ *application.WindowEvent) {
-		trayVisible.Store(true)
-		syncProxyWindowVisibility()
-	})
-	tw.OnWindowEvent(events.Common.WindowHide, func(_ *application.WindowEvent) {
-		toggleGuard.MarkHidden(time.Now())
-		trayVisible.Store(false)
-		syncProxyWindowVisibility()
-	})
-	tw.OnWindowEvent(events.Common.WindowLostFocus, func(_ *application.WindowEvent) {
-		toggleGuard.MarkHidden(time.Now())
-		if !tw.IsVisible() {
-			trayVisible.Store(false)
-			syncProxyWindowVisibility()
-		}
-	})
-	winMu.Lock()
-	trayWin = tw
-	winMu.Unlock()
-
-	systray := wailsApp.SystemTray.New()
-	if len(trayIcon) > 0 {
-		systray.SetIcon(trayIcon)
-	}
-	systray.AttachWindow(tw).WindowOffset(8).WindowDebounce(200 * time.Millisecond)
 
 	var trayMu sync.Mutex
 	var lastMenuSig string
@@ -921,8 +1126,12 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 					_, _ = deps.ProxySvc.Stop()
 					return
 				}
-				if _, err := deps.ProxySvc.Start(ProxyStartRequest{}); err != nil && isTunPrivilegeRequiredErr(err) {
-					triggerTunPrivilegePrompt(err, true)
+				if _, err := deps.ProxySvc.Start(ProxyStartRequest{}); err != nil {
+					if isTunPrivilegeRequiredErr(err) {
+						triggerTunPrivilegePrompt(err, true)
+					} else if errors.Is(err, proxy.ErrKernelMissing) {
+						_ = deps.OpenMainWindow("proxy")
+					}
 				}
 			}()
 		},
@@ -933,8 +1142,12 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 			go func() {
 				if !currentlyRunning && !currentlyEnabled {
 					enable := true
-					if _, err := deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
-						triggerTunPrivilegePrompt(err, true)
+					if _, err := deps.ProxySvc.Start(ProxyStartRequest{SystemProxy: &enable}); err != nil {
+						if isTunPrivilegeRequiredErr(err) {
+							triggerTunPrivilegePrompt(err, true)
+						} else if errors.Is(err, proxy.ErrKernelMissing) {
+							_ = deps.OpenMainWindow("proxy")
+						}
 					}
 					return
 				}
@@ -954,8 +1167,12 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 					return
 				}
 				enable := true
-				if _, err := deps.ProxySvc.Start(ProxyStartRequest{TunEnabled: &enable}); err != nil && isTunPrivilegeRequiredErr(err) {
-					triggerTunPrivilegePrompt(err, true)
+				if _, err := deps.ProxySvc.Start(ProxyStartRequest{TunEnabled: &enable}); err != nil {
+					if isTunPrivilegeRequiredErr(err) {
+						triggerTunPrivilegePrompt(err, true)
+					} else if errors.Is(err, proxy.ErrKernelMissing) {
+						_ = deps.OpenMainWindow("proxy")
+					}
 				}
 			}()
 		},
@@ -972,7 +1189,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 				_ = deps.QuitApp()
 				return
 			}
-			quitting.Store(true)
+			trayPopover.Shutdown()
 			wailsApp.Quit()
 		},
 	}
@@ -1018,9 +1235,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		openMainWindow()
 	})
 	systray.OnRightClick(func() {
-		if toggleGuard.ShouldToggle(time.Now()) {
-			systray.ToggleWindow()
-		}
+		trayPopover.OnRightClick()
 	})
 
 	if deps != nil && deps.ProxySvc != nil {
@@ -1034,12 +1249,7 @@ func RunWails(deps *Deps, assets fs.FS, trayIcon []byte) error {
 		wailsApp.Event.Emit(event, data)
 		switch event {
 		case "settings:updated":
-			winMu.Lock()
-			curTray := trayWin
-			winMu.Unlock()
-			if curTray != nil {
-				curTray.SetBackgroundColour(trayWindowBackgroundColour(deps))
-			}
+			trayPopover.SyncBackgroundColour(trayWindowBackgroundColour(deps))
 			rebuildTrayMenu(false)
 			refreshTrayTooltip(false)
 		case "i18n:updated", "proxy:status":

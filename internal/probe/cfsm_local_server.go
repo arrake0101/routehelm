@@ -18,7 +18,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,6 +28,7 @@ import (
 	"github.com/coder/websocket"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/probe/cfsmassets"
 	"routehelm/internal/store"
 )
@@ -38,22 +38,25 @@ const (
 	cfsmTokenQueryName  = "rh_tok"
 	cfsmDefaultTitle    = "Cloudflare Server Monitor"
 	cfsmOnlineWindowMs  = 5 * 60 * 1000
-	cfsmMaxWSClients    = 32
-	cfsmMaxSubscribeIDs = 500
+	cfsmMaxWSClients            = 32
+	cfsmMaxSubscribeIDs         = 500
+	maxSanitizedCSSCacheEntries = 64
 )
 
 var (
-	reStripCSPMeta               = regexp.MustCompile(`(?is)<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*`)
-	reStripExternalFontLinks     = regexp.MustCompile(`(?is)<link\b[^>]*href\s*=\s*["']https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'][^>]*>\s*`)
-	reStripExternalCSSFontImport = regexp.MustCompile(`(?is)@import\s*(?:url\(\s*(?:"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*'|https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)\s]+)\s*\)|"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*')\s*;?`)
-	reHashedAssetName            = regexp.MustCompile(`(?i)-[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf|svg|png|webp|jpg|jpeg)$`)
-	reTitleTag                   = regexp.MustCompile(`(?is)<title>.*?</title>`)
-	reApiBaseMetaTag             = regexp.MustCompile(`(?is)<meta\b[^>]*\bname\s*=\s*["']apiBase["'][^>]*>`)
-	reThemeAssetAttr             = regexp.MustCompile(`(?i)\b(src|href)=(["'])\.?/?assets/`)
-	reHeadOpenTag                = regexp.MustCompile(`(?i)<head\b[^>]*>`)
-	reHeadCloseTag               = regexp.MustCompile(`(?i)</head>`)
-	reSafeLocalTheme             = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	sanitizedCSSCache            sync.Map
+	reStripCSPMeta               = lazyre.Regexp{Pattern: `(?is)<meta\b[^>]*http-equiv\s*=\s*["']Content-Security-Policy["'][^>]*>\s*`}
+	reStripExternalFontLinks     = lazyre.Regexp{Pattern: `(?is)<link\b[^>]*href\s*=\s*["']https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"']*["'][^>]*>\s*`}
+	reStripExternalCSSFontImport = lazyre.Regexp{Pattern: `(?is)@import\s*(?:url\(\s*(?:"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*'|https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^)\s]+)\s*\)|"https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^"]*"|'https?://(?:fonts\.googleapis\.com|fonts\.gstatic\.com)[^']*')\s*;?`}
+	reHashedAssetName            = lazyre.Regexp{Pattern: `(?i)-[a-z0-9_-]{8,}\.(?:js|mjs|css|woff2?|ttf|otf|svg|png|webp|jpg|jpeg)$`}
+	reTitleTag                   = lazyre.Regexp{Pattern: `(?is)<title>.*?</title>`}
+	reApiBaseMetaTag             = lazyre.Regexp{Pattern: `(?is)<meta\b[^>]*\bname\s*=\s*["']apiBase["'][^>]*>`}
+	reThemeAssetAttr             = lazyre.Regexp{Pattern: `(?i)\b(src|href)=(["'])\.?/?(assets|static)/`}
+	reHeadOpenTag                = lazyre.Regexp{Pattern: `(?i)<head\b[^>]*>`}
+	reHeadCloseTag               = lazyre.Regexp{Pattern: `(?i)</head>`}
+	reSafeLocalTheme             = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9_-]{0,63}$`}
+	sanitizedCSSCacheMu          sync.RWMutex
+	sanitizedCSSCache            = make(map[string][]byte)
+	sanitizedCSSCacheOrder       []string
 	cfsmLocalPushDebounceNanos   atomic.Int64
 	cfsmAllowedHours             = []float64{0.167, 0.5, 1, 6, 12, 24, 48, 96, 168}
 	regionNameToISO2  = map[string]string{
@@ -116,12 +119,14 @@ type SetLocalCFSMThemeResult struct {
 }
 
 type CFSMLocalServerConfig struct {
-	Hub        *HubManager
-	Config     *config.Manager
-	Store      *store.Store
-	HomeDir    string
-	CacheDir   string
-	HTTPClient *http.Client
+	Hub                    *HubManager
+	Config                 *config.Manager
+	Store                  *store.Store
+	HomeDir                string
+	CacheDir               string
+	HTTPClient             *http.Client
+	OfficialDefaultBaseURL string
+	UpstreamPublicBaseURL  string
 }
 
 type cfsmLocalWSClient struct {
@@ -138,12 +143,14 @@ type cfsmThemeOptionsFile struct {
 }
 
 type CFSMLocalServer struct {
-	hub        *HubManager
-	cfgMgr     *config.Manager
-	store      *store.Store
-	homeDir    string
-	cacheDir   string
-	httpClient *http.Client
+	hub                    *HubManager
+	cfgMgr                 *config.Manager
+	store                  *store.Store
+	homeDir                string
+	cacheDir               string
+	httpClient             *http.Client
+	officialDefaultBaseURL string
+	upstreamPublicBaseURL  string
 
 	sessionToken   string
 	revision       atomic.Uint64
@@ -198,17 +205,19 @@ func NewCFSMLocalServer(cfg CFSMLocalServerConfig) *CFSMLocalServer {
 	tok := generateCFSMSessionToken()
 	pushCtx, pushCancel := context.WithCancel(context.Background())
 	s := &CFSMLocalServer{
-		hub:             cfg.Hub,
-		cfgMgr:          cfg.Config,
-		store:           cfg.Store,
-		homeDir:         strings.TrimSpace(cfg.HomeDir),
-		cacheDir:        strings.TrimSpace(cfg.CacheDir),
-		httpClient:      cfg.HTTPClient,
-		sessionToken:    tok,
-		cloudPushCtx:    pushCtx,
-		cloudPushCancel: pushCancel,
-		themeOptions:    make(map[string]map[string]any),
-		wsClients:       make(map[*cfsmLocalWSClient]struct{}),
+		hub:                    cfg.Hub,
+		cfgMgr:                 cfg.Config,
+		store:                  cfg.Store,
+		homeDir:                strings.TrimSpace(cfg.HomeDir),
+		cacheDir:               strings.TrimSpace(cfg.CacheDir),
+		httpClient:             cfg.HTTPClient,
+		officialDefaultBaseURL: strings.TrimRight(strings.TrimSpace(cfg.OfficialDefaultBaseURL), "/"),
+		upstreamPublicBaseURL:  strings.TrimRight(strings.TrimSpace(cfg.UpstreamPublicBaseURL), "/"),
+		sessionToken:           tok,
+		cloudPushCtx:           pushCtx,
+		cloudPushCancel:        pushCancel,
+		themeOptions:           make(map[string]map[string]any),
+		wsClients:              make(map[*cfsmLocalWSClient]struct{}),
 	}
 	s.revision.Store(1)
 	s.loadThemeOptionsFromDisk()
@@ -219,11 +228,6 @@ func NewCFSMLocalServer(cfg CFSMLocalServerConfig) *CFSMLocalServer {
 	if s.hub != nil {
 		s.unsubCloudTheme = s.hub.SubscribeCloudTheme(s.onCloudThemeChanged)
 	}
-	// Warm up the compressed embedded CFSM asset pack in the background during startup so the
-	// first Monitoring Dashboard render never pays the ~500ms gzip unpack stall on the critical path.
-	go func() {
-		_, _, _ = cfsmassets.OpenThemeFile("official-default", "index.html")
-	}()
 	return s
 }
 
@@ -417,7 +421,7 @@ func (s *CFSMLocalServer) getThemeOptionsFor(key string) map[string]any {
 func (s *CFSMLocalServer) setThemeOptionsFor(key string, opts map[string]any) error {
 	cleanKey := strings.ToLower(strings.TrimSpace(key))
 	if cleanKey == "" {
-		cleanKey = "official-default"
+		cleanKey = cfsmDefaultLocalThemeID
 	}
 	s.mu.Lock()
 	if s.themeOptions == nil {
@@ -427,6 +431,90 @@ func (s *CFSMLocalServer) setThemeOptionsFor(key string, opts map[string]any) er
 	err := s.persistThemeOptionsLocked()
 	s.mu.Unlock()
 	return err
+}
+
+func (s *CFSMLocalServer) defaultBundledTheme(configured, siteTitle string) resolvedLocalTheme {
+	m, _ := findManifestThemeByIDOrURL(cfsmDefaultLocalThemeID, "")
+	return resolvedLocalTheme{
+		activeID:        cfsmDefaultLocalThemeID,
+		activeURL:       strings.TrimRight(strings.TrimSpace(m.ThemeURL), "/"),
+		configuredTheme: configured,
+		siteTitle:       siteTitle,
+		source:          "bundled",
+	}
+}
+
+func (s *CFSMLocalServer) resolveOfficialDefaultTheme(configured, siteTitle, cacheDir string) resolvedLocalTheme {
+	if cfsmassets.HasTheme(cfsmOfficialDefaultThemeID) {
+		return resolvedLocalTheme{
+			activeID:        cfsmOfficialDefaultThemeID,
+			activeURL:       "",
+			configuredTheme: configured,
+			siteTitle:       siteTitle,
+			source:          "official",
+		}
+	}
+	src := "remote"
+	if isOfficialDefaultCachedOnDisk(cacheDir) {
+		src = "cached"
+	}
+	return resolvedLocalTheme{
+		activeID:        cfsmOfficialDefaultThemeID,
+		activeURL:       "",
+		configuredTheme: configured,
+		siteTitle:       siteTitle,
+		source:          src,
+	}
+}
+
+func (s *CFSMLocalServer) connectedPanelBaseURL() string {
+	if s.cfgMgr == nil {
+		return ""
+	}
+	cfg := s.cfgMgr.Get().ProbeHub
+	_, rawEndpoint := ResolveActiveHub(cfg)
+	if rawEndpoint == "" || !IsNativeCFSMHub(cfg) {
+		return ""
+	}
+	return strings.TrimRight(normalizeCFSMPanelBaseURL(rawEndpoint), "/")
+}
+
+func (s *CFSMLocalServer) officialDefaultCandidateBases() []string {
+	if s.officialDefaultBaseURL != "" {
+		return []string{s.officialDefaultBaseURL}
+	}
+	bases := make([]string, 0, 2)
+	if panelURL := s.connectedPanelBaseURL(); panelURL != "" {
+		bases = append(bases, panelURL)
+	}
+	bases = append(bases, cfsmOfficialDefaultRemoteBaseURL)
+	return bases
+}
+
+func (s *CFSMLocalServer) upstreamPublicCandidateBases() []string {
+	if s.upstreamPublicBaseURL != "" {
+		return []string{s.upstreamPublicBaseURL}
+	}
+	bases := make([]string, 0, 3)
+	if s.officialDefaultBaseURL != "" {
+		bases = append(bases, s.officialDefaultBaseURL)
+	}
+	if panelURL := s.connectedPanelBaseURL(); panelURL != "" {
+		bases = append(bases, panelURL)
+	}
+	bases = append(bases, cfsmOfficialPublicRawBaseURL)
+	return bases
+}
+
+func (s *CFSMLocalServer) isResolvedThemeCachedOnDisk(resolved resolvedLocalTheme) bool {
+	cacheDir := s.effectiveCacheDir()
+	if resolved.activeID == cfsmOfficialDefaultThemeID {
+		return isOfficialDefaultCachedOnDisk(cacheDir)
+	}
+	if resolved.activeURL != "" {
+		return isThemeCachedOnDisk(cacheDir, resolved.activeURL)
+	}
+	return false
 }
 
 type resolvedLocalTheme struct {
@@ -510,23 +598,14 @@ func (s *CFSMLocalServer) resolveActiveTheme(queryThemeOverride string) resolved
 			targetURL = cfgDefaultURL
 		}
 		if targetURL == "" {
-			return resolvedLocalTheme{
-				activeID:        "official-default",
-				activeURL:       "",
-				configuredTheme: configured,
-				siteTitle:       siteTitle,
-				source:          "official",
+			if hasHubCachedTheme {
+				return s.resolveOfficialDefaultTheme(configured, siteTitle, cacheDir)
 			}
+			return s.defaultBundledTheme(configured, siteTitle)
 		}
 		if m, ok := findManifestThemeByIDOrURL("", targetURL); ok {
-			if m.Official || strings.EqualFold(m.ID, "official-default") {
-				return resolvedLocalTheme{
-					activeID:        "official-default",
-					activeURL:       "",
-					configuredTheme: configured,
-					siteTitle:       siteTitle,
-					source:          "official",
-				}
+			if m.Official || strings.EqualFold(m.ID, cfsmOfficialDefaultThemeID) {
+				return s.resolveOfficialDefaultTheme(configured, siteTitle, cacheDir)
 			}
 			if m.Bundled && cfsmassets.HasTheme(m.ID) {
 				return resolvedLocalTheme{
@@ -562,20 +641,14 @@ func (s *CFSMLocalServer) resolveActiveTheme(queryThemeOverride string) resolved
 		}
 	}
 
-	if normID == "official-default" && wantURL == "" {
-		return resolvedLocalTheme{
-			activeID:        "official-default",
-			activeURL:       "",
-			configuredTheme: configured,
-			siteTitle:       siteTitle,
-			source:          "official",
-		}
+	if normID == cfsmOfficialDefaultThemeID && wantURL == "" {
+		return s.resolveOfficialDefaultTheme(configured, siteTitle, cacheDir)
 	}
 
 	if normID != "custom" && cfsmassets.HasTheme(normID) {
 		m, _ := findManifestThemeByIDOrURL(normID, "")
 		src := "bundled"
-		if m.Official || normID == "official-default" {
+		if m.Official || normID == cfsmOfficialDefaultThemeID {
 			src = "official"
 		}
 		return resolvedLocalTheme{
@@ -588,14 +661,8 @@ func (s *CFSMLocalServer) resolveActiveTheme(queryThemeOverride string) resolved
 	}
 
 	if m, ok := findManifestThemeByIDOrURL(normID, wantURL); ok {
-		if m.Official || strings.EqualFold(m.ID, "official-default") {
-			return resolvedLocalTheme{
-				activeID:        "official-default",
-				activeURL:       "",
-				configuredTheme: configured,
-				siteTitle:       siteTitle,
-				source:          "official",
-			}
+		if m.Official || strings.EqualFold(m.ID, cfsmOfficialDefaultThemeID) {
+			return s.resolveOfficialDefaultTheme(configured, siteTitle, cacheDir)
 		}
 		if m.Bundled && cfsmassets.HasTheme(m.ID) {
 			return resolvedLocalTheme{
@@ -641,13 +708,7 @@ func (s *CFSMLocalServer) resolveActiveTheme(queryThemeOverride string) resolved
 		}
 	}
 
-	return resolvedLocalTheme{
-		activeID:        "official-default",
-		activeURL:       "",
-		configuredTheme: configured,
-		siteTitle:       siteTitle,
-		source:          "official",
-	}
+	return s.defaultBundledTheme(configured, siteTitle)
 }
 
 func (s *CFSMLocalServer) GetLocalPanelInfo() (LocalPanelInfoDTO, error) {
@@ -718,8 +779,10 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 		targetID = "sync"
 		targetURL = ""
 	case rawID == "" && rawURL == "":
-		targetID = "official-default"
-		targetURL = ""
+		targetID = cfsmDefaultLocalThemeID
+		if m, ok := findManifestThemeByIDOrURL(cfsmDefaultLocalThemeID, ""); ok {
+			targetURL = strings.TrimRight(strings.TrimSpace(m.ThemeURL), "/")
+		}
 	case rawID != "" && rawURL == "":
 		if normID != "sync" && normID != "custom" && !reSafeLocalTheme.MatchString(normID) {
 			return SetLocalCFSMThemeResult{}, 0, fmt.Errorf("%w: invalid themeId %q", ErrInvalidProbeInput, rawID)
@@ -729,8 +792,10 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 			targetID = m.ID
 			if !m.Bundled && !m.Official {
 				targetURL = m.ThemeURL
+			} else if m.Bundled {
+				targetURL = strings.TrimRight(strings.TrimSpace(m.ThemeURL), "/")
 			}
-		} else if !cfsmassets.HasTheme(normID) && normID != "official-default" {
+		} else if !cfsmassets.HasTheme(normID) && normID != cfsmOfficialDefaultThemeID {
 			return SetLocalCFSMThemeResult{}, 0, fmt.Errorf("%w: unknown local themeId %q (provide themeUrl for custom themes)", ErrInvalidProbeInput, rawID)
 		}
 	default:
@@ -744,11 +809,11 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 					targetURL = m.ThemeURL
 				}
 			}
-		} else if normID != "" && normID != "custom" && normID != "sync" && normID != "official-default" && cfsmassets.HasTheme(normID) {
+		} else if normID != "" && normID != "custom" && normID != "sync" && normID != cfsmOfficialDefaultThemeID && cfsmassets.HasTheme(normID) {
 			targetID = normID
 			targetURL = rawURL
 		} else {
-			if normID != "" && normID != "sync" && normID != "official-default" && reSafeLocalTheme.MatchString(normID) {
+			if normID != "" && normID != "sync" && normID != cfsmOfficialDefaultThemeID && reSafeLocalTheme.MatchString(normID) {
 				targetID = normID
 			} else {
 				targetID = "custom"
@@ -760,8 +825,13 @@ func (s *CFSMLocalServer) SetLocalCFSMTheme(ctx context.Context, req SetLocalCFS
 	mySeq := s.themeSwitchSeq.Add(1)
 
 	downloaded := 0
-	needsRemote := targetID != "sync" && targetID != "official-default" && !cfsmassets.HasTheme(targetID) && targetURL != ""
-	if needsRemote {
+	if targetID == cfsmOfficialDefaultThemeID && !cfsmassets.HasTheme(targetID) {
+		n, err := prefetchOfficialDefaultTheme(ctx, s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases())
+		if err != nil {
+			return SetLocalCFSMThemeResult{}, 0, fmt.Errorf("fetch remote theme %q: %w", targetID, err)
+		}
+		downloaded = n
+	} else if targetID != "sync" && targetID != cfsmOfficialDefaultThemeID && !cfsmassets.HasTheme(targetID) && targetURL != "" {
 		n, err := prefetchRemoteTheme(ctx, s.effectiveHTTPClient(), s.effectiveCacheDir(), targetID, targetURL)
 		if err != nil {
 			return SetLocalCFSMThemeResult{}, 0, fmt.Errorf("fetch remote theme %q: %w", targetID, err)
@@ -960,7 +1030,14 @@ func (s *CFSMLocalServer) syncLocalFromCloudTheme(ctx context.Context, snap Clou
 		return false
 	}
 
-	if themeChanged && targetID != "official-default" && !cfsmassets.HasTheme(targetID) && targetURL != "" {
+	if themeChanged && targetID == cfsmOfficialDefaultThemeID && !cfsmassets.HasTheme(targetID) {
+		cacheDir := s.effectiveCacheDir()
+		if !isOfficialDefaultCachedOnDisk(cacheDir) {
+			prefetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			_, _ = prefetchOfficialDefaultTheme(prefetchCtx, s.effectiveHTTPClient(), cacheDir, s.officialDefaultCandidateBases())
+			cancel()
+		}
+	} else if themeChanged && targetID != cfsmOfficialDefaultThemeID && !cfsmassets.HasTheme(targetID) && targetURL != "" {
 		cacheDir := s.effectiveCacheDir()
 		if !isThemeCachedOnDisk(cacheDir, targetURL) {
 			prefetchCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -1292,21 +1369,21 @@ func (s *CFSMLocalServer) handleIndex(w http.ResponseWriter, r *http.Request) {
 	themeOverride := strings.TrimSpace(r.URL.Query().Get("theme"))
 	resolved := s.resolveActiveTheme(themeOverride)
 
+	fallbackFrom := ""
 	rawHTML, err := s.loadThemeIndexHTML(r.Context(), resolved)
 	if err != nil {
-		fallback := resolvedLocalTheme{
-			activeID:  "official-default",
-			siteTitle: resolved.siteTitle,
-			source:    "official",
-		}
+		fallback := s.defaultBundledTheme(resolved.configuredTheme, resolved.siteTitle)
 		rawHTML, err = s.loadThemeIndexHTML(r.Context(), fallback)
 		if err != nil {
 			writeCFSMError(w, http.StatusBadGateway, "theme index.html unavailable")
 			return
 		}
+		fallbackFrom = resolved.activeID
+		w.Header().Set("X-RH-CFSM-Theme-Fallback", fallback.activeID)
+		w.Header().Set("X-RH-CFSM-Requested-Theme", resolved.activeID)
 	}
 
-	rendered := injectLocalCFSMHTML(rawHTML, resolved.siteTitle, s.sessionToken)
+	rendered := injectLocalCFSMHTMLWithFallback(rawHTML, resolved.siteTitle, s.sessionToken, fallbackFrom, cfsmDefaultLocalThemeID)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
@@ -1321,6 +1398,18 @@ func (s *CFSMLocalServer) loadThemeIndexHTML(ctx context.Context, resolved resol
 		if ok {
 			return string(data), nil
 		}
+	}
+	if resolved.activeID == cfsmOfficialDefaultThemeID {
+		cacheDir := s.effectiveCacheDir()
+		if data, _, ok := readCachedOfficialDefaultFile(cacheDir, "index.html"); ok && len(data) > 0 {
+			return string(data), nil
+		}
+		if _, err := prefetchOfficialDefaultTheme(ctx, s.effectiveHTTPClient(), cacheDir, s.officialDefaultCandidateBases()); err == nil {
+			if data, _, ok := readCachedOfficialDefaultFile(cacheDir, "index.html"); ok && len(data) > 0 {
+				return string(data), nil
+			}
+		}
+		return "", os.ErrNotExist
 	}
 	if resolved.activeURL != "" {
 		data, _, _, err := fetchAndCacheThemeFile(ctx, s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, "index.html")
@@ -1385,15 +1474,63 @@ func sanitizeLocalCSSBytes(cacheKey string, data []byte, contentType string) []b
 		return data
 	}
 	if cacheKey != "" {
-		if cached, ok := sanitizedCSSCache.Load(cacheKey); ok {
-			return cached.([]byte)
+		sanitizedCSSCacheMu.RLock()
+		cached, ok := sanitizedCSSCache[cacheKey]
+		sanitizedCSSCacheMu.RUnlock()
+		if ok {
+			return cached
 		}
 	}
 	cleaned := reStripExternalCSSFontImport.ReplaceAll(data, nil)
 	if cacheKey != "" {
-		sanitizedCSSCache.Store(cacheKey, cleaned)
+		sanitizedCSSCacheMu.Lock()
+		if _, exists := sanitizedCSSCache[cacheKey]; !exists {
+			for len(sanitizedCSSCache) >= maxSanitizedCSSCacheEntries && len(sanitizedCSSCacheOrder) > 0 {
+				oldest := sanitizedCSSCacheOrder[0]
+				sanitizedCSSCacheOrder = sanitizedCSSCacheOrder[1:]
+				delete(sanitizedCSSCache, oldest)
+			}
+			sanitizedCSSCacheOrder = append(sanitizedCSSCacheOrder, cacheKey)
+		}
+		sanitizedCSSCache[cacheKey] = cleaned
+		sanitizedCSSCacheMu.Unlock()
 	}
 	return cleaned
+}
+
+func sanitizeRemoteLocalCSSBytes(scope, relPath string, data []byte, contentType string) []byte {
+	if len(data) == 0 || !strings.HasPrefix(strings.ToLower(contentType), "text/css") {
+		return data
+	}
+	if !bytes.Contains(data, []byte("fonts.g")) {
+		return data
+	}
+	sum := sha256.Sum256(data)
+	key := "remote:" + scope + ":" + relPath + ":" + hex.EncodeToString(sum[:8])
+	return sanitizeLocalCSSBytes(key, data, contentType)
+}
+
+func readCachedUpstreamSharedFile(cacheDir, relPath string) ([]byte, string, bool) {
+	cleanRel, ok := sanitizeThemeAssetRelPath(relPath)
+	if !ok || (!strings.HasPrefix(cleanRel, "files/") && !strings.HasPrefix(cleanRel, "mikus/")) {
+		return nil, "", false
+	}
+	if strings.TrimSpace(cacheDir) == "" {
+		return nil, "", false
+	}
+	dir, err := sharedPublicCacheDir(cacheDir)
+	if err != nil {
+		return nil, "", false
+	}
+	absPath, _, pok := resolveSafeCacheFilePath(dir, cleanRel)
+	if !pok {
+		return nil, "", false
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return nil, "", false
+	}
+	return data, cfsmassets.ContentTypeForPath(cleanRel), true
 }
 
 func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Request, relPath string) {
@@ -1410,15 +1547,29 @@ func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
+	if resolved.activeID == cfsmOfficialDefaultThemeID {
+		if data, ct, ok := readCachedOfficialDefaultFile(s.effectiveCacheDir(), relPath); ok {
+			data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
+			return
+		}
+		if allowRemoteFetch {
+			if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
+				data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+				writeStaticAsset(w, r, data, ct, cc)
+				return
+			}
+		}
+	}
 	if resolved.activeURL != "" {
 		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
-				data = sanitizeLocalCSSBytes("", data, ct)
+				data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
@@ -1428,6 +1579,15 @@ func (s *CFSMLocalServer) handleThemeAsset(w http.ResponseWriter, r *http.Reques
 		data = sanitizeLocalCSSBytes("shared:"+relPath, data, ct)
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
+	}
+	// If the requested non-bundled theme is not cached on disk (e.g. offline fallback in handleIndex),
+	// serve bundled default (sao) theme assets so the fallback UI renders cleanly without a blank screen.
+	if !cfsmassets.HasTheme(resolved.activeID) && !s.isResolvedThemeCachedOnDisk(resolved) {
+		if data, ct, ok := cfsmassets.OpenThemeFile(cfsmDefaultLocalThemeID, relPath); ok {
+			data = sanitizeLocalCSSBytes("theme:"+cfsmDefaultLocalThemeID+":"+relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
+			return
+		}
 	}
 	http.NotFound(w, r)
 }
@@ -1441,6 +1601,35 @@ func (s *CFSMLocalServer) handleSharedOrThemeAsset(w http.ResponseWriter, r *htt
 		data = sanitizeLocalCSSBytes("shared:"+relPath, data, ct)
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
+	}
+	_, allowRemoteFetch := s.resolveAssetThemeForRequest(r)
+	if strings.HasPrefix(relPath, "static/") {
+		if data, ct, ok := readCachedOfficialDefaultFile(s.effectiveCacheDir(), relPath); ok {
+			data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, themeAssetCacheControl(relPath))
+			return
+		}
+		if allowRemoteFetch {
+			if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
+				data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+				writeStaticAsset(w, r, data, ct, themeAssetCacheControl(relPath))
+				return
+			}
+		}
+	}
+	if strings.HasPrefix(relPath, "files/") || strings.HasPrefix(relPath, "mikus/") {
+		if data, ct, ok := readCachedUpstreamSharedFile(s.effectiveCacheDir(), relPath); ok {
+			data = sanitizeRemoteLocalCSSBytes("upstream-shared", relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+			return
+		}
+		if allowRemoteFetch {
+			if data, ct, _, err := fetchAndCacheUpstreamSharedFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.upstreamPublicCandidateBases(), relPath); err == nil {
+				data = sanitizeRemoteLocalCSSBytes("upstream-shared", relPath, data, ct)
+				writeStaticAsset(w, r, data, ct, "public, max-age=3600")
+				return
+			}
+		}
 	}
 	s.handleThemeAsset(w, r, relPath)
 }
@@ -1459,15 +1648,29 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 			return
 		}
 	}
+	if resolved.activeID == cfsmOfficialDefaultThemeID {
+		if data, ct, ok := readCachedOfficialDefaultFile(s.effectiveCacheDir(), relPath); ok {
+			data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
+			return
+		}
+		if allowRemoteFetch && relPath != "favicon.ico" && relPath != "manifest.json" {
+			if data, ct, _, err := fetchAndCacheOfficialDefaultFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), s.officialDefaultCandidateBases(), relPath); err == nil {
+				data = sanitizeRemoteLocalCSSBytes(cfsmOfficialDefaultThemeID, relPath, data, ct)
+				writeStaticAsset(w, r, data, ct, cc)
+				return
+			}
+		}
+	}
 	if resolved.activeURL != "" {
 		if data, ct, ok := readCachedThemeFile(s.effectiveCacheDir(), resolved.activeURL, relPath); ok {
-			data = sanitizeLocalCSSBytes("", data, ct)
+			data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 			writeStaticAsset(w, r, data, ct, cc)
 			return
 		}
 		if allowRemoteFetch && relPath != "favicon.ico" && relPath != "manifest.json" {
 			if data, ct, _, err := fetchAndCacheThemeFile(r.Context(), s.effectiveHTTPClient(), s.effectiveCacheDir(), resolved.activeID, resolved.activeURL, relPath); err == nil {
-				data = sanitizeLocalCSSBytes("", data, ct)
+				data = sanitizeRemoteLocalCSSBytes(resolved.activeID, relPath, data, ct)
 				writeStaticAsset(w, r, data, ct, cc)
 				return
 			}
@@ -1477,6 +1680,13 @@ func (s *CFSMLocalServer) handleThemeOrSharedAsset(w http.ResponseWriter, r *htt
 		data = sanitizeLocalCSSBytes("shared:"+relPath, data, ct)
 		writeStaticAsset(w, r, data, ct, "public, max-age=3600")
 		return
+	}
+	if !cfsmassets.HasTheme(resolved.activeID) && !s.isResolvedThemeCachedOnDisk(resolved) {
+		if data, ct, ok := cfsmassets.OpenThemeFile(cfsmDefaultLocalThemeID, relPath); ok {
+			data = sanitizeLocalCSSBytes("theme:"+cfsmDefaultLocalThemeID+":"+relPath, data, ct)
+			writeStaticAsset(w, r, data, ct, cc)
+			return
+		}
 	}
 	http.NotFound(w, r)
 }
@@ -3032,9 +3242,13 @@ func isASCIIAlpha(b byte) bool {
 }
 
 func injectLocalCFSMHTML(rawHTML, siteTitle, sessionToken string) string {
+	return injectLocalCFSMHTMLWithFallback(rawHTML, siteTitle, sessionToken, "", "")
+}
+
+func injectLocalCFSMHTMLWithFallback(rawHTML, siteTitle, sessionToken, requestedTheme, fallbackTheme string) string {
 	out := reStripCSPMeta.ReplaceAllString(rawHTML, "")
 	out = reStripExternalFontLinks.ReplaceAllString(out, "")
-	out = reThemeAssetAttr.ReplaceAllString(out, `$1=$2/assets/`)
+	out = reThemeAssetAttr.ReplaceAllString(out, `$1=$2/$3/`)
 
 	title := strings.TrimSpace(siteTitle)
 	if title == "" {
@@ -3057,6 +3271,11 @@ func injectLocalCFSMHTML(rawHTML, siteTitle, sessionToken string) string {
 	}
 
 	shim := buildLocalCFSMHeadShim(sessionToken)
+	if strings.TrimSpace(requestedTheme) != "" && strings.TrimSpace(fallbackTheme) != "" {
+		reqJSON, _ := json.Marshal(strings.TrimSpace(requestedTheme))
+		fbJSON, _ := json.Marshal(strings.TrimSpace(fallbackTheme))
+		shim += fmt.Sprintf(`<script>(function(){try{window.parent.postMessage({type:'rh-cfsm-theme-fallback',requestedTheme:%s,fallbackTheme:%s},'*');}catch(_){}})();</script>`, string(reqJSON), string(fbJSON))
+	}
 	if loc := reHeadOpenTag.FindStringIndex(out); loc != nil {
 		out = out[:loc[1]] + "\n" + shim + out[loc[1]:]
 	} else {

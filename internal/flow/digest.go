@@ -9,9 +9,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
+
+	"routehelm/internal/lazyre"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -24,7 +26,7 @@ var knownEffectsOrder = []string{
 	EffectArtifactEmit,
 }
 
-var reEffectLiteral = regexp.MustCompile(`\b(host\.update_facts|host\.update_ip_quality|host\.set_tags|node\.upsert|probe\.verify_heartbeat|artifact\.emit)\b`)
+var reEffectLiteral = lazyre.Regexp{Pattern: `\b(host\.update_facts|host\.update_ip_quality|host\.set_tags|node\.upsert|probe\.verify_heartbeat|artifact\.emit)\b`}
 
 // ComputeCodeDigest computes the pure executable fingerprint:
 // SHA256(canonical flow.yaml executable skeleton + sorted scripts/** + files/**).
@@ -104,6 +106,116 @@ func ComputeCodeDigest(flowDir string) (string, TrustSnapshot, error) {
 	}
 
 	return computeDigestFromParts(spec, skeletonBytes, fileBytes)
+}
+
+// computeCodeDigestAndFiles computes both the executable code digest and the sorted
+// FlowFileEntry listing in a single directory walk and single file read per file,
+// reusing the already-parsed FlowSpec and rawYAML manifest.
+func computeCodeDigestAndFiles(flowDir string, spec FlowSpec, rawYAML []byte) (string, TrustSnapshot, []FlowFileEntry, time.Time, error) {
+	absRoot, err := filepath.Abs(flowDir)
+	if err != nil {
+		return "", TrustSnapshot{}, nil, time.Time{}, err
+	}
+	resolvedRoot := absRoot
+	if eval, eerr := filepath.EvalSymlinks(absRoot); eerr == nil {
+		resolvedRoot = eval
+	}
+	skeletonBytes, err := MarshalCanonicalSkeleton(spec)
+	if err != nil {
+		return "", TrustSnapshot{}, nil, time.Time{}, err
+	}
+
+	fileBytes := make(map[string][]byte)
+	var files []FlowFileEntry
+	var latest time.Time
+	werr := filepath.WalkDir(absRoot, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == absRoot {
+			return nil
+		}
+		rel, rerr := filepath.Rel(absRoot, p)
+		if rerr != nil {
+			return rerr
+		}
+		relSlash := filepath.ToSlash(rel)
+		name := d.Name()
+		if d.IsDir() {
+			if name == undoDirName {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if relSlash == undoDirName || strings.HasPrefix(relSlash, undoDirName+"/") {
+			return nil
+		}
+		// Determine whether this entry sits under or matches a bundle-ignored name
+		// (excluded from codeDigest, matching ComputeCodeDigest).
+		ignoredForDigest := defaultBundleIgnoreNames[name]
+		if !ignoredForDigest {
+			for _, seg := range strings.Split(relSlash, "/") {
+				if defaultBundleIgnoreNames[seg] {
+					ignoredForDigest = true
+					break
+				}
+			}
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			if !ignoredForDigest {
+				eval, eerr := filepath.EvalSymlinks(p)
+				if eerr != nil || !isSubPath(resolvedRoot, eval) {
+					return fmt.Errorf("%w: symlink escape at %q", ErrPathEscape, p)
+				}
+			}
+			// listFlowFiles excludes symlinks from FlowFileEntry listing.
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+		if info.ModTime().After(latest) {
+			latest = info.ModTime()
+		}
+		var data []byte
+		if relSlash == flowManifestFilename {
+			data = rawYAML
+		} else {
+			data, err = os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+		}
+		sum := sha256.Sum256(data)
+		files = append(files, FlowFileEntry{
+			Path:    relSlash,
+			Size:    info.Size(),
+			SHA256:  hex.EncodeToString(sum[:]),
+			ModTime: info.ModTime().UTC().Format(time.RFC3339),
+		})
+		if ignoredForDigest || relSlash == flowManifestFilename {
+			return nil
+		}
+		if _, verr := ValidateSafeRelPath(relSlash); verr != nil {
+			return verr
+		}
+		norm := data
+		if !bytesContainsNUL(norm) && utf8.Valid(norm) {
+			norm = bytes.ReplaceAll(norm, []byte("\r\n"), []byte("\n"))
+		}
+		fileBytes[relSlash] = norm
+		return nil
+	})
+	if werr != nil {
+		return "", TrustSnapshot{}, nil, time.Time{}, werr
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	digest, snap, err := computeDigestFromParts(spec, skeletonBytes, fileBytes)
+	if err != nil {
+		return "", TrustSnapshot{}, nil, time.Time{}, err
+	}
+	return digest, snap, files, latest, nil
 }
 
 func computeDigestFromParts(spec FlowSpec, skeletonBytes []byte, fileBytes map[string][]byte) (string, TrustSnapshot, error) {

@@ -40,6 +40,7 @@ type LogBus struct {
 	vault    *vault.Vault
 	capacity int
 	entries  []LogEntry
+	head     int
 	subs     map[uint64]chan LogEntry
 	nextSub  uint64
 	emitFn   func(event string, data any)
@@ -98,8 +99,8 @@ func (b *LogBus) Publish(category LogCategory, level, source, message string, me
 
 	b.mu.Lock()
 	if len(b.entries) >= b.capacity {
-		copy(b.entries, b.entries[1:])
-		b.entries[len(b.entries)-1] = entry
+		b.entries[b.head] = entry
+		b.head = (b.head + 1) % b.capacity
 	} else {
 		b.entries = append(b.entries, entry)
 	}
@@ -125,8 +126,10 @@ func (b *LogBus) List(category, query string, limit int) []LogEntry {
 	cat := strings.TrimSpace(strings.ToLower(category))
 	q := strings.TrimSpace(strings.ToLower(query))
 
-	filtered := make([]LogEntry, 0, len(b.entries))
-	for _, e := range b.entries {
+	n := len(b.entries)
+	filtered := make([]LogEntry, 0, n)
+	for i := 0; i < n; i++ {
+		e := b.entries[(b.head+i)%n]
 		if cat != "" && cat != "all" && strings.ToLower(string(e.Category)) != cat {
 			continue
 		}
@@ -147,7 +150,9 @@ func (b *LogBus) List(category, query string, limit int) []LogEntry {
 func (b *LogBus) Clear() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	clear(b.entries)
 	b.entries = b.entries[:0]
+	b.head = 0
 }
 
 func (b *LogBus) Subscribe() (<-chan LogEntry, func()) {

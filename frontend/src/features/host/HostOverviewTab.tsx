@@ -37,20 +37,22 @@ import {
   TooltipPopup,
   TooltipTrigger,
 } from '@/components/ui';
+import { HostsApi } from '@/lib/bridge/host';
+import { detectRuntimeMode } from '@/lib/bridge/shared';
 import {
-  HostsApi,
-  detectRuntimeMode,
   getAllAutoTags,
   parseHostAutoTags,
   type AutoTagTone,
-  type HostFacts,
-  type HostRecord,
-  type IPQualityResult,
-  type IPQualityRiskSource,
-  type PhysicalDirectResult,
-  type ProbeSnapshot,
-  type UnlockStatus,
-} from '@/lib/bridge';
+} from '@/lib/host-tags';
+import type {
+  HostFacts,
+  HostRecord,
+  IPQualityResult,
+  IPQualityRiskSource,
+  PhysicalDirectResult,
+  ProbeSnapshot,
+  UnlockStatus,
+} from '@/lib/bridge/types';
 import { formatHostAddress, formatHostPort, isHostKeyMismatchError } from '@/lib/host-format';
 import {
   hasCjk,

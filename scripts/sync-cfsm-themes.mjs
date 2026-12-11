@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,7 @@ const UPSTREAM_PANEL = {
   license: 'MIT',
   licenseUrl:
     'https://raw.githubusercontent.com/huilang-me/CF-Server-Monitor/9e21fa8c9a804bb2332dcc8ef833cab4f23a2c6c/LICENSE',
+  bundled: false,
   description: {
     'zh-CN': '官方内置 CF-Server-Monitor Web 面板（Vue 3 + Chart.js，含完整内置配色与图标资源）。',
     en: 'Official built-in CF-Server-Monitor Web UI (Vue 3 + Chart.js with full bundled flags and OS icons).',
@@ -43,7 +45,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/Tokinx/cf-server-monitor-theme-emerald/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Emerald', 'Earth'],
     description: {
       'zh-CN': '翡翠配色的 CF Server Monitor 主题。',
@@ -81,7 +83,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/volcano-1025/CFSM-Theme-LuminaPlus/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['LuminaPlus', 'Cards', 'Realtime'],
     description: {
       'zh-CN':
@@ -101,7 +103,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/akasls/Horizon-CF-Server-Monitor/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Horizon', 'Flat', 'Clean'],
     description: {
       'zh-CN': '为 CF-Server-Monitor 设计的扁平、简洁、现代且精确的仪表盘主题。',
@@ -119,7 +121,7 @@ const PINNED_THEMES = [
     commit: 'eccf70118eb3fa339e342a5624d582e5fedf6c84',
     license: 'Apache-2.0',
     licenseUrl: 'https://raw.githubusercontent.com/huilang-me/cfsm-junimo/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Junimo', 'Game', 'Stardew Valley'],
     description: {
       'zh-CN': '一款灵感来源于游戏《星露谷物语》的主题。',
@@ -137,7 +139,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/LanHuangJG/cf-server-monitor-theme-shadcn/master/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['shadcn', 'React', 'Cards', 'Realtime'],
     description: {
       'zh-CN':
@@ -156,7 +158,7 @@ const PINNED_THEMES = [
     commit: 'c377ebdd2bcd7db18f0ffe83c6fe6221cd5b451e',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/allury/CFSM-Glassmorphism/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Glassmorphism', 'Earth', 'Charts', 'Realtime'],
     description: {
       'zh-CN':
@@ -176,7 +178,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/finch-xu/CF-Server-Monitor-theme-win2000/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Win2000', 'Retro', 'Classic'],
     description: {
       'zh-CN':
@@ -214,7 +216,7 @@ const PINNED_THEMES = [
     license: 'MIT',
     licenseUrl:
       'https://raw.githubusercontent.com/Vegas7/CFSM-Theme-AnotherLuminaPlus/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['AnotherLuminaPlus', 'Cards', 'Realtime', 'Charts'],
     description: {
       'zh-CN':
@@ -233,7 +235,7 @@ const PINNED_THEMES = [
     commit: '1c90a37edc3dde909a8d5054f5c94f47455e1b8e',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-theme-hahaha/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Handwritten', 'Paper', 'Earth', 'Realtime'],
     description: {
       'zh-CN':
@@ -252,7 +254,7 @@ const PINNED_THEMES = [
     commit: 'cab34ee94adbae5b4c6901890895f2c3c2ef992c',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/huilang-me/CFSM-CRT/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['Terminal', 'Monospace', 'Retro', 'Realtime'],
     description: {
       'zh-CN':
@@ -270,7 +272,7 @@ const PINNED_THEMES = [
     commit: '8504b066f18d9a61bdbef3966d3d1dfab7121fd6',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/ayingQAQ/cf-monitor-ascii-pond/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['ASCII', 'Koi', 'Paper', 'Realtime'],
     description: {
       'zh-CN': '字符锦鲤与纸面监控主题，支持游鱼背景、水庭布局、深浅配色、实时数据和合并线路延迟。',
@@ -288,7 +290,7 @@ const PINNED_THEMES = [
     commit: '3595a050aa32b50f0c99894dc65078bcc7ac658f',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/G1oow/CFSM-Theme-LuminaLite/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['LuminaLite', 'Cards', 'Charts', 'Realtime'],
     description: {
       'zh-CN':
@@ -363,7 +365,7 @@ const PINNED_THEMES = [
     commit: '49fd47e1cf0438eaf3937171fafd604bc4ee0045',
     license: 'MIT',
     licenseUrl: 'https://raw.githubusercontent.com/Sa3ura/cfsm-theme-glyphscape/main/LICENSE',
-    bundled: true,
+    bundled: false,
     tags: ['ASCII', 'Koi', 'Globe', 'Realtime'],
     description: {
       'zh-CN':
@@ -395,8 +397,16 @@ const IGNORED_ROOT_FILES = new Set([
   'preview.svg',
 ]);
 
-const SHARED_DIRS = ['static', 'flags', 'os-icons', 'files', 'mikus'];
+// Shared static assets kept offline for bundled `sao` and dynamically downloaded themes.
+// Large optional official-panel assets (`static/`, `files/`, `mikus/`) are downloaded on demand.
+const SHARED_DIRS = ['flags', 'os-icons'];
 const SHARED_ROOT_FILES = ['favicon.ico', 'favicon.png', 'manifest.json'];
+const BUNDLED_THEME_ID_SET = new Set([
+  ...(UPSTREAM_PANEL.bundled ? [UPSTREAM_PANEL.id] : []),
+  ...PINNED_THEMES.filter((t) => t.bundled).map((t) => t.id),
+]);
+const BUNDLED_SHARED_DIR_SET = new Set(SHARED_DIRS);
+const BUNDLED_SHARED_ROOT_SET = new Set(SHARED_ROOT_FILES);
 
 function parseArgs(argv) {
   let workDir = path.join(os.tmpdir(), 'routehelm-cfsm-sync');
@@ -490,36 +500,398 @@ function collectFiles(rootDir, predicate = () => true) {
   return out;
 }
 
+const UNREFERENCED_BUNDLE_PATHS = new Set([
+  'themes/luminalite/assets/index-BoRBfEax.js',
+  'themes/horizon/docs/preview.png',
+  'themes/horizon/docs/preview.svg',
+]);
+
+const RHP2_MAGIC = 'RHP2';
+const RHP2_CODEC_RAW = 0;
+const RHP2_CODEC_LZMA1 = 1;
+const RHP2_CODEC_GZIP = 2;
+const RHP2_LZMA1_DICT_MAX = 3 * 1024 * 1024;
+const RHP2_BINARY_EXTS = new Set([
+  '.woff2',
+  '.woff',
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.avif',
+  '.gif',
+  '.mp3',
+  '.ogg',
+  '.wav',
+  '.wasm',
+]);
+
 function isRuntimeThemeFile(rel, baseName) {
   const lowerRel = rel.toLowerCase();
   const lowerBase = baseName.toLowerCase();
   if (lowerBase === '.ds_store' || lowerBase === 'thumbs.db') return false;
   if (!lowerRel.includes('/') && IGNORED_ROOT_FILES.has(lowerBase)) return false;
+  if (lowerRel.startsWith('docs/preview.')) return false;
   if (lowerRel.endsWith('.py') || lowerRel.endsWith('.sh') || lowerRel.endsWith('.ps1')) {
     return false;
   }
   return true;
 }
 
-function encodeRHPKGzip(entries) {
-  const sorted = [...entries].sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
-  const seen = new Set();
-  const parts = [Buffer.from('RHPK', 'ascii')];
+function fileExtLower(rel) {
+  const idx = rel.lastIndexOf('.');
+  return idx >= 0 ? rel.slice(idx).toLowerCase() : '';
+}
+
+function groupForEntryPath(rel) {
+  const parts = rel.split('/');
+  if (parts[0] === 'themes' && parts.length >= 2) {
+    return `themes/${parts[1]}`;
+  }
+  if (parts[0] === 'shared') {
+    return parts.length > 2 ? `shared/${parts[1]}` : 'shared/_root';
+  }
+  return parts[0] || '_root';
+}
+
+function compressBatchLZMA1(buffers) {
+  if (buffers.length === 0) return [];
+  const maxBuffer = 128 * 1024 * 1024;
+
+  // Prefer batched Python stdlib lzma with ThreadPoolExecutor for fast parallel compression.
+  const pyCode = [
+    'import concurrent.futures, lzma, struct, sys',
+    `DICT_MAX = ${RHP2_LZMA1_DICT_MAX}`,
+    'data = sys.stdin.buffer.read()',
+    'pos = 0',
+    'count = struct.unpack_from(">I", data, pos)[0]; pos += 4',
+    'items = []',
+    'for _ in range(count):',
+    '    n = struct.unpack_from(">I", data, pos)[0]; pos += 4',
+    '    items.append(data[pos:pos+n]); pos += n',
+    'def comp(b):',
+    '    if not b: return b""',
+    '    d = max(4096, min(DICT_MAX, len(b)))',
+    '    return lzma.compress(b, format=lzma.FORMAT_ALONE, filters=[{"id": lzma.FILTER_LZMA1, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": d}])',
+    'with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:',
+    '    out = list(ex.map(comp, items))',
+    'res = [struct.pack(">I", len(out))]',
+    'for b in out:',
+    '    res.append(struct.pack(">I", len(b)))',
+    '    res.append(b)',
+    'sys.stdout.buffer.write(b"".join(res))',
+  ].join('\n');
+
+  const reqParts = [Buffer.allocUnsafe(4)];
+  reqParts[0].writeUInt32BE(buffers.length, 0);
+  for (const buf of buffers) {
+    const lenBuf = Buffer.allocUnsafe(4);
+    lenBuf.writeUInt32BE(buf.length, 0);
+    reqParts.push(lenBuf, buf);
+  }
+  const reqPayload = Buffer.concat(reqParts);
+
+  for (const py of ['python3', 'python']) {
+    const res = spawnSync(py, ['-c', pyCode], { input: reqPayload, maxBuffer });
+    if (res.status === 0 && Buffer.isBuffer(res.stdout) && res.stdout.length >= 4) {
+      const outBuf = res.stdout;
+      let pos = 0;
+      const count = outBuf.readUInt32BE(pos);
+      pos += 4;
+      if (count === buffers.length) {
+        const results = [];
+        let ok = true;
+        for (let i = 0; i < count; i++) {
+          if (pos + 4 > outBuf.length) {
+            ok = false;
+            break;
+          }
+          const n = outBuf.readUInt32BE(pos);
+          pos += 4;
+          if (pos + n > outBuf.length) {
+            ok = false;
+            break;
+          }
+          results.push(outBuf.subarray(pos, pos + n));
+          pos += n;
+        }
+        if (ok && pos === outBuf.length) {
+          return results;
+        }
+      }
+    }
+  }
+
+  // Fallback: xz CLI per chunk.
+  const xzBins =
+    process.platform === 'win32'
+      ? ['xz', 'C:\\Program Files\\Git\\usr\\bin\\xz.exe']
+      : ['xz'];
+  for (const bin of xzBins) {
+    const probe = spawnSync(bin, ['--version'], { stdio: 'ignore' });
+    if (probe.status !== 0) continue;
+    const results = [];
+    let ok = true;
+    for (const buf of buffers) {
+      if (buf.length === 0) {
+        results.push(Buffer.alloc(0));
+        continue;
+      }
+      const d = Math.max(4096, Math.min(RHP2_LZMA1_DICT_MAX, buf.length));
+      const res = spawnSync(
+        bin,
+        ['--format=lzma', `--lzma1=preset=9e,dict=${d}`, '-c'],
+        { input: buf, maxBuffer },
+      );
+      if (res.status !== 0 || !Buffer.isBuffer(res.stdout) || res.stdout.length < 13) {
+        ok = false;
+        break;
+      }
+      results.push(res.stdout);
+    }
+    if (ok) return results;
+  }
+
+  return null;
+}
+
+function encodeRHP2(entries) {
+  const filtered = entries.filter((e) => !UNREFERENCED_BUNDLE_PATHS.has(e.rel));
+  const sorted = [...filtered].sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const seenPaths = new Set();
+  const blobsByHash = new Map();
+
+  let totalRawBytes = 0;
   for (const e of sorted) {
-    if (seen.has(e.rel)) {
+    if (seenPaths.has(e.rel)) {
       throw new Error(`Duplicate archive entry: ${e.rel}`);
     }
-    seen.add(e.rel);
-    const nameBuf = Buffer.from(e.rel, 'utf8');
-    const nameLen = Buffer.allocUnsafe(4);
-    nameLen.writeUInt32BE(nameBuf.length, 0);
-    const dataLen = Buffer.allocUnsafe(4);
-    dataLen.writeUInt32BE(e.data.length, 0);
-    parts.push(nameLen, nameBuf, dataLen, e.data);
+    seenPaths.add(e.rel);
+    totalRawBytes += e.data.length;
+    const hash = crypto.createHash('sha256').update(e.data).digest('hex');
+    let rec = blobsByHash.get(hash);
+    if (!rec) {
+      rec = { hash, data: e.data, paths: [] };
+      blobsByHash.set(hash, rec);
+    }
+    rec.paths.push(e.rel);
   }
-  const raw = Buffer.concat(parts);
-  const gz = zlib.gzipSync(raw, { level: 9 });
-  return { rawBytes: raw.length, gz };
+
+  // Build logical chunks: independent binary assets get own chunks; compressible blobs
+  // are grouped by theme/shared-subdir (or "common" when referenced across >1 group).
+  const chunkPlans = []; // { key, isBinary, blobs: [{ hash, data, paths }] }
+  const groupMap = new Map();
+
+  for (const rec of blobsByHash.values()) {
+    const canonical = rec.paths[0];
+    if (RHP2_BINARY_EXTS.has(fileExtLower(canonical))) {
+      chunkPlans.push({ key: `bin:${canonical}`, isBinary: true, blobs: [rec] });
+      continue;
+    }
+    const groups = new Set(rec.paths.map(groupForEntryPath));
+    const groupKey = groups.size > 1 ? 'common' : [...groups][0];
+    let list = groupMap.get(groupKey);
+    if (!list) {
+      list = [];
+      groupMap.set(groupKey, list);
+    }
+    list.push(rec);
+  }
+
+  for (const groupKey of [...groupMap.keys()].sort()) {
+    const list = groupMap.get(groupKey);
+    list.sort((a, b) => {
+      const ea = fileExtLower(a.paths[0]);
+      const eb = fileExtLower(b.paths[0]);
+      if (ea !== eb) return ea < eb ? -1 : 1;
+      return a.paths[0] < b.paths[0] ? -1 : a.paths[0] > b.paths[0] ? 1 : 0;
+    });
+    chunkPlans.push({ key: `grp:${groupKey}`, isBinary: false, blobs: list });
+  }
+
+  chunkPlans.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+
+  const rawChunks = [];
+  const blobLocation = new Map(); // hash -> { chunkIdx, blobOffset, blobLen }
+  for (let chunkIdx = 0; chunkIdx < chunkPlans.length; chunkIdx++) {
+    const plan = chunkPlans[chunkIdx];
+    const parts = [];
+    let off = 0;
+    for (const rec of plan.blobs) {
+      blobLocation.set(rec.hash, {
+        chunkIdx,
+        blobOffset: off,
+        blobLen: rec.data.length,
+      });
+      parts.push(rec.data);
+      off += rec.data.length;
+    }
+    rawChunks.push(Buffer.concat(parts));
+  }
+
+  const lzmaResults = compressBatchLZMA1(rawChunks);
+  const encodedChunks = rawChunks.map((raw, idx) => {
+    const plan = chunkPlans[idx];
+    const minSavings = plan.isBinary ? 1024 : 1;
+    if (lzmaResults && lzmaResults[idx].length > 0 && lzmaResults[idx].length + minSavings < raw.length) {
+      return { codec: RHP2_CODEC_LZMA1, rawLen: raw.length, payload: lzmaResults[idx] };
+    }
+    if (!lzmaResults) {
+      const gz = zlib.gzipSync(raw, { level: 9 });
+      if (gz.length + minSavings < raw.length) {
+        return { codec: RHP2_CODEC_GZIP, rawLen: raw.length, payload: gz };
+      }
+    }
+    return { codec: RHP2_CODEC_RAW, rawLen: raw.length, payload: raw };
+  });
+
+  // Assemble entry table records (sorted by path).
+  const entryRecords = sorted.map((e) => {
+    const hash = crypto.createHash('sha256').update(e.data).digest('hex');
+    const loc = blobLocation.get(hash);
+    return {
+      pathBuf: Buffer.from(e.rel, 'utf8'),
+      chunkIdx: loc.chunkIdx,
+      blobOffset: loc.blobOffset,
+      blobLen: loc.blobLen,
+    };
+  });
+
+  const headerSize = 12;
+  const chunkTableSize = encodedChunks.length * 13;
+  let entryTableSize = 0;
+  for (const rec of entryRecords) {
+    entryTableSize += 2 + rec.pathBuf.length + 12;
+  }
+
+  let dataOffset = headerSize + chunkTableSize + entryTableSize;
+  const outParts = [];
+
+  const hdr = Buffer.allocUnsafe(headerSize);
+  hdr.write(RHP2_MAGIC, 0, 'ascii');
+  hdr.writeUInt32BE(encodedChunks.length, 4);
+  hdr.writeUInt32BE(entryRecords.length, 8);
+  outParts.push(hdr);
+
+  const chunkTable = Buffer.allocUnsafe(chunkTableSize);
+  let ctPos = 0;
+  for (const ch of encodedChunks) {
+    chunkTable.writeUInt8(ch.codec, ctPos);
+    chunkTable.writeUInt32BE(dataOffset, ctPos + 1);
+    chunkTable.writeUInt32BE(ch.payload.length, ctPos + 5);
+    chunkTable.writeUInt32BE(ch.rawLen, ctPos + 9);
+    ctPos += 13;
+    dataOffset += ch.payload.length;
+  }
+  outParts.push(chunkTable);
+
+  const entryTable = Buffer.allocUnsafe(entryTableSize);
+  let etPos = 0;
+  for (const rec of entryRecords) {
+    entryTable.writeUInt16BE(rec.pathBuf.length, etPos);
+    etPos += 2;
+    rec.pathBuf.copy(entryTable, etPos);
+    etPos += rec.pathBuf.length;
+    entryTable.writeUInt32BE(rec.chunkIdx, etPos);
+    entryTable.writeUInt32BE(rec.blobOffset, etPos + 4);
+    entryTable.writeUInt32BE(rec.blobLen, etPos + 8);
+    etPos += 12;
+  }
+  outParts.push(entryTable);
+
+  for (const ch of encodedChunks) {
+    outParts.push(ch.payload);
+  }
+
+  const packed = Buffer.concat(outParts);
+  return {
+    rawBytes: totalRawBytes,
+    uniqueBlobs: blobsByHash.size,
+    chunkCount: encodedChunks.length,
+    entryCount: entryRecords.length,
+    packed,
+  };
+}
+
+function decodeRHPArchive(buf) {
+  const entries = [];
+  if (buf.length >= 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    const data = zlib.gunzipSync(buf);
+    if (data.length < 4 || data.subarray(0, 4).toString('ascii') !== 'RHPK') {
+      throw new Error('Invalid legacy RHPK header');
+    }
+    let pos = 4;
+    while (pos < data.length) {
+      const nameLen = data.readUInt32BE(pos);
+      pos += 4;
+      const rel = data.subarray(pos, pos + nameLen).toString('utf8');
+      pos += nameLen;
+      const bodyLen = data.readUInt32BE(pos);
+      pos += 4;
+      const body = Buffer.from(data.subarray(pos, pos + bodyLen));
+      pos += bodyLen;
+      entries.push({ rel, data: body });
+    }
+    return entries;
+  }
+  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === RHP2_MAGIC) {
+    const chunkCount = buf.readUInt32BE(4);
+    const entryCount = buf.readUInt32BE(8);
+    let pos = 12;
+    const chunks = [];
+    for (let i = 0; i < chunkCount; i++) {
+      chunks.push({
+        codec: buf.readUInt8(pos),
+        dataOffset: buf.readUInt32BE(pos + 1),
+        compLen: buf.readUInt32BE(pos + 5),
+        rawLen: buf.readUInt32BE(pos + 9),
+      });
+      pos += 13;
+    }
+    const rawEntries = [];
+    for (let i = 0; i < entryCount; i++) {
+      const pathLen = buf.readUInt16BE(pos);
+      pos += 2;
+      const rel = buf.subarray(pos, pos + pathLen).toString('utf8');
+      pos += pathLen;
+      const chunkIdx = buf.readUInt32BE(pos);
+      const blobOffset = buf.readUInt32BE(pos + 4);
+      const blobLen = buf.readUInt32BE(pos + 8);
+      pos += 12;
+      rawEntries.push({ rel, chunkIdx, blobOffset, blobLen });
+    }
+    const decodedChunks = chunks.map((ch) => {
+      const slice = buf.subarray(ch.dataOffset, ch.dataOffset + ch.compLen);
+      if (ch.codec === RHP2_CODEC_RAW) return slice;
+      if (ch.codec === RHP2_CODEC_GZIP) return zlib.gunzipSync(slice);
+      if (ch.codec === RHP2_CODEC_LZMA1) {
+        for (const py of ['python3', 'python']) {
+          const res = spawnSync(
+            py,
+            ['-c', 'import lzma,sys;sys.stdout.buffer.write(lzma.decompress(sys.stdin.buffer.read(),format=lzma.FORMAT_ALONE))'],
+            { input: slice, maxBuffer: 64 * 1024 * 1024 },
+          );
+          if (res.status === 0 && Buffer.isBuffer(res.stdout)) return res.stdout;
+        }
+        const xzRes = spawnSync('xz', ['--format=lzma', '-dc'], {
+          input: slice,
+          maxBuffer: 64 * 1024 * 1024,
+        });
+        if (xzRes.status === 0 && Buffer.isBuffer(xzRes.stdout)) return xzRes.stdout;
+        throw new Error('Failed to decompress LZMA1 chunk');
+      }
+      throw new Error(`Unsupported RHP2 codec: ${ch.codec}`);
+    });
+    for (const e of rawEntries) {
+      const chBuf = decodedChunks[e.chunkIdx];
+      entries.push({
+        rel: e.rel,
+        data: Buffer.from(chBuf.subarray(e.blobOffset, e.blobOffset + e.blobLen)),
+      });
+    }
+    return entries;
+  }
+  throw new Error('Unrecognized CFSM archive format');
 }
 
 function runNpm(args, cwd, env) {
@@ -555,7 +927,7 @@ async function main() {
 
   const storeById = await fetchStoreOverlay();
 
-  console.log(`[1/4] Fetching & building ${UPSTREAM_PANEL.repo}@${UPSTREAM_PANEL.commit.slice(0, 12)}...`);
+  console.log(`[1/4] Fetching shared assets from ${UPSTREAM_PANEL.repo}@${UPSTREAM_PANEL.commit.slice(0, 12)}...`);
   const panelStageDir = path.join(workDir, 'panel-src');
   let panelRoot = '';
   if (!forceRebuild && fs.existsSync(panelStageDir)) {
@@ -564,7 +936,7 @@ async function main() {
       .filter((ent) => ent.isDirectory());
     if (existing.length > 0) {
       const cand = path.join(panelStageDir, existing[0].name);
-      if (fs.existsSync(path.join(cand, 'dist', 'dashboard.html'))) {
+      if (fs.existsSync(path.join(cand, 'public', 'flags'))) {
         panelRoot = cand;
       }
     }
@@ -576,14 +948,6 @@ async function main() {
       panelStageDir,
       path.join(tarCacheDir, `panel-${UPSTREAM_PANEL.commit}.tar.gz`),
     );
-    const npmEnv = {
-      ...process.env,
-      npm_config_cache: npmCacheDir,
-      NPM_CONFIG_CACHE: npmCacheDir,
-      CI: 'true',
-    };
-    runNpm(['ci', '--no-audit', '--no-fund'], panelRoot, npmEnv);
-    runNpm(['run', 'build:frontend'], panelRoot, npmEnv);
   }
 
   const versionJson = JSON.parse(fs.readFileSync(path.join(panelRoot, 'version.json'), 'utf8'));
@@ -593,24 +957,11 @@ async function main() {
     .replace(/\r\n/g, '\n')
     .trim();
 
-  const panelDistDir = path.join(panelRoot, 'dist');
-  const dashboardHtmlPath = path.join(panelDistDir, 'dashboard.html');
-  if (!fs.existsSync(dashboardHtmlPath)) {
-    throw new Error('Official panel build did not produce dist/dashboard.html');
-  }
-  const dashboardHtmlBytes = fs.readFileSync(dashboardHtmlPath);
-
+  const panelPublicDir = path.join(panelRoot, 'public');
   const archiveEntries = [];
-  archiveEntries.push({
-    rel: 'themes/official-default/index.html',
-    data: dashboardHtmlBytes,
-  });
-
-  let officialFileCount = 1;
-  let officialRawBytes = dashboardHtmlBytes.length;
 
   for (const dirName of SHARED_DIRS) {
-    const dirPath = path.join(panelDistDir, dirName);
+    const dirPath = path.join(panelPublicDir, dirName);
     if (!fs.existsSync(dirPath)) continue;
     const files = collectFiles(dirPath);
     for (const f of files) {
@@ -618,15 +969,11 @@ async function main() {
         rel: `shared/${dirName}/${f.rel}`,
         data: f.data,
       });
-      if (dirName === 'static') {
-        officialFileCount += 1;
-        officialRawBytes += f.data.length;
-      }
     }
   }
 
   for (const rootFile of SHARED_ROOT_FILES) {
-    const full = path.join(panelDistDir, rootFile);
+    const full = path.join(panelPublicDir, rootFile);
     if (!fs.existsSync(full)) continue;
     archiveEntries.push({
       rel: `shared/${rootFile}`,
@@ -645,18 +992,18 @@ async function main() {
       branch: UPSTREAM_PANEL.branch,
       commit: UPSTREAM_PANEL.commit,
       license: UPSTREAM_PANEL.license,
-      bundled: true,
+      bundled: false,
       official: true,
       themeUrl: '',
       previewUrl: '',
-      fileCount: officialFileCount,
-      rawBytes: officialRawBytes,
+      fileCount: 0,
+      rawBytes: 0,
     },
   ];
 
   const notices = [
     {
-      name: 'CF-Server-Monitor (Official Default)',
+      name: 'CF-Server-Monitor (Shared Flags & OS Icons)',
       repo: `https://github.com/${UPSTREAM_PANEL.repo}`,
       commit: UPSTREAM_PANEL.commit,
       license: UPSTREAM_PANEL.license,
@@ -685,7 +1032,7 @@ async function main() {
         repo: theme.repo,
         branch: theme.branch,
         commit: theme.commit,
-        license: '',
+        license: theme.license || '',
         bundled: false,
         official: false,
         themeUrl,
@@ -703,7 +1050,9 @@ async function main() {
       path.join(tarCacheDir, `theme-${theme.id}-${theme.commit}.tar.gz`),
     );
 
-    const files = collectFiles(themeRoot, isRuntimeThemeFile);
+    const files = collectFiles(themeRoot, isRuntimeThemeFile).filter(
+      (f) => !UNREFERENCED_BUNDLE_PATHS.has(`themes/${theme.id}/${f.rel}`),
+    );
     if (!files.some((f) => f.rel === 'index.html')) {
       throw new Error(`Theme ${theme.id} (${theme.repo}@${theme.commit}) is missing index.html`);
     }
@@ -763,11 +1112,11 @@ async function main() {
     );
   }
 
-  console.log(`[3/4] Encoding RHPK archive (${archiveEntries.length} total entries)...`);
-  const { rawBytes: totalPackRaw, gz } = encodeRHPKGzip(archiveEntries);
+  console.log(`[3/4] Encoding RHP2 content-addressed LZMA1 archive (${archiveEntries.length} total entries)...`);
+  const { rawBytes: totalPackRaw, uniqueBlobs, chunkCount, entryCount, packed } = encodeRHP2(archiveEntries);
 
   fs.mkdirSync(outDir, { recursive: true });
-  fs.writeFileSync(path.join(outDir, 'cfsm_bundle.rhpack.gz'), gz);
+  fs.writeFileSync(path.join(outDir, 'cfsm_bundle.rhpack.gz'), packed);
 
   const manifest = {
     schema: 1,
@@ -811,12 +1160,103 @@ async function main() {
   const onDemandCount = manifestThemes.filter((t) => !t.bundled).length;
   console.log(
     `[4/4] Done! ${manifestThemes.length} themes (${bundledCount} bundled, ${onDemandCount} on-demand), ` +
-      `${archiveEntries.length} files, ${(totalPackRaw / (1024 * 1024)).toFixed(2)} MB raw -> ` +
-      `${(gz.length / (1024 * 1024)).toFixed(2)} MB gz`,
+      `${entryCount} files (${uniqueBlobs} unique blobs, ${chunkCount} chunks), ${(totalPackRaw / (1024 * 1024)).toFixed(2)} MB raw -> ` +
+      `${(packed.length / (1024 * 1024)).toFixed(2)} MB RHP2`,
   );
 }
 
-main().catch((err) => {
+function isIncludedInSlimBundle(rel) {
+  if (UNREFERENCED_BUNDLE_PATHS.has(rel)) return false;
+  if (rel.startsWith('themes/')) {
+    const themeId = rel.split('/')[1];
+    return BUNDLED_THEME_ID_SET.has(themeId);
+  }
+  if (rel.startsWith('shared/')) {
+    const parts = rel.split('/');
+    if (parts.length === 2) {
+      return BUNDLED_SHARED_ROOT_SET.has(parts[1]);
+    }
+    return BUNDLED_SHARED_DIR_SET.has(parts[1]);
+  }
+  return false;
+}
+
+function repackExistingBundle() {
+  const bundlePath = path.join(outDir, 'cfsm_bundle.rhpack.gz');
+  const manifestPath = path.join(outDir, 'manifest.json');
+  const noticesPath = path.join(outDir, 'THIRD_PARTY_NOTICES.txt');
+  const prevBuf = fs.readFileSync(bundlePath);
+  const entries = decodeRHPArchive(prevBuf);
+  const filtered = entries.filter((e) => isIncludedInSlimBundle(e.rel));
+  const dropped = entries.length - filtered.length;
+  const { rawBytes, uniqueBlobs, chunkCount, entryCount, packed } = encodeRHP2(filtered);
+
+  fs.writeFileSync(bundlePath, packed);
+
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const statsByTheme = new Map();
+    for (const e of filtered) {
+      if (e.rel.startsWith('themes/')) {
+        const themeId = e.rel.split('/')[1];
+        const cur = statsByTheme.get(themeId) || { fileCount: 0, rawBytes: 0 };
+        cur.fileCount += 1;
+        cur.rawBytes += e.data.length;
+        statsByTheme.set(themeId, cur);
+      }
+    }
+
+    for (const t of manifest.themes || []) {
+      const keepBundled = BUNDLED_THEME_ID_SET.has(t.id);
+      t.bundled = keepBundled;
+      if (!keepBundled) {
+        t.fileCount = 0;
+        t.rawBytes = 0;
+        continue;
+      }
+      const st = statsByTheme.get(t.id);
+      if (st) {
+        t.fileCount = st.fileCount;
+        t.rawBytes = st.rawBytes;
+      }
+    }
+    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  }
+
+  if (fs.existsSync(noticesPath)) {
+    const keepRepos = new Set([
+      `https://github.com/${UPSTREAM_PANEL.repo}`,
+      ...PINNED_THEMES.filter((t) => t.bundled).map((t) => `https://github.com/${t.repo}`),
+    ]);
+    const rawNotices = fs.readFileSync(noticesPath, 'utf8').replace(/\r\n/g, '\n');
+    const sep = '--------------------------------------------------------------------------------\n';
+    const firstSep = rawNotices.indexOf(sep);
+    if (firstSep > 0) {
+      const header = rawNotices.slice(0, firstSep);
+      const rest = rawNotices.slice(firstSep);
+      const sectionRe =
+        /--------------------------------------------------------------------------------\nComponent:[^\n]+\nSource:\s+([^\n]+)\nCommit:[^\n]+\nLicense:[^\n]+\n--------------------------------------------------------------------------------\n[\s\S]*?(?=\n--------------------------------------------------------------------------------\nComponent:|\s*$)/g;
+      const keptSections = [];
+      for (const m of rest.matchAll(sectionRe)) {
+        const src = String(m[1] || '').trim();
+        if (keepRepos.has(src)) {
+          keptSections.push(m[0].trimEnd());
+        }
+      }
+      if (keptSections.length > 0) {
+        fs.writeFileSync(noticesPath, `${header}${keptSections.join('\n\n')}\n`, 'utf8');
+      }
+    }
+  }
+
+  console.log(
+    `[repack] ${prevBuf.length} B -> ${packed.length} B (${entryCount} files, ${dropped} dropped, ` +
+      `${uniqueBlobs} unique blobs, ${chunkCount} chunks, ${rawBytes} B raw)`,
+  );
+}
+
+const entryFn = process.argv.includes('--repack') ? () => Promise.resolve(repackExistingBundle()) : main;
+entryFn().catch((err) => {
   console.error(err);
   process.exit(1);
 });

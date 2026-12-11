@@ -5,12 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
+
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/probe"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
@@ -934,7 +935,7 @@ func (r *CapabilityRegistry) updateHostFallback(ctx context.Context, in UpdateHo
 	}, nil
 }
 
-var reAgentHostSlug = regexp.MustCompile(`[^a-z0-9-]+`)
+var reAgentHostSlug = lazyre.Regexp{Pattern: `[^a-z0-9-]+`}
 
 func (r *CapabilityRegistry) createHostFallback(ctx context.Context, in CreateHostInput) (CreateHostOutput, error) {
 	if r.store == nil || r.vault == nil {

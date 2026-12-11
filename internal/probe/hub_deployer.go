@@ -11,12 +11,13 @@ import (
 	"net/http"
 	"net/textproto"
 	"net/url"
-	"regexp"
+
 	"strings"
 	"sync/atomic"
 	"time"
 
 	"routehelm/internal/config"
+	"routehelm/internal/lazyre"
 	"routehelm/internal/netsec"
 	"routehelm/internal/ssh"
 	"routehelm/internal/store"
@@ -29,8 +30,8 @@ const (
 )
 
 var (
-	reCFWorkerSlug = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
-	reSafeHostAddr = regexp.MustCompile(`^[a-zA-Z0-9.\[\]:-]+$`)
+	reCFWorkerSlug = lazyre.Regexp{Pattern: `^[a-z0-9][a-z0-9-]{0,62}$`}
+	reSafeHostAddr = lazyre.Regexp{Pattern: `^[a-zA-Z0-9.\[\]:-]+$`}
 	allowLoopHub   atomic.Bool
 )
 

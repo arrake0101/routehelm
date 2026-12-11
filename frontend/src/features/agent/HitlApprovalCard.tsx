@@ -21,7 +21,7 @@ import {
   XIcon,
 } from 'lucide-react';
 import type * as React from 'react';
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Badge,
@@ -38,35 +38,29 @@ import {
 } from '@/components/ui';
 import { formatEscalationReasonLabel } from '@/features/flow/flowUtils';
 import type {
-  AgentRiskTier,
   MultiHostExecMode,
   MultiHostFailPolicy,
   MultiHostHostStatus,
   UIMessagePart,
 } from '@/lib/agent-types';
 import { isAsciiOnly, resolveEffectiveLocale, stripCjkInMono, translate } from '@/lib/i18n';
+import {
+  AgentHitlActionContext,
+  formatCommandPreview,
+  normalizeHitlTitle,
+  resolveHitlHostLabels,
+  type AgentHitlActionContextValue,
+  type HitlRiskTier,
+} from './agentCardShared';
 
-export type HitlRiskTier = AgentRiskTier;
-
-export interface AgentHitlActionContextValue {
-  onApproveWithScope?: (
-    approvalId: string,
-    editedCommand?: string,
-    grantSessionHost?: boolean,
-  ) => Promise<void>;
-}
-
-export const AgentHitlActionContext = createContext<AgentHitlActionContextValue>({});
-
-const RUN_SSH_COUNT_SUMMARY_RE =
-  /^Run SSH command on\s+(\d+)\s+hosts?(?:\(s\))?(?:\s*\([^)]*\))?(?:\s*:[\s\S]*)?$/i;
-const RUN_SSH_HOST_SUMMARY_RE =
-  /^(?:Run\s+)?SSH command(?:\s+on\s+(?!\d+\s+hosts?(?:\(s\))?\b)([^:\n]+?))?(?:\s*:[\s\S]*)?$/i;
-const MULTIHOST_CMD_SUMMARY_RE = /^Multi-host(?:\s+SSH)?\s+command\b[\s\S]*$/i;
-const SFTP_WRITE_SUMMARY_RE = /^(?:Write remote file|SFTP write)\b/i;
-const SFTP_WRITE_ON_LABEL_RE = /^Write remote file on\s+([^(\n]+?)(?:\s*\(|$)/i;
-const SFTP_WRITE_COLON_HOST_RE = /^Write remote file\s+(?!on\s+)([^:\n]+?):(?=\s*\/|\S)/i;
-const SFTP_WRITE_ON_HOST_RE = /^SFTP write\s+\S+\s+on\s+([^\s(]+)/i;
+export {
+  AgentHitlActionContext,
+  formatCommandPreview,
+  normalizeHitlTitle,
+  resolveHitlHostLabels,
+  type AgentHitlActionContextValue,
+  type HitlRiskTier,
+};
 
 const L2_RISK_REASON_KEYS: Record<string, string> = {
   sensitive_credential_path: 'core.agent.hitl.l2Reason.sensitiveCredentialPath',
@@ -95,232 +89,6 @@ function tFallback(locale: string, key: string, zhFallback: string, enFallback: 
   const resolved = translate(locale, key);
   if (resolved !== key) return resolved;
   return resolveEffectiveLocale(locale).toLowerCase().startsWith('zh') ? zhFallback : enFallback;
-}
-
-export function formatCommandPreview(cmd: string): string {
-  const trimmed = cmd.trim();
-  if (!trimmed || trimmed.length <= 120 || trimmed.includes('\n')) {
-    return trimmed;
-  }
-
-  const lines: string[] = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-  let escaped = false;
-  let parenDepth = 0;
-  let braceDepth = 0;
-
-  for (let i = 0; i < trimmed.length; i += 1) {
-    const ch = trimmed[i];
-
-    if (escaped) {
-      current += ch;
-      escaped = false;
-      continue;
-    }
-
-    if (inSingle) {
-      current += ch;
-      if (ch === "'") inSingle = false;
-      continue;
-    }
-
-    if (ch === '\\') {
-      current += ch;
-      escaped = true;
-      continue;
-    }
-
-    if (inDouble) {
-      current += ch;
-      if (ch === '"') inDouble = false;
-      continue;
-    }
-
-    if (ch === "'") {
-      inSingle = true;
-      current += ch;
-      continue;
-    }
-
-    if (ch === '"') {
-      inDouble = true;
-      current += ch;
-      continue;
-    }
-
-    if (ch === '(') {
-      parenDepth += 1;
-      current += ch;
-      continue;
-    }
-
-    if (ch === ')') {
-      parenDepth = Math.max(0, parenDepth - 1);
-      current += ch;
-      continue;
-    }
-
-    if (ch === '{') {
-      braceDepth += 1;
-      current += ch;
-      continue;
-    }
-
-    if (ch === '}') {
-      braceDepth = Math.max(0, braceDepth - 1);
-      current += ch;
-      continue;
-    }
-
-    if (parenDepth === 0 && braceDepth === 0) {
-      const next = trimmed[i + 1];
-      const prev = i > 0 ? trimmed[i - 1] : '';
-      if (ch === ';' && next !== ';' && prev !== ';' && next !== '&') {
-        const seg = current.trimEnd();
-        if (seg) lines.push(`${seg};`);
-        current = '';
-        while (i + 1 < trimmed.length && (trimmed[i + 1] === ' ' || trimmed[i + 1] === '\t')) {
-          i += 1;
-        }
-        continue;
-      }
-
-      if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
-        const op = ch + next;
-        const seg = current.trimEnd();
-        if (seg) lines.push(seg);
-        current = `  ${op} `;
-        i += 1;
-        while (i + 1 < trimmed.length && (trimmed[i + 1] === ' ' || trimmed[i + 1] === '\t')) {
-          i += 1;
-        }
-        continue;
-      }
-    }
-
-    current += ch;
-  }
-
-  const tail = current.trimEnd();
-  if (tail) lines.push(tail);
-  return lines.length > 1 ? lines.join('\n') : trimmed;
-}
-
-export function resolveHitlHostLabels(part: UIMessagePart): string[] {
-  if (part.matrix && part.matrix.length > 0) {
-    return part.matrix.map((r) => (r.hostName || r.hostId || '').trim()).filter(Boolean);
-  }
-  if (part.hostIds && part.hostIds.length > 0) {
-    return part.hostIds.map((h) => h.trim()).filter(Boolean);
-  }
-  const rawSummary = (part.summary ?? '').trim();
-  if (!rawSummary) return [];
-  const sshHostMatch = RUN_SSH_HOST_SUMMARY_RE.exec(rawSummary);
-  if (sshHostMatch?.[1]) {
-    const label = sshHostMatch[1].trim();
-    if (label) return [label];
-  }
-  const sftpOnLabelMatch = SFTP_WRITE_ON_LABEL_RE.exec(rawSummary);
-  if (sftpOnLabelMatch?.[1]) return [sftpOnLabelMatch[1].trim()];
-  const sftpColonMatch = SFTP_WRITE_COLON_HOST_RE.exec(rawSummary);
-  if (sftpColonMatch?.[1]) return [sftpColonMatch[1].trim()];
-  const sftpOnMatch = SFTP_WRITE_ON_HOST_RE.exec(rawSummary);
-  if (sftpOnMatch?.[1]) return [sftpOnMatch[1].trim()];
-  return [];
-}
-
-export function normalizeHitlTitle(part: UIMessagePart, locale: string): string {
-  const t = (k: string, vars?: Record<string, string | number>) => translate(locale, k, vars);
-  const kindStr = String(part.approvalKind ?? '');
-  const approvalId = part.approvalId ?? '';
-  const rawSummary = (part.summary ?? '').trim();
-  const rawCmd = (part.editedCommand || part.command || '').trim();
-  const baseCmd = (part.command || '').trim();
-  const hostCount = Math.max(part.matrix?.length ?? 0, part.hostIds?.length ?? 0);
-
-  const isSsh =
-    kindStr === 'ssh_exec' ||
-    kindStr === 'workflow_multihost' ||
-    kindStr === 'workflow_rescue';
-
-  if (isSsh) {
-    const sshTitle = (count: number) =>
-      count > 1 || (kindStr === 'workflow_multihost' && count !== 1)
-        ? t('core.agent.hitl.multiHostSshTitle', { count: Math.max(count, 2) })
-        : t('core.agent.hitl.sshTitle');
-
-    if (!rawSummary) {
-      return sshTitle(hostCount || 1);
-    }
-
-    const runCountMatch = RUN_SSH_COUNT_SUMMARY_RE.exec(rawSummary);
-    if (runCountMatch) {
-      const count = Math.max(hostCount, Number(runCountMatch[1]) || 1);
-      return sshTitle(count);
-    }
-
-    if (MULTIHOST_CMD_SUMMARY_RE.test(rawSummary)) {
-      const cntMatch = /\bon\s+(\d+)\s+host/i.exec(rawSummary);
-      const count = Math.max(hostCount, cntMatch ? Number(cntMatch[1]) : 0);
-      return sshTitle(count || 2);
-    }
-
-    if (RUN_SSH_HOST_SUMMARY_RE.test(rawSummary)) {
-      return sshTitle(hostCount || 1);
-    }
-
-    for (const candidateCmd of [rawCmd, baseCmd]) {
-      if (!candidateCmd) continue;
-      if (rawSummary === candidateCmd || rawSummary === `$ ${candidateCmd}`) {
-        return sshTitle(hostCount || 1);
-      }
-      const idx = rawSummary.indexOf(candidateCmd);
-      if (idx >= 0 && candidateCmd.length >= 16) {
-        const prefix = rawSummary
-          .slice(0, idx)
-          .replace(/[:：\-\s]+$/, '')
-          .trim();
-        if (
-          !prefix ||
-          RUN_SSH_COUNT_SUMMARY_RE.test(prefix) ||
-          RUN_SSH_HOST_SUMMARY_RE.test(prefix) ||
-          MULTIHOST_CMD_SUMMARY_RE.test(prefix)
-        ) {
-          return sshTitle(hostCount || 1);
-        }
-        return prefix;
-      }
-    }
-
-    return rawSummary;
-  }
-
-  if (kindStr === 'sftp_transfer') {
-    if (
-      !rawSummary ||
-      SFTP_WRITE_SUMMARY_RE.test(rawSummary) ||
-      (part.remotePath && rawSummary.includes(part.remotePath))
-    ) {
-      return t('core.agent.hitl.sftpWriteTitle');
-    }
-    return rawSummary;
-  }
-
-  if (rawSummary) return rawSummary;
-
-  if (kindStr === 'flow_run') return t('agent.flow.hitlTitle');
-  if (kindStr === 'connector_register') return t('core.agent.hitl.connectorRegisterTitle');
-  if (kindStr === 'connector_http_call') return t('core.agent.hitl.connectorHttpTitle');
-  if (kindStr === 'connector_save_skill') return t('core.agent.hitl.connectorSaveSkillTitle');
-
-  const toolFallbackKey = `core.agent.trace.tool.${kindStr}`;
-  const toolFallbackTitle = kindStr ? t(toolFallbackKey) : '';
-  if (toolFallbackTitle && toolFallbackTitle !== toolFallbackKey) {
-    return toolFallbackTitle;
-  }
-  return approvalId;
 }
 
 interface FlowDiffLineView {

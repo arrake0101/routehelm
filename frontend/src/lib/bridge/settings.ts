@@ -1,10 +1,22 @@
 import { ensureLocaleLoaded, persistLocaleHint, registerExternalLocale, type LocaleInfo } from '../i18n';
-import { applyOpsToSettings, diffSettings, validateSettingsClient, type PatchOutcome, type PatchRequest, type Settings, type SetupInboxStatus, type ThemeImportResult, type ThemePreset, type ThemeSlice, type VerifyConnectorKeyInput, type VerifyConnectorKeyResult, type WCAGReport } from '../settings-schema';
-import { adaptLegacyTheme, auditThemeWcag, BUILTIN_PRESETS, sanitizeThemeSlice } from '../theme';
+import type {
+  PatchOutcome,
+  PatchRequest,
+  Settings,
+  SetupInboxStatus,
+  ThemeImportResult,
+  ThemePreset,
+  ThemeSlice,
+  VerifyConnectorKeyInput,
+  VerifyConnectorKeyResult,
+  WCAGReport,
+} from '../settings-schema';
 import type { DataDirInfoDTO, LegacyImportReport, ManagedSingBoxInfo, MigrateDataDirResult } from '../flow-types';
 import type { CredentialMeta, CredentialRefUsage, StoreCredentialInput } from './types';
-import { detectRuntimeMode, callBackend, standalone, emitStandalone, applyStandalonePatch, LogsApi } from './shared';
-import { ProxyApi, loadProxyStandalone } from './proxy';
+import { detectRuntimeMode, callBackend } from './shared';
+import { ProxyApi } from './proxy';
+
+const loadStandalone = () => import('../standalone/settings-standalone');
 
 function normalizeSetupInboxStatus(raw: SetupInboxStatus | null | undefined): SetupInboxStatus {
   const safeItems = Array.isArray(raw?.items)
@@ -61,7 +73,7 @@ export const SettingsApi = {
     const out =
       detectRuntimeMode() !== 'standalone'
         ? await callBackend<Settings>('SettingsService.GetSettings', {}, [])
-        : (JSON.parse(JSON.stringify(standalone.settings)) as Settings);
+        : await (await loadStandalone()).standaloneSettingsApi.get();
     persistLocaleHint(out?.ui?.locale);
     await ensureLocaleLoaded(out?.ui?.locale);
     return out;
@@ -71,7 +83,7 @@ export const SettingsApi = {
     const out =
       detectRuntimeMode() !== 'standalone'
         ? await callBackend<PatchOutcome>('SettingsService.Patch', req, [req])
-        : applyStandalonePatch(req);
+        : await (await loadStandalone()).standaloneSettingsApi.patch(req);
     if (!req.previewOnly && out?.applied !== false) {
       persistLocaleHint(out?.settings?.ui?.locale);
     }
@@ -90,20 +102,7 @@ export const SettingsApi = {
       await ensureLocaleLoaded(out?.settings?.ui?.locale);
       return out;
     }
-    const parsed = JSON.parse(raw) as unknown;
-    const check = validateSettingsClient(parsed);
-    if (!check.valid || !check.settings) {
-      throw new Error(check.errors.join('; '));
-    }
-    const { ops } = diffSettings(standalone.settings, check.settings);
-    if (ops.length === 0) {
-      await ensureLocaleLoaded(standalone.settings.ui.locale);
-      return { applied: false, settings: standalone.settings, diffs: [] };
-    }
-    const out = applyStandalonePatch({ caller, ops, approvalToken });
-    if (out?.applied) persistLocaleHint(out?.settings?.ui?.locale);
-    await ensureLocaleLoaded(out?.settings?.ui?.locale);
-    return out;
+    return (await loadStandalone()).standaloneSettingsApi.saveRawJson(raw, caller, approvalToken);
   },
 
   async approvePatch(token: string): Promise<Settings> {
@@ -113,20 +112,7 @@ export const SettingsApi = {
       await ensureLocaleLoaded(next?.ui?.locale);
       return next;
     }
-    const pend = standalone.pendingHITL.get(token);
-    if (!pend) throw new Error('Invalid or expired HITL approval token');
-    standalone.pendingHITL.delete(token);
-    const next = applyOpsToSettings(standalone.settings, pend.ops);
-    const check = validateSettingsClient(next);
-    if (!check.valid || !check.settings) {
-      throw new Error(check.errors.join('; '));
-    }
-    standalone.undoStack.push(JSON.parse(JSON.stringify(standalone.settings)) as Settings);
-    standalone.settings = check.settings;
-    persistLocaleHint(check.settings.ui.locale);
-    await ensureLocaleLoaded(check.settings.ui.locale);
-    emitStandalone('settings:updated', check.settings);
-    return check.settings;
+    return (await loadStandalone()).standaloneSettingsApi.approvePatch(token);
   },
 
   async rejectPatch(token: string): Promise<void> {
@@ -134,7 +120,7 @@ export const SettingsApi = {
       await callBackend('SettingsService.RejectPatch', { token }, [token]);
       return;
     }
-    standalone.pendingHITL.delete(token);
+    return (await loadStandalone()).standaloneSettingsApi.rejectPatch(token);
   },
 
   async undoLast(): Promise<Settings> {
@@ -144,27 +130,21 @@ export const SettingsApi = {
       await ensureLocaleLoaded(prev?.ui?.locale);
       return prev;
     }
-    const prev = standalone.undoStack.pop();
-    if (!prev) throw new Error('Nothing to undo');
-    standalone.settings = prev;
-    persistLocaleHint(prev.ui.locale);
-    await ensureLocaleLoaded(prev.ui.locale);
-    emitStandalone('settings:updated', prev);
-    return prev;
+    return (await loadStandalone()).standaloneSettingsApi.undoLast();
   },
 
   async getThemePresets(): Promise<ThemePreset[]> {
     if (detectRuntimeMode() !== 'standalone') {
       return (await callBackend<ThemePreset[] | null>('SettingsService.GetThemePresets', {}, [])) ?? [];
     }
-    return BUILTIN_PRESETS;
+    return (await loadStandalone()).standaloneSettingsApi.getThemePresets();
   },
 
   async exportThemeSlice(): Promise<ThemeSlice> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ThemeSlice>('SettingsService.ExportThemeSlice', {}, []);
     }
-    return sanitizeThemeSlice(standalone.settings);
+    return (await loadStandalone()).standaloneSettingsApi.exportThemeSlice();
   },
 
   async importThemeSlice(rawJson: string): Promise<ThemeImportResult> {
@@ -175,15 +155,7 @@ export const SettingsApi = {
         [rawJson],
       );
     }
-    const res = adaptLegacyTheme(rawJson);
-    applyStandalonePatch({
-      caller: 'user',
-      ops: [
-        { path: 'appearance', value: res.slice.appearance },
-        { path: 'terminal.palette', value: res.slice.terminalPalette },
-      ],
-    });
-    return res;
+    return (await loadStandalone()).standaloneSettingsApi.importThemeSlice(rawJson);
   },
 
   async auditThemeWcag(tokens?: Record<string, string>): Promise<WCAGReport> {
@@ -194,14 +166,14 @@ export const SettingsApi = {
         [tokens ?? {}],
       );
     }
-    return auditThemeWcag(standalone.settings.appearance);
+    return (await loadStandalone()).standaloneSettingsApi.auditThemeWcag();
   },
 
   async getDataDirInfo(): Promise<DataDirInfoDTO> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<DataDirInfoDTO>('SettingsService.GetDataDirInfo', {}, []);
     }
-    return { ...standalone.dataDirInfo };
+    return (await loadStandalone()).standaloneSettingsApi.getDataDirInfo();
   },
 
   async confirmDataDir(targetDir: string): Promise<DataDirInfoDTO> {
@@ -212,17 +184,7 @@ export const SettingsApi = {
         [targetDir],
       );
     }
-    const clean = targetDir.trim() || standalone.dataDirInfo.dataDir;
-    standalone.dataDirInfo = {
-      ...standalone.dataDirInfo,
-      dataDir: clean,
-      flowsDir: `${clean}/flows`,
-      skillsDir: `${clean}/skills`,
-      workspaceBinDir: `${clean}/workspace/bin`,
-      workspaceRunsDir: `${clean}/workspace/runs`,
-      needsConfirm: false,
-    };
-    return { ...standalone.dataDirInfo };
+    return (await loadStandalone()).standaloneSettingsApi.confirmDataDir(targetDir);
   },
 
   async migrateDataDir(targetDir: string): Promise<MigrateDataDirResult> {
@@ -233,25 +195,7 @@ export const SettingsApi = {
         [targetDir],
       );
     }
-    const sourceDir = standalone.dataDirInfo.dataDir;
-    const clean = targetDir.trim() || sourceDir;
-    standalone.dataDirInfo = {
-      ...standalone.dataDirInfo,
-      dataDir: clean,
-      flowsDir: `${clean}/flows`,
-      skillsDir: `${clean}/skills`,
-      workspaceBinDir: `${clean}/workspace/bin`,
-      workspaceRunsDir: `${clean}/workspace/runs`,
-      needsConfirm: false,
-    };
-    return {
-      sourceDir,
-      targetDir: clean,
-      bootstrapPath: standalone.dataDirInfo.bootstrapPath || '~/AppData/Roaming/RouteHelm/bootstrap.json',
-      filesCopied: 8,
-      bytesCopied: 65536,
-      restartNeeded: true,
-    };
+    return (await loadStandalone()).standaloneSettingsApi.migrateDataDir(targetDir);
   },
 
   async importLegacyDataDir(legacyDir = ''): Promise<LegacyImportReport> {
@@ -266,38 +210,21 @@ export const SettingsApi = {
         warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
       };
     }
-    standalone.dataDirInfo = { ...standalone.dataDirInfo, legacyDetected: false };
-    return {
-      hostsImported: 0,
-      credentialsImported: 0,
-      credentialsLocked: 0,
-      sanitizedHints: 0,
-      warnings: [],
-    };
+    return (await loadStandalone()).standaloneSettingsApi.importLegacyDataDir();
   },
 
   async openDataDir(): Promise<string> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<string>('SettingsService.OpenDataDir', {}, []);
     }
-    return standalone.dataDirInfo.dataDir;
+    return (await loadStandalone()).standaloneSettingsApi.openDataDir();
   },
 
   async getManagedSingBoxStatus(): Promise<ManagedSingBoxInfo> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<ManagedSingBoxInfo>('SettingsService.GetManagedSingBoxStatus', {}, []);
     }
-    const { standaloneProxyApi } = await loadProxyStandalone();
-    const st = await standaloneProxyApi.getStatus();
-    standalone.singBoxInfo = {
-      ...standalone.singBoxInfo,
-      installed: st.kernelInstalled,
-      source: st.kernelSource || 'missing',
-      version: st.kernelVersion || '',
-      path: st.kernelPath || '',
-      expectedPath: st.kernelPath || standalone.singBoxInfo.expectedPath,
-    };
-    return { ...standalone.singBoxInfo };
+    return (await loadStandalone()).standaloneSettingsApi.getManagedSingBoxStatus();
   },
 
   async downloadManagedSingBox(version = ''): Promise<ManagedSingBoxInfo> {
@@ -305,12 +232,12 @@ export const SettingsApi = {
     const info: ManagedSingBoxInfo = {
       installed: st.kernelInstalled,
       path: st.kernelPath,
-      expectedPath: st.kernelPath || standalone.singBoxInfo.expectedPath,
+      expectedPath: st.kernelPath || '~/RouteHelm/workspace/bin/sing-box',
       source: st.kernelSource || 'managed',
       version: st.kernelVersion || version.trim(),
     };
     if (detectRuntimeMode() === 'standalone') {
-      standalone.singBoxInfo = { ...info };
+      (await loadStandalone()).standaloneSettingsApi.setManagedSingBoxInfo(info);
     }
     return info;
   },
@@ -382,55 +309,14 @@ export const VaultApi = {
         )) ?? []
       );
     }
-    return standalone.credentials
-      .filter((c) => !kindFilter || c.kind === kindFilter)
-      .map((c) => ({
-        ref: c.ref,
-        label: c.label,
-        kind: c.kind,
-        hint: c.hint,
-        keyVersion: c.keyVersion,
-        legacyRef: c.legacyRef,
-        refCount: c.refCount,
-        createdAt: c.createdAt,
-        updatedAt: c.updatedAt,
-      }));
+    return (await loadStandalone()).standaloneVaultApi.list(kindFilter);
   },
 
   async create(input: StoreCredentialInput): Promise<CredentialMeta> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<CredentialMeta>('VaultService.StoreCredential', input, [input]);
     }
-    if (!input.secret.trim()) throw new Error('secret cannot be empty');
-    const id = Math.random().toString(16).slice(2, 10);
-    const scope = input.scope || 'generic';
-    const ref = `vault://${scope}/${id}`;
-    const runes = Array.from(input.secret.trim());
-    const hint = runes.length <= 4 ? '****' : `****${runes.slice(-2).join('')}`;
-    const now = new Date().toISOString();
-    const item = {
-      ref,
-      label: input.label || input.kind,
-      kind: input.kind || 'generic_secret',
-      hint,
-      keyVersion: 1,
-      refCount: 0,
-      createdAt: now,
-      updatedAt: now,
-      _secret: input.secret,
-    };
-    standalone.credentials.unshift(item);
-    LogsApi.publishLocal('vault', 'info', 'vault.store', `Stored encrypted credential ${ref}`);
-    return {
-      ref: item.ref,
-      label: item.label,
-      kind: item.kind,
-      hint: item.hint,
-      keyVersion: item.keyVersion,
-      refCount: item.refCount,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    };
+    return (await loadStandalone()).standaloneVaultApi.create(input);
   },
 
   async rotate(ref: string, input: StoreCredentialInput): Promise<CredentialMeta> {
@@ -441,14 +327,7 @@ export const VaultApi = {
         [ref, input],
       );
     }
-    const found = standalone.credentials.find((c) => c.ref === ref);
-    if (!found) throw new Error('Credential not found');
-    const runes = Array.from(input.secret.trim());
-    found.hint = runes.length <= 4 ? '****' : `****${runes.slice(-2).join('')}`;
-    found.updatedAt = new Date().toISOString();
-    found._secret = input.secret;
-    LogsApi.publishLocal('vault', 'info', 'vault.rotate', `Rotated credential ${ref}`);
-    return { ...found };
+    return (await loadStandalone()).standaloneVaultApi.rotate(ref, input);
   },
 
   async delete(ref: string): Promise<void> {
@@ -456,16 +335,7 @@ export const VaultApi = {
       await callBackend('VaultService.DeleteCredential', { ref }, [ref]);
       return;
     }
-    const idx = standalone.credentials.findIndex((c) => c.ref === ref);
-    if (idx < 0) throw new Error('Credential not found');
-    const usedInSettings = Object.values(standalone.settings.agent.providers).some(
-      (p) => p.secretRef === ref,
-    );
-    if (standalone.credentials[idx].refCount > 0 || usedInSettings) {
-      throw new Error('Cannot delete credential while active references exist');
-    }
-    standalone.credentials.splice(idx, 1);
-    LogsApi.publishLocal('vault', 'info', 'vault.delete', `Deleted credential ${ref}`);
+    return (await loadStandalone()).standaloneVaultApi.delete(ref);
   },
 
   async refs(ref: string): Promise<CredentialRefUsage[]> {
@@ -478,47 +348,14 @@ export const VaultApi = {
         )) ?? []
       );
     }
-    const out: CredentialRefUsage[] = [];
-    const found = standalone.credentials.find((c) => c.ref === ref);
-    if (found && found.refCount > 0) {
-      out.push({
-        credRef: ref,
-        ownerType: 'host',
-        ownerId: 'jp-tokyo-01',
-        field: 'credRef',
-        createdAt: found.createdAt,
-      });
-    }
-    for (const [id, p] of Object.entries(standalone.settings.agent.providers)) {
-      if (p.secretRef === ref) {
-        out.push({
-          credRef: ref,
-          ownerType: 'settings.provider',
-          ownerId: id,
-          field: `agent.providers.${id}.secretRef`,
-          createdAt: new Date().toISOString(),
-        });
-      }
-    }
-    return out;
+    return (await loadStandalone()).standaloneVaultApi.refs(ref);
   },
 
   async cleanupOrphans(): Promise<string[]> {
     if (detectRuntimeMode() !== 'standalone') {
       return (await callBackend<string[] | null>('VaultService.CleanupOrphans', {}, [])) ?? [];
     }
-    const removed: string[] = [];
-    standalone.credentials = standalone.credentials.filter((c) => {
-      const used =
-        c.refCount > 0 ||
-        Object.values(standalone.settings.agent.providers).some((p) => p.secretRef === c.ref);
-      if (!used) {
-        removed.push(c.ref);
-        return false;
-      }
-      return true;
-    });
-    return removed;
+    return (await loadStandalone()).standaloneVaultApi.cleanupOrphans();
   },
 
   async importLegacy(dataDir = 'data'): Promise<LegacyImportReport> {
@@ -529,20 +366,14 @@ export const VaultApi = {
         [dataDir],
       );
     }
-    return {
-      hostsImported: 2,
-      credentialsImported: 0,
-      credentialsLocked: 9,
-      sanitizedHints: 1,
-      warnings: [],
-    };
+    return (await loadStandalone()).standaloneVaultApi.importLegacy();
   },
 
   async exportBackup(passphrase: string): Promise<string> {
     if (detectRuntimeMode() !== 'standalone') {
       return callBackend<string>('VaultService.ExportEncryptedBackup', { passphrase }, [passphrase]);
     }
-    return btoa(`RHK1-STANDALONE-BACKUP:${standalone.credentials.length}`);
+    return (await loadStandalone()).standaloneVaultApi.exportBackup();
   },
 };
 
@@ -551,10 +382,7 @@ export const I18nApi = {
     if (detectRuntimeMode() !== 'standalone') {
       return (await callBackend<LocaleInfo[] | null>('I18nService.ListLocales', {}, [])) ?? [];
     }
-    return [
-      { code: 'zh-CN', name: '简体中文', builtIn: true, coverage: 100, valid: true },
-      { code: 'en-US', name: 'English', builtIn: true, coverage: 100, valid: true },
-    ];
+    return (await loadStandalone()).standaloneI18nApi.listLocales();
   },
 
   async getPack(locale: string): Promise<Record<string, string>> {
@@ -586,11 +414,6 @@ export const I18nApi = {
       await ensureLocaleLoaded(next?.ui?.locale);
       return next;
     }
-    const next = applyStandalonePatch({
-      caller: 'user',
-      ops: [{ path: 'ui.locale', value: locale }],
-    }).settings;
-    persistLocaleHint(next?.ui?.locale || locale);
-    return next;
+    return (await loadStandalone()).standaloneI18nApi.setLocale(locale);
   },
 };

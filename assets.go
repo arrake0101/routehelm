@@ -2,5 +2,5 @@ package routehelm
 
 import _ "embed"
 
-//go:embed build/appicon.png
+//go:embed build/trayicon.png
 var TrayIcon []byte

@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"regexp"
+
 	"strconv"
 	"strings"
 
+	"routehelm/internal/lazyre"
 	"routehelm/internal/vault"
 )
 
@@ -421,7 +422,7 @@ type rgba struct {
 	r, g, b, a float64
 }
 
-var reRGBA = regexp.MustCompile(`^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$`)
+var reRGBA = lazyre.Regexp{Pattern: `^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$`}
 
 func parseColor(s string) (rgba, bool) {
 	s = strings.TrimSpace(s)

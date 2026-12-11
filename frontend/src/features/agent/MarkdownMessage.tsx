@@ -1,22 +1,7 @@
-import {
-  createHighlighterCore,
-  type HighlighterCore,
-  type LanguageRegistration,
-  type ThemedToken,
-} from '@shikijs/core';
-import { createJavaScriptRegexEngine } from '@shikijs/engine-javascript';
-import langDiff from '@shikijs/langs/diff';
-import langDocker from '@shikijs/langs/docker';
-import langIni from '@shikijs/langs/ini';
-import langJson from '@shikijs/langs/json';
-import langBash from '@shikijs/langs/shellscript';
-import langToml from '@shikijs/langs/toml';
-import langYaml from '@shikijs/langs/yaml';
-import themeGithubDarkDefault from '@shikijs/themes/github-dark-default';
 import { CheckIcon, ChevronRightIcon, CopyIcon } from 'lucide-react';
+import { Lexer, type Token, type Tokens } from 'marked';
 import type * as React from 'react';
 import {
-  cloneElement,
   createContext,
   isValidElement,
   memo,
@@ -27,15 +12,10 @@ import {
   useRef,
   useState,
 } from 'react';
-import {
-  type Components,
-  defaultRehypePlugins,
-  defaultRemarkPlugins,
-  Streamdown,
-} from 'streamdown';
 import { Button, CodeBlock, CodeBlockCode, CodeBlockGroup } from '@/components/ui';
 import { openExternalURL } from '@/lib/bridge';
 import { hasCjk, stripCjkInMono, translate } from '@/lib/i18n';
+import type { OpsThemedToken } from '@/lib/ops-highlighter';
 
 export interface MarkdownMessageProps {
   text: string;
@@ -43,7 +23,6 @@ export interface MarkdownMessageProps {
   isStreaming?: boolean;
 }
 
-const SHIKI_THEME_NAME = 'github-dark-default';
 const STREAM_HIGHLIGHT_THROTTLE_MS = 150;
 
 const OPS_LANG_ALIASES: Record<string, string> = {
@@ -82,101 +61,33 @@ const OPS_LANG_ALIASES: Record<string, string> = {
   cts: 'cts',
 };
 
-type LazyLangModule = { default: LanguageRegistration | LanguageRegistration[] };
-type LazyLangLoader = () => Promise<LazyLangModule>;
+type OpsTokenizerFn = (code: string, rawLang: string) => OpsThemedToken[][] | null;
 
-const LAZY_LANG_LOADERS: Record<string, LazyLangLoader> = {
-  nginx: () => import('@shikijs/langs/nginx') as Promise<LazyLangModule>,
-  go: () => import('@shikijs/langs/go') as Promise<LazyLangModule>,
-  python: () => import('@shikijs/langs/python') as Promise<LazyLangModule>,
-  sql: () => import('@shikijs/langs/sql') as Promise<LazyLangModule>,
-  markdown: () => import('@shikijs/langs/markdown') as Promise<LazyLangModule>,
-  javascript: () => import('@shikijs/langs/javascript') as Promise<LazyLangModule>,
-  typescript: () => import('@shikijs/langs/typescript') as Promise<LazyLangModule>,
-};
-
-const ALIAS_TO_LAZY_BUNDLE: Record<string, string> = {
-  nginx: 'nginx',
-  go: 'go',
-  python: 'python',
-  py: 'python',
-  sql: 'sql',
-  markdown: 'markdown',
-  md: 'markdown',
-  javascript: 'javascript',
-  js: 'javascript',
-  mjs: 'javascript',
-  cjs: 'javascript',
-  typescript: 'typescript',
-  ts: 'typescript',
-  mts: 'typescript',
-  cts: 'typescript',
-};
-
-let cachedOpsHighlighter: HighlighterCore | null = null;
-let highlighterInitPromise: Promise<HighlighterCore | null> | null = null;
-let highlighterInitFailed = false;
+let cachedOpsTokenizer: OpsTokenizerFn | null = null;
+let opsTokenizerPromise: Promise<OpsTokenizerFn | null> | null = null;
+let opsTokenizerFailed = false;
 const loadedLazyBundles = new Set<string>();
-const pendingLazyBundleLoads = new Map<string, Promise<boolean>>();
 
-function getOrCreateOpsHighlighter(): Promise<HighlighterCore | null> {
-  if (cachedOpsHighlighter) return Promise.resolve(cachedOpsHighlighter);
-  if (highlighterInitFailed) return Promise.resolve(null);
-  if (!highlighterInitPromise) {
-    highlighterInitPromise = createHighlighterCore({
-      themes: [themeGithubDarkDefault],
-      // Only the 7 lightweight core Ops grammars (~72 KB total, zero transitive c/lua bloat) load eagerly
-      langs: [langBash, langJson, langYaml, langToml, langIni, langDocker, langDiff],
-      engine: createJavaScriptRegexEngine({ forgiving: true }),
-    })
-      .then((hl) => {
-        cachedOpsHighlighter = hl;
-        return hl;
+function loadOpsHighlighter(): Promise<OpsTokenizerFn | null> {
+  if (cachedOpsTokenizer) return Promise.resolve(cachedOpsTokenizer);
+  if (opsTokenizerFailed) return Promise.resolve(null);
+  if (!opsTokenizerPromise) {
+    opsTokenizerPromise = import('@/lib/ops-highlighter')
+      .then((mod) => {
+        cachedOpsTokenizer = mod.tokenizeOpsCode;
+        loadedLazyBundles.add('ops-highlighter');
+        return cachedOpsTokenizer;
       })
       .catch(() => {
-        highlighterInitFailed = true;
-        highlighterInitPromise = null;
+        opsTokenizerFailed = true;
+        opsTokenizerPromise = null;
         return null;
       });
   }
-  return highlighterInitPromise;
+  return opsTokenizerPromise;
 }
 
-async function ensureOpsHighlighterForLang(lang: string): Promise<HighlighterCore | null> {
-  const hl = await getOrCreateOpsHighlighter();
-  if (!hl) return null;
-  const lazyBundle = ALIAS_TO_LAZY_BUNDLE[lang];
-  if (!lazyBundle || loadedLazyBundles.has(lazyBundle)) {
-    return hl;
-  }
-  const loader = LAZY_LANG_LOADERS[lazyBundle];
-  if (!loader) return hl;
-  let loadPromise = pendingLazyBundleLoads.get(lazyBundle);
-  if (!loadPromise) {
-    loadPromise = loader()
-      .then(async (mod) => {
-        const reg = mod.default;
-        await hl.loadLanguage(reg);
-        loadedLazyBundles.add(lazyBundle);
-        return true;
-      })
-      .catch(() => false)
-      .finally(() => {
-        pendingLazyBundleLoads.delete(lazyBundle);
-      });
-    pendingLazyBundleLoads.set(lazyBundle, loadPromise);
-  }
-  const ok = await loadPromise;
-  return ok ? hl : null;
-}
-
-function isLangReadySync(lang: string): boolean {
-  if (!cachedOpsHighlighter) return false;
-  const lazyBundle = ALIAS_TO_LAZY_BUNDLE[lang];
-  return !lazyBundle || loadedLazyBundles.has(lazyBundle);
-}
-
-export function resolveOpsShikiLang(rawLang: string): string | null {
+export function resolveOpsLang(rawLang: string): string | null {
   const normalized = rawLang.trim().toLowerCase();
   if (!normalized || normalized === 'text' || normalized === 'plaintext' || normalized === 'txt') {
     return null;
@@ -184,46 +95,50 @@ export function resolveOpsShikiLang(rawLang: string): string | null {
   return OPS_LANG_ALIASES[normalized] ?? null;
 }
 
-const SHIKI_CACHE_LIMIT = 64;
-const shikiTokenCache = new Map<string, ThemedToken[][]>();
+/** Backwards-compatible alias preserved for existing callers and regression tests. */
+export const resolveOpsShikiLang = resolveOpsLang;
+
+const HIGHLIGHT_CACHE_LIMIT = 64;
+const opsTokenCache = new Map<string, OpsThemedToken[][]>();
 
 /** Exposed for Wave 27 regression tests verifying streaming prefixes never pollute the LRU cache. */
-export function getShikiCacheStats(): { size: number; loadedLazyBundles: string[] } {
+export function getOpsHighlightCacheStats(): { size: number; loadedLazyBundles: string[] } {
   return {
-    size: shikiTokenCache.size,
+    size: opsTokenCache.size,
     loadedLazyBundles: Array.from(loadedLazyBundles),
   };
 }
 
+/** Backwards-compatible alias preserved for existing callers and regression tests. */
+export const getShikiCacheStats = getOpsHighlightCacheStats;
+
 function runCodeToTokens(
-  hl: HighlighterCore,
+  tokenizer: OpsTokenizerFn,
   code: string,
   lang: string,
   cacheResult: boolean,
-): ThemedToken[][] | null {
+): OpsThemedToken[][] | null {
   const cacheKey = `${lang}\0${code}`;
-  const cached = shikiTokenCache.get(cacheKey);
+  const cached = opsTokenCache.get(cacheKey);
   if (cached) {
     // Refresh LRU position
-    shikiTokenCache.delete(cacheKey);
-    shikiTokenCache.set(cacheKey, cached);
+    opsTokenCache.delete(cacheKey);
+    opsTokenCache.set(cacheKey, cached);
     return cached;
   }
   try {
-    const result = hl.codeToTokens(code, {
-      lang,
-      theme: SHIKI_THEME_NAME,
-    });
+    const tokens = tokenizer(code, lang);
+    if (!tokens) return null;
     if (cacheResult) {
-      if (shikiTokenCache.size >= SHIKI_CACHE_LIMIT) {
-        const oldestKey = shikiTokenCache.keys().next().value;
+      if (opsTokenCache.size >= HIGHLIGHT_CACHE_LIMIT) {
+        const oldestKey = opsTokenCache.keys().next().value;
         if (oldestKey !== undefined) {
-          shikiTokenCache.delete(oldestKey);
+          opsTokenCache.delete(oldestKey);
         }
       }
-      shikiTokenCache.set(cacheKey, result.tokens);
+      opsTokenCache.set(cacheKey, tokens);
     }
-    return result.tokens;
+    return tokens;
   } catch {
     return null;
   }
@@ -233,18 +148,18 @@ function tryHighlightOpsCodeSync(
   code: string,
   rawLang: string,
   cacheResult: boolean,
-): ThemedToken[][] | null {
-  const lang = resolveOpsShikiLang(rawLang);
+): OpsThemedToken[][] | null {
+  const lang = resolveOpsLang(rawLang);
   if (!lang || !code) return null;
   const cacheKey = `${lang}\0${code}`;
-  const cached = shikiTokenCache.get(cacheKey);
+  const cached = opsTokenCache.get(cacheKey);
   if (cached) {
-    shikiTokenCache.delete(cacheKey);
-    shikiTokenCache.set(cacheKey, cached);
+    opsTokenCache.delete(cacheKey);
+    opsTokenCache.set(cacheKey, cached);
     return cached;
   }
-  if (!cachedOpsHighlighter || !isLangReadySync(lang)) return null;
-  return runCodeToTokens(cachedOpsHighlighter, code, lang, cacheResult);
+  if (!cachedOpsTokenizer) return null;
+  return runCodeToTokens(cachedOpsTokenizer, code, lang, cacheResult);
 }
 
 /**
@@ -298,10 +213,10 @@ const MarkdownStreamingContext = createContext<boolean>(false);
 interface HighlightedTokenSnapshot {
   code: string;
   lang: string;
-  tokens: ThemedToken[][];
+  tokens: OpsThemedToken[][];
 }
 
-const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
+const CopyableOpsCodeBlock = memo(function CopyableOpsCodeBlock({
   lang,
   code,
   locale,
@@ -360,9 +275,9 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
         return;
       }
 
-      void ensureOpsHighlighterForLang(resolvedLang).then((hl) => {
-        if (cancelled || !hl) return;
-        const toks = runCodeToTokens(hl, normalizedCode, resolvedLang, cacheResult);
+      void loadOpsHighlighter().then((tokenizer) => {
+        if (cancelled || !tokenizer) return;
+        const toks = runCodeToTokens(tokenizer, normalizedCode, resolvedLang, cacheResult);
         if (!cancelled && toks) {
           lastHighlightAtRef.current = Date.now();
           setHighlighted({ code: normalizedCode, lang, tokens: toks });
@@ -458,7 +373,7 @@ const CopyableShikiCodeBlock = memo(function CopyableShikiCodeBlock({
     <CodeBlock
       data-testid="agent-md-code-block"
       data-language={safeLang}
-      data-highlighted={activeTokens ? 'shiki' : 'plain'}
+      data-highlighted={activeTokens ? 'ops' : 'plain'}
     >
       <CodeBlockGroup>
         <span className="mono truncate text-[10.5px] text-[var(--rh-term-fg)]/75">
@@ -877,331 +792,275 @@ export function splitSafeDetailsSegments(text: string): SafeMarkdownSegment[] {
   return segments.length > 0 ? segments : [{ kind: 'markdown', text }];
 }
 
-interface MdastNodeLike {
-  type: string;
-  value?: string;
-  children?: MdastNodeLike[];
-  data?: Record<string, unknown>;
-}
-
 const DANGEROUS_BLOCK_TAG_RE = /^<(script|style|iframe|object|svg|math|form|img|input)\b/i;
 const SAFE_TEXT_WRAPPER_BLOCK_RE = /^<(pre|p|div|blockquote|span|b|strong|i|em|a)\b[^>]*>([\s\S]*)<\/\1\s*>$/i;
 const KBD_OPEN_RE = /^<kbd(?:\s+[^>]*)?>$/i;
 const KBD_CLOSE_RE = /^<\/kbd\s*>$/i;
 const BR_TAG_RE = /^<br\s*\/?>$/i;
 const INLINE_DROP_PAIR_OPEN_RE = /^<(script|style|iframe|object|svg|math|form)\b[^>]*>$/i;
-const INLINE_VOID_DROP_RE = /^<(img|input|meta|link|embed|source)\b[^>]*\/?>$/i;
-const ANY_HTML_TAG_RE = /^<\/?[a-z][a-z0-9-]*(?:\s+[^>]*)?\/?>$/i;
+const HTML_ENTITY_RE = /&(?:#x([0-9a-fA-F]+)|#(\d+)|(amp|lt|gt|quot|apos|nbsp));/g;
 
-function sanitizeMdastChildren(children: MdastNodeLike[], isBlockLevel: boolean): MdastNodeLike[] {
-  const out: MdastNodeLike[] = [];
-  for (let i = 0; i < children.length; i += 1) {
-    const node = children[i];
-    if (node.type === 'html') {
-      const raw = (node.value || '').trim();
-      if (!raw) continue;
-
-      if (isBlockLevel) {
-        if (DANGEROUS_BLOCK_TAG_RE.test(raw)) {
-          continue;
-        }
-        if (BR_TAG_RE.test(raw)) {
-          continue;
-        }
-        const wrapperMatch = raw.match(SAFE_TEXT_WRAPPER_BLOCK_RE);
-        if (wrapperMatch) {
-          const textVal = stripHtmlTagsPlain(wrapperMatch[2] || '');
-          if (textVal) {
-            out.push({
-              type: 'paragraph',
-              children: [{ type: 'text', value: textVal }],
-            });
-          }
-          continue;
-        }
-        // Any other raw HTML block: strip tags safely; drop if nothing safe remains
-        const safeFallback = stripHtmlTagsPlain(raw);
-        if (safeFallback) {
-          out.push({
-            type: 'paragraph',
-            children: [{ type: 'text', value: safeFallback }],
-          });
-        }
-        continue;
-      }
-
-      // Inline HTML inside paragraphs/lists/cells:
-      if (KBD_OPEN_RE.test(raw)) {
-        let closeIdx = -1;
-        for (let j = i + 1; j < children.length; j += 1) {
-          if (children[j].type === 'html' && KBD_CLOSE_RE.test((children[j].value || '').trim())) {
-            closeIdx = j;
-            break;
-          }
-        }
-        if (closeIdx > i) {
-          const inner = sanitizeMdastChildren(children.slice(i + 1, closeIdx), false);
-          out.push({
-            type: 'routehelmKbd',
-            data: { hName: 'kbd', hProperties: {} },
-            children: inner,
-          });
-          i = closeIdx;
-          continue;
-        }
-      }
-
-      if (BR_TAG_RE.test(raw)) {
-        out.push({ type: 'break' });
-        continue;
-      }
-
-      const dangerPair = raw.match(INLINE_DROP_PAIR_OPEN_RE);
-      if (dangerPair) {
-        const tagName = dangerPair[1].toLowerCase();
-        const closeRe = new RegExp(`^</${tagName}>$`, 'i');
-        let closeIdx = -1;
-        for (let j = i + 1; j < children.length; j += 1) {
-          if (children[j].type === 'html' && closeRe.test((children[j].value || '').trim())) {
-            closeIdx = j;
-            break;
-          }
-        }
-        if (closeIdx > i) {
-          i = closeIdx;
-        }
-        continue;
-      }
-
-      if (INLINE_VOID_DROP_RE.test(raw) || ANY_HTML_TAG_RE.test(raw)) {
-        // Strip raw inline HTML tags (including `<a href="javascript:...">` & `</a>`) cleanly
-        continue;
-      }
-
-      continue;
-    }
-
-    if (Array.isArray(node.children)) {
-      const nextIsBlock =
-        node.type === 'root' || node.type === 'blockquote' || node.type === 'listItem';
-      out.push({
-        ...node,
-        children: sanitizeMdastChildren(node.children, nextIsBlock),
-      });
-    } else {
-      out.push(node);
-    }
+function safeFromCodePoint(cp: number): string {
+  if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return '\uFFFD';
   }
-  return out;
+  return String.fromCodePoint(cp);
+}
+
+function decodeHtmlEntities(input: string): string {
+  if (!input.includes('&')) return input;
+  return input.replace(HTML_ENTITY_RE, (match, hex?: string, dec?: string, named?: string) => {
+    if (hex) {
+      return safeFromCodePoint(Number.parseInt(hex, 16));
+    }
+    if (dec) {
+      return safeFromCodePoint(Number.parseInt(dec, 10));
+    }
+    switch (named) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case 'apos':
+        return "'";
+      case 'nbsp':
+        return '\u00a0';
+      default:
+        return match;
+    }
+  });
 }
 
 /**
- * Zero-dependency MDAST sanitizer replacing `rehype-raw` (`parse5`):
- * drops dangerous HTML tags (`script`/`iframe`/`style`/`svg`/`form`/`img`/`a`),
- * preserves safe `<kbd>` and `<br>`, and unwraps safe text blocks without any HTML parser.
+ * Lightweight streaming completer for incomplete Markdown tokens at EOF
+ * (replaces `remend` with zero external deps): leaves fenced code blocks intact
+ * (handled natively by `marked`) and closes dangling links, images, inline code,
+ * bold, and strikethrough spans so streaming output never flickers raw syntax.
  */
-function remarkSafeHtmlNoParse5() {
-  return (tree: MdastNodeLike) => {
-    if (Array.isArray(tree.children)) {
-      tree.children = sanitizeMdastChildren(tree.children, true);
+export function completeStreamingMarkdown(text: string): string {
+  if (!text) return text;
+  // Determine whether EOF is inside an open fenced code block and locate tail after last fence
+  const lines = text.split('\n');
+  let activeFence: { char: '`' | '~'; count: number } | null = null;
+  let lastFenceEndLine = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const parsed = parseFenceLine(lines[i]);
+    if (!parsed) continue;
+    if (!activeFence) {
+      activeFence = { char: parsed.char, count: parsed.count };
+    } else if (
+      parsed.char === activeFence.char &&
+      parsed.lang === '' &&
+      parsed.count >= activeFence.count
+    ) {
+      activeFence = null;
+      lastFenceEndLine = i;
     }
-  };
+  }
+  if (activeFence) return text;
+
+  const prefix = lastFenceEndLine >= 0 ? `${lines.slice(0, lastFenceEndLine + 1).join('\n')}\n` : '';
+  let tail = lastFenceEndLine >= 0 ? lines.slice(lastFenceEndLine + 1).join('\n') : text;
+  if (!tail) return text;
+
+  // Complete dangling inline link or image: `[label](partial-url` or `![alt](partial-url`
+  const incompleteLinkRe = /(!?\[[^\]\n]+\])\(([^)\n]*)$/;
+  if (incompleteLinkRe.test(tail)) {
+    tail = tail.replace(incompleteLinkRe, '$1(streamdown:incomplete-link)');
+  }
+
+  // Close odd unescaped single backtick inline code on the final line
+  const lastNl = tail.lastIndexOf('\n');
+  const finalLine = lastNl >= 0 ? tail.slice(lastNl + 1) : tail;
+  let backtickCount = 0;
+  for (let i = 0; i < finalLine.length; i += 1) {
+    if (finalLine[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (finalLine[i] === '`') backtickCount += 1;
+  }
+  if (backtickCount % 2 === 1) {
+    tail += '`';
+  }
+
+  // Close dangling `**` or `~~` on the final line (outside inline code spans)
+  const strippedFinal = (lastNl >= 0 ? tail.slice(lastNl + 1) : tail).replace(/`[^`]*`/g, '');
+  const boldMatches = strippedFinal.match(/\*\*/g);
+  if (boldMatches && boldMatches.length % 2 === 1 && !/\*\*\s*$/.test(strippedFinal)) {
+    tail += '**';
+  }
+  const delMatches = strippedFinal.match(/~~/g);
+  if (delMatches && delMatches.length % 2 === 1 && !/~~\s*$/.test(strippedFinal)) {
+    tail += '~~';
+  }
+
+  return prefix + tail;
 }
 
-const SAFE_REMARK_PLUGINS = [
-  defaultRemarkPlugins.gfm,
-  defaultRemarkPlugins.codeMeta,
-  remarkSafeHtmlNoParse5,
-];
-// Wave 27: Removed `defaultRehypePlugins.raw` (`parse5`, ~165-200 KB) completely!
-const SAFE_REHYPE_PLUGINS = [defaultRehypePlugins.sanitize];
-const LINK_SAFETY_DISABLED = { enabled: false } as const;
+const MARKED_LEX_OPTIONS = { gfm: true, breaks: false } as const;
 
-function MarkdownMessageImpl({
-  text,
-  locale,
-  isStreaming = false,
-}: MarkdownMessageProps): React.ReactElement {
-  const normalizedText = useMemo(() => normalizeNestedMarkdownFences(text), [text]);
-  const segments = useMemo(() => splitSafeDetailsSegments(normalizedText), [normalizedText]);
+function renderTaskCheckbox(checked: boolean, key: string): React.ReactElement {
+  return (
+    <span
+      key={key}
+      role="checkbox"
+      aria-checked={checked}
+      aria-disabled="true"
+      data-testid="agent-md-task-checkbox"
+      data-checked={checked ? 'true' : 'false'}
+      className={`mr-1.5 inline-flex h-3.5 w-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border align-baseline ${
+        checked
+          ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-[var(--rh-text-on-primary)]'
+          : 'border-[var(--rh-border-strong)] bg-[var(--rh-bg-input)] text-transparent'
+      }`}
+    >
+      {checked && <CheckIcon className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />}
+    </span>
+  );
+}
 
-  const components = useMemo<Components>(() => {
-    const CodeComponent: NonNullable<Components['code']> = ({ className, children, ...rest }) => {
-      const isBlock = 'data-block' in (rest as Record<string, unknown>);
-      const codeText = extractNodeText(children);
+function renderInlineCode(codeText: string, key: string): React.ReactElement {
+  if (hasCjk(codeText)) {
+    return (
+      <span
+        key={key}
+        className="rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]"
+        style={{ fontFamily: 'var(--rh-font-sans)' }}
+      >
+        {codeText}
+      </span>
+    );
+  }
+  return (
+    <code
+      key={key}
+      className="mono rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]"
+    >
+      {codeText}
+    </code>
+  );
+}
 
-      if (isBlock) {
-        const langMatch = className?.match(/language-([A-Za-z0-9_+-]+)/);
-        const lang = langMatch?.[1] || 'text';
-        return <CopyableShikiCodeBlock lang={lang} code={codeText} locale={locale} />;
-      }
+function renderKbd(children: React.ReactNode, key: string): React.ReactElement {
+  const kbdText = extractNodeText(children);
+  if (hasCjk(kbdText)) {
+    return (
+      <span
+        key={key}
+        className="inline-block rounded border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] px-1 py-0.5 text-[11px] font-medium text-[var(--rh-text-primary)]"
+        style={{ fontFamily: 'var(--rh-font-sans)' }}
+      >
+        {children}
+      </span>
+    );
+  }
+  return (
+    <kbd
+      key={key}
+      className="mono inline-block rounded border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] px-1 py-0.5 text-[11px] font-medium text-[var(--rh-text-primary)]"
+    >
+      {children}
+    </kbd>
+  );
+}
 
-      // Inline code: strict ASCII-only monospace invariant
-      if (hasCjk(codeText)) {
-        return (
-          <span
-            className="rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]"
-            style={{ fontFamily: 'var(--rh-font-sans)' }}
-          >
-            {children}
-          </span>
-        );
-      }
+function renderInlineTokens(
+  tokens: Token[] | undefined,
+  keyPrefix: string,
+  locale: string,
+): React.ReactNode[] {
+  if (!tokens || tokens.length === 0) return [];
+  const out: React.ReactNode[] = [];
 
-      return (
-        <code className="mono rounded bg-[var(--rh-bg-muted)] px-1 py-0.5 text-[11.5px] text-[var(--rh-text-primary)]">
-          {children}
-        </code>
-      );
-    };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const key = `${keyPrefix}-${i}`;
 
-    return {
-      h1: ({ children }) => (
-        <h1 className="m-0 text-[14px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]">
-          {children}
-        </h1>
-      ),
-      h2: ({ children }) => (
-        <h2 className="m-0 text-[13px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]">
-          {children}
-        </h2>
-      ),
-      h3: ({ children }) => (
-        <h3 className="m-0 text-[12.5px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]">
-          {children}
-        </h3>
-      ),
-      h4: ({ children }) => (
-        <h4 className="m-0 text-[12px] font-semibold leading-snug text-[var(--rh-text-primary)]">
-          {children}
-        </h4>
-      ),
-      p: ({ children }) => (
-        <p className="m-0 whitespace-pre-wrap break-words leading-[1.6] [overflow-wrap:anywhere]">
-          {children}
-        </p>
-      ),
-      strong: ({ children }) => (
-        <strong className="font-semibold text-[var(--rh-text-primary)]">{children}</strong>
-      ),
-      em: ({ children }) => <em className="italic">{children}</em>,
-      del: ({ children }) => (
-        <del className="line-through text-[var(--rh-text-muted)]">{children}</del>
-      ),
-      ul: ({ className, children }) => {
-        const isTaskList = Boolean(className?.includes('contains-task-list'));
-        return (
-          <ul
-            className={
-              isTaskList
-                ? 'contains-task-list m-0 flex list-none flex-col gap-1.5 pl-0 leading-[1.6] [&_ul]:mt-1 [&_ul]:pl-5 [&_ol]:mt-1 [&_ol]:pl-5'
-                : 'm-0 flex list-disc flex-col gap-1 pl-4 leading-[1.6] [&_ul]:mt-1 [&_ul]:list-[circle] [&_ul_ul]:list-[square] [&_ol]:mt-1'
-            }
-          >
-            {children}
-          </ul>
-        );
-      },
-      ol: ({ children }) => (
-        <ol className="m-0 flex list-decimal flex-col gap-1 pl-4 leading-[1.6] [&_ul]:mt-1 [&_ol]:mt-1">
-          {children}
-        </ol>
-      ),
-      li: ({ className, children }) => {
-        const isTaskItem = Boolean(className?.includes('task-list-item'));
-        return (
-          <li
-            className={
-              isTaskItem
-                ? 'task-list-item min-w-0 list-none break-words [overflow-wrap:anywhere]'
-                : 'min-w-0 break-words [overflow-wrap:anywhere]'
-            }
-          >
-            {children}
-          </li>
-        );
-      },
-      input: ({ type, checked }) => {
-        if (type !== 'checkbox') return null;
-        const isChecked = Boolean(checked);
-        return (
-          <span
-            role="checkbox"
-            aria-checked={isChecked}
-            aria-disabled="true"
-            data-testid="agent-md-task-checkbox"
-            data-checked={isChecked ? 'true' : 'false'}
-            className={`mr-1.5 inline-flex h-3.5 w-3.5 shrink-0 translate-y-[2px] items-center justify-center rounded-[3px] border align-baseline ${
-              isChecked
-                ? 'border-[var(--rh-primary)] bg-[var(--rh-primary)] text-[var(--rh-text-on-primary)]'
-                : 'border-[var(--rh-border-strong)] bg-[var(--rh-bg-input)] text-transparent'
-            }`}
-          >
-            {isChecked && <CheckIcon className="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />}
-          </span>
-        );
-      },
-      details: ({ children, open }) => (
-        <details
-          open={open}
-          data-testid="agent-md-details"
-          className="group/details min-w-0 max-w-full overflow-hidden rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/40 px-2.5 text-[12px] open:pb-2 [&>:not(summary)]:my-1.5"
-        >
-          {children}
-        </details>
-      ),
-      summary: ({ children }) => (
-        <summary
-          data-testid="agent-md-summary"
-          className="-mx-2.5 flex cursor-pointer list-none items-center gap-1.5 bg-[var(--rh-bg-subtle)]/80 px-2.5 py-1.5 font-medium text-[var(--rh-text-primary)] select-none transition-colors hover:bg-[var(--rh-bg-muted)]/70 group-open/details:mb-1.5 group-open/details:border-b group-open/details:border-[var(--rh-border-subtle)]/70 [&::-webkit-details-marker]:hidden"
-        >
-          <ChevronRightIcon
-            aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 text-[var(--rh-text-muted)] transition-transform duration-150 group-open/details:rotate-90 motion-reduce:transition-none"
-          />
-          <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{children}</span>
-        </summary>
-      ),
-      kbd: ({ children }) => {
-        const kbdText = extractNodeText(children);
-        if (hasCjk(kbdText)) {
-          return (
-            <span
-              className="inline-block rounded border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] px-1 py-0.5 text-[11px] font-medium text-[var(--rh-text-primary)]"
-              style={{ fontFamily: 'var(--rh-font-sans)' }}
-            >
-              {children}
-            </span>
-          );
+    switch (tok.type) {
+      case 'text': {
+        const textTok = tok as Tokens.Text;
+        if (textTok.tokens && textTok.tokens.length > 0) {
+          out.push(...renderInlineTokens(textTok.tokens, key, locale));
+        } else {
+          out.push(decodeHtmlEntities(textTok.text));
         }
-        return (
-          <kbd className="mono inline-block rounded border border-[var(--rh-border-default)] bg-[var(--rh-bg-subtle)] px-1 py-0.5 text-[11px] font-medium text-[var(--rh-text-primary)]">
-            {children}
-          </kbd>
+        break;
+      }
+      case 'escape': {
+        const escTok = tok as Tokens.Escape;
+        out.push(decodeHtmlEntities(escTok.text));
+        break;
+      }
+      case 'strong': {
+        const strongTok = tok as Tokens.Strong;
+        out.push(
+          <strong key={key} className="font-semibold text-[var(--rh-text-primary)]">
+            {renderInlineTokens(strongTok.tokens, key, locale)}
+          </strong>,
         );
-      },
-      blockquote: ({ children }) => (
-        <blockquote className="m-0 flex flex-col gap-1 rounded-r-[var(--rh-radius-sm)] border-l-2 border-[var(--rh-agent-border)] bg-[var(--rh-bg-subtle)]/70 py-1.5 pl-2.5 pr-2 text-[12px] text-[var(--rh-text-secondary)]">
-          {children}
-        </blockquote>
-      ),
-      hr: () => <hr className="my-1 border-0 border-t border-[var(--rh-border-subtle)]" />,
-      a: ({ href, children }) => {
-        const safeHref = sanitizeMarkdownUrl(href);
+        break;
+      }
+      case 'em': {
+        const emTok = tok as Tokens.Em;
+        out.push(
+          <em key={key} className="italic">
+            {renderInlineTokens(emTok.tokens, key, locale)}
+          </em>,
+        );
+        break;
+      }
+      case 'del': {
+        const delTok = tok as Tokens.Del;
+        out.push(
+          <del key={key} className="line-through text-[var(--rh-text-muted)]">
+            {renderInlineTokens(delTok.tokens, key, locale)}
+          </del>,
+        );
+        break;
+      }
+      case 'codespan': {
+        const codeTok = tok as Tokens.Codespan;
+        out.push(renderInlineCode(codeTok.text, key));
+        break;
+      }
+      case 'br': {
+        out.push(<br key={key} />);
+        break;
+      }
+      case 'checkbox': {
+        const cbTok = tok as Tokens.Checkbox;
+        out.push(renderTaskCheckbox(Boolean(cbTok.checked), key));
+        break;
+      }
+      case 'link': {
+        const linkTok = tok as Tokens.Link;
+        const safeHref = sanitizeMarkdownUrl(linkTok.href);
+        const children =
+          linkTok.tokens && linkTok.tokens.length > 0
+            ? renderInlineTokens(linkTok.tokens, key, locale)
+            : decodeHtmlEntities(linkTok.text);
         if (!safeHref) {
-          return (
+          out.push(
             <span
+              key={key}
               data-testid="agent-md-unsafe-link"
               className="text-[var(--rh-text-muted)] underline decoration-dotted underline-offset-2"
             >
               {children}
-            </span>
+            </span>,
           );
+          break;
         }
         const isHash = safeHref.startsWith('#');
         const isHttp = /^https?:\/\//i.test(safeHref);
-        return (
+        out.push(
           <a
+            key={key}
             href={safeHref}
             target={isHash ? undefined : '_blank'}
             rel={isHash ? undefined : 'noopener noreferrer'}
@@ -1216,67 +1075,357 @@ function MarkdownMessageImpl({
             className="break-all font-medium text-[var(--rh-brand-text)] underline underline-offset-2 transition-opacity hover:opacity-85"
           >
             {children}
-          </a>
+          </a>,
         );
-      },
-      img: ({ alt }) => {
-        const label = typeof alt === 'string' && alt.trim() ? alt.trim() : '';
-        if (!label) return null;
-        return (
-          <span className="inline-block rounded bg-[var(--rh-bg-muted)] px-1.5 py-0.5 text-[11px] text-[var(--rh-text-secondary)]">
-            [{label}]
-          </span>
-        );
-      },
-      table: ({ children }) => (
-        <ScrollableMarkdownTable locale={locale}>{children}</ScrollableMarkdownTable>
-      ),
-      thead: ({ children }) => <thead>{children}</thead>,
-      tbody: ({ children }) => <tbody>{children}</tbody>,
-      tr: ({ children }) => (
-        <tr className="border-t border-[var(--rh-border-subtle)] first:border-t-0">{children}</tr>
-      ),
-      th: ({ children }) => (
-        <th className="whitespace-nowrap border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 font-medium text-[var(--rh-text-secondary)]">
-          {children}
-        </th>
-      ),
-      td: ({ children }) => (
-        <td className="px-2 py-1 align-top text-[var(--rh-text-primary)]">{children}</td>
-      ),
-      pre: ({ children }) => {
-        if (
-          isValidElement<Record<string, unknown>>(children) &&
-          (children.type === 'code' || children.type === CodeComponent)
-        ) {
-          return cloneElement(children, { 'data-block': 'true' });
-        }
-        const rawText = extractNodeText(children);
-        if (!rawText) return null;
-        if (hasCjk(rawText)) {
-          return (
-            <div
-              className="min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] px-3 py-2 text-[11.5px] leading-[1.55] text-[var(--rh-term-fg)]"
-              style={{ fontFamily: 'var(--rh-font-sans)' }}
+        break;
+      }
+      case 'image': {
+        const imgTok = tok as Tokens.Image;
+        const label = decodeHtmlEntities(imgTok.text || '').trim();
+        if (label) {
+          out.push(
+            <span
+              key={key}
+              className="inline-block rounded bg-[var(--rh-bg-muted)] px-1.5 py-0.5 text-[11px] text-[var(--rh-text-secondary)]"
             >
-              {rawText}
-            </div>
+              [{label}]
+            </span>,
           );
         }
-        return (
-          <pre
-            className="mono m-0 min-w-0 max-w-full overflow-x-auto whitespace-pre-wrap break-words rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-terminal)] px-3 py-2 text-[11.5px] leading-[1.55] text-[var(--rh-term-fg)]"
-            style={{ fontFamily: 'var(--rh-font-mono)' }}
-          >
-            {rawText}
-          </pre>
-        );
-      },
-      code: CodeComponent,
-    };
-  }, [locale]);
+        break;
+      }
+      case 'html': {
+        const htmlTok = tok as Tokens.HTML | Tokens.Tag;
+        const raw = (htmlTok.raw || htmlTok.text || '').trim();
+        if (!raw) break;
+        if (KBD_OPEN_RE.test(raw)) {
+          let closeIdx = -1;
+          for (let j = i + 1; j < tokens.length; j += 1) {
+            if (
+              tokens[j].type === 'html' &&
+              KBD_CLOSE_RE.test(((tokens[j] as Tokens.HTML).raw || '').trim())
+            ) {
+              closeIdx = j;
+              break;
+            }
+          }
+          if (closeIdx > i) {
+            const inner = renderInlineTokens(tokens.slice(i + 1, closeIdx), key, locale);
+            out.push(renderKbd(inner, key));
+            i = closeIdx;
+            break;
+          }
+        }
+        if (BR_TAG_RE.test(raw)) {
+          out.push(<br key={key} />);
+          break;
+        }
+        const dangerPair = raw.match(INLINE_DROP_PAIR_OPEN_RE);
+        if (dangerPair) {
+          const tagName = dangerPair[1].toLowerCase();
+          const closeRe = new RegExp(`^</${tagName}\\s*>$`, 'i');
+          for (let j = i + 1; j < tokens.length; j += 1) {
+            if (
+              tokens[j].type === 'html' &&
+              closeRe.test(((tokens[j] as Tokens.HTML).raw || '').trim())
+            ) {
+              i = j;
+              break;
+            }
+          }
+          break;
+        }
+        // Drop all other raw inline HTML tags (zero dangerouslySetInnerHTML, zero on* handlers)
+        break;
+      }
+      default: {
+        if ('tokens' in tok && Array.isArray(tok.tokens)) {
+          out.push(...renderInlineTokens(tok.tokens, key, locale));
+        } else if ('text' in tok && typeof tok.text === 'string') {
+          out.push(decodeHtmlEntities(tok.text));
+        }
+        break;
+      }
+    }
+  }
 
-  const streamdownMode = isStreaming ? 'streaming' : 'static';
+  return out;
+}
+
+function listItemHasCheckboxToken(tokens: Token[]): boolean {
+  for (const tok of tokens) {
+    if (tok.type === 'checkbox') return true;
+    if (
+      (tok.type === 'paragraph' || tok.type === 'text') &&
+      'tokens' in tok &&
+      Array.isArray(tok.tokens) &&
+      tok.tokens.some((child) => child.type === 'checkbox')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function renderBlockTokens(
+  tokens: Token[],
+  keyPrefix: string,
+  locale: string,
+): React.ReactNode[] {
+  const out: React.ReactNode[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const key = `${keyPrefix}-${i}`;
+
+    switch (tok.type) {
+      case 'space':
+      case 'def':
+        break;
+      case 'heading': {
+        const hTok = tok as Tokens.Heading;
+        const children = renderInlineTokens(hTok.tokens, key, locale);
+        if (hTok.depth === 1) {
+          out.push(
+            <h1
+              key={key}
+              className="m-0 text-[14px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]"
+            >
+              {children}
+            </h1>,
+          );
+        } else if (hTok.depth === 2) {
+          out.push(
+            <h2
+              key={key}
+              className="m-0 text-[13px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]"
+            >
+              {children}
+            </h2>,
+          );
+        } else if (hTok.depth === 3) {
+          out.push(
+            <h3
+              key={key}
+              className="m-0 text-[12.5px] font-semibold leading-snug tracking-tight text-[var(--rh-text-primary)]"
+            >
+              {children}
+            </h3>,
+          );
+        } else {
+          out.push(
+            <h4
+              key={key}
+              className="m-0 text-[12px] font-semibold leading-snug text-[var(--rh-text-primary)]"
+            >
+              {children}
+            </h4>,
+          );
+        }
+        break;
+      }
+      case 'paragraph': {
+        const pTok = tok as Tokens.Paragraph;
+        const children = renderInlineTokens(pTok.tokens, key, locale);
+        if (children.length === 0) break;
+        out.push(
+          <p
+            key={key}
+            className="m-0 whitespace-pre-wrap break-words leading-[1.6] [overflow-wrap:anywhere]"
+          >
+            {children}
+          </p>,
+        );
+        break;
+      }
+      case 'text': {
+        const textTok = tok as Tokens.Text;
+        if (textTok.tokens && textTok.tokens.length > 0) {
+          out.push(...renderInlineTokens(textTok.tokens, key, locale));
+        } else {
+          out.push(decodeHtmlEntities(textTok.text));
+        }
+        break;
+      }
+      case 'checkbox': {
+        const cbTok = tok as Tokens.Checkbox;
+        out.push(renderTaskCheckbox(Boolean(cbTok.checked), key));
+        break;
+      }
+      case 'code': {
+        const codeTok = tok as Tokens.Code;
+        const rawLang = (codeTok.lang || '').trim().split(/\s+/)[0] || 'text';
+        out.push(
+          <CopyableOpsCodeBlock key={key} lang={rawLang} code={codeTok.text} locale={locale} />,
+        );
+        break;
+      }
+      case 'blockquote': {
+        const bqTok = tok as Tokens.Blockquote;
+        out.push(
+          <blockquote
+            key={key}
+            className="m-0 flex flex-col gap-1 rounded-r-[var(--rh-radius-sm)] border-l-2 border-[var(--rh-agent-border)] bg-[var(--rh-bg-subtle)]/70 py-1.5 pl-2.5 pr-2 text-[12px] text-[var(--rh-text-secondary)]"
+          >
+            {renderBlockTokens(bqTok.tokens, key, locale)}
+          </blockquote>,
+        );
+        break;
+      }
+      case 'hr': {
+        out.push(
+          <hr key={key} className="my-1 border-0 border-t border-[var(--rh-border-subtle)]" />,
+        );
+        break;
+      }
+      case 'list': {
+        const listTok = tok as Tokens.List;
+        const isTaskList = !listTok.ordered && listTok.items.some((item) => item.task);
+        const listChildren = listTok.items.map((item, itemIdx) => {
+          const itemKey = `${key}-li-${itemIdx}`;
+          const renderedTokens = renderBlockTokens(item.tokens, itemKey, locale);
+          const needsFallbackCheckbox = item.task && !listItemHasCheckboxToken(item.tokens);
+          return (
+            <li
+              key={itemKey}
+              className={
+                item.task
+                  ? 'task-list-item min-w-0 list-none break-words [overflow-wrap:anywhere]'
+                  : 'min-w-0 break-words [overflow-wrap:anywhere]'
+              }
+            >
+              {needsFallbackCheckbox && renderTaskCheckbox(Boolean(item.checked), `${itemKey}-cb`)}
+              {renderedTokens}
+            </li>
+          );
+        });
+        if (listTok.ordered) {
+          out.push(
+            <ol
+              key={key}
+              start={typeof listTok.start === 'number' && listTok.start !== 1 ? listTok.start : undefined}
+              className="m-0 flex list-decimal flex-col gap-1 pl-4 leading-[1.6] [&_ul]:mt-1 [&_ol]:mt-1"
+            >
+              {listChildren}
+            </ol>,
+          );
+        } else {
+          out.push(
+            <ul
+              key={key}
+              className={
+                isTaskList
+                  ? 'contains-task-list m-0 flex list-none flex-col gap-1.5 pl-0 leading-[1.6] [&_ul]:mt-1 [&_ul]:pl-5 [&_ol]:mt-1 [&_ol]:pl-5'
+                  : 'm-0 flex list-disc flex-col gap-1 pl-4 leading-[1.6] [&_ul]:mt-1 [&_ul]:list-[circle] [&_ul_ul]:list-[square] [&_ol]:mt-1'
+              }
+            >
+              {listChildren}
+            </ul>,
+          );
+        }
+        break;
+      }
+      case 'table': {
+        const tableTok = tok as Tokens.Table;
+        out.push(
+          <ScrollableMarkdownTable key={key} locale={locale}>
+            <thead>
+              <tr className="border-t border-[var(--rh-border-subtle)] first:border-t-0">
+                {tableTok.header.map((cell, cIdx) => (
+                  <th
+                    key={`${key}-th-${cIdx}`}
+                    style={cell.align ? { textAlign: cell.align } : undefined}
+                    className="whitespace-nowrap border-b border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] px-2 py-1 font-medium text-[var(--rh-text-secondary)]"
+                  >
+                    {renderInlineTokens(cell.tokens, `${key}-th-${cIdx}`, locale)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {tableTok.rows.map((row, rIdx) => (
+                <tr
+                  key={`${key}-tr-${rIdx}`}
+                  className="border-t border-[var(--rh-border-subtle)] first:border-t-0"
+                >
+                  {row.map((cell, cIdx) => (
+                    <td
+                      key={`${key}-td-${rIdx}-${cIdx}`}
+                      style={cell.align ? { textAlign: cell.align } : undefined}
+                      className="px-2 py-1 align-top text-[var(--rh-text-primary)]"
+                    >
+                      {renderInlineTokens(cell.tokens, `${key}-td-${rIdx}-${cIdx}`, locale)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </ScrollableMarkdownTable>,
+        );
+        break;
+      }
+      case 'html': {
+        const htmlTok = tok as Tokens.HTML;
+        const raw = (htmlTok.raw || htmlTok.text || '').trim();
+        if (!raw || DANGEROUS_BLOCK_TAG_RE.test(raw) || BR_TAG_RE.test(raw)) {
+          break;
+        }
+        const wrapperMatch = raw.match(SAFE_TEXT_WRAPPER_BLOCK_RE);
+        const textVal = decodeHtmlEntities(
+          stripHtmlTagsPlain(wrapperMatch ? wrapperMatch[2] || '' : raw),
+        );
+        if (textVal) {
+          out.push(
+            <p
+              key={key}
+              className="m-0 whitespace-pre-wrap break-words leading-[1.6] [overflow-wrap:anywhere]"
+            >
+              {textVal}
+            </p>,
+          );
+        }
+        break;
+      }
+      default: {
+        if ('tokens' in tok && Array.isArray(tok.tokens)) {
+          out.push(...renderBlockTokens(tok.tokens, key, locale));
+        }
+        break;
+      }
+    }
+  }
+
+  return out;
+}
+
+const MarkedMarkdownSegment = memo(function MarkedMarkdownSegment({
+  text,
+  locale,
+  isStreaming,
+}: {
+  text: string;
+  locale: string;
+  isStreaming: boolean;
+}): React.ReactElement {
+  const tokens = useMemo(() => {
+    const source = isStreaming ? completeStreamingMarkdown(text) : text;
+    return Lexer.lex(source, MARKED_LEX_OPTIONS);
+  }, [text, isStreaming]);
+
+  return (
+    <div className="flex min-w-0 max-w-full flex-col gap-2">
+      {renderBlockTokens(tokens, 'md', locale)}
+    </div>
+  );
+});
+
+function MarkdownMessageImpl({
+  text,
+  locale,
+  isStreaming = false,
+}: MarkdownMessageProps): React.ReactElement {
+  const normalizedText = useMemo(() => normalizeNestedMarkdownFences(text), [text]);
+  const segments = useMemo(() => splitSafeDetailsSegments(normalizedText), [normalizedText]);
 
   return (
     <MarkdownStreamingContext.Provider value={isStreaming}>
@@ -1307,38 +1456,20 @@ function MarkdownMessageImpl({
                 </span>
               </summary>
               {seg.body && (
-                <Streamdown
-                  mode={streamdownMode}
-                  parseIncompleteMarkdown={isStreaming}
-                  isAnimating={false}
-                  controls={false}
-                  linkSafety={LINK_SAFETY_DISABLED}
-                  remarkPlugins={SAFE_REMARK_PLUGINS}
-                  rehypePlugins={SAFE_REHYPE_PLUGINS}
-                  urlTransform={sanitizeMarkdownUrl}
-                  components={components}
-                  className="flex min-w-0 max-w-full flex-col gap-2"
-                >
-                  {seg.body}
-                </Streamdown>
+                <MarkedMarkdownSegment
+                  text={seg.body}
+                  locale={locale}
+                  isStreaming={isStreaming}
+                />
               )}
             </details>
           ) : (
-            <Streamdown
+            <MarkedMarkdownSegment
               key={`md-${idx}`}
-              mode={streamdownMode}
-              parseIncompleteMarkdown={isStreaming}
-              isAnimating={false}
-              controls={false}
-              linkSafety={LINK_SAFETY_DISABLED}
-              remarkPlugins={SAFE_REMARK_PLUGINS}
-              rehypePlugins={SAFE_REHYPE_PLUGINS}
-              urlTransform={sanitizeMarkdownUrl}
-              components={components}
-              className="flex min-w-0 max-w-full flex-col gap-2"
-            >
-              {seg.text}
-            </Streamdown>
+              text={seg.text}
+              locale={locale}
+              isStreaming={isStreaming}
+            />
           ),
         )}
         {isStreaming && (

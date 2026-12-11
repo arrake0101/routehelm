@@ -20,21 +20,21 @@ import {
   SelectValue,
   Switch,
 } from '@/components/ui';
+import { LogsApi } from '@/lib/bridge/shared';
+import { ProxyApi } from '@/lib/bridge/proxy';
+import { SettingsApi } from '@/lib/bridge/settings';
+import { ShellApi } from '@/lib/bridge/system';
+import type { LogSubscribeOptions } from '@/lib/bridge/types';
 import {
-  LogsApi,
-  ProxyApi,
-  SettingsApi,
-  ShellApi,
   formatCompactSpeedAscii,
   isTunPrivilegeError,
   safeMonoAscii,
   type CoreServiceStatus,
-  type LogSubscribeOptions,
   type ProxyApiBridge,
   type ProxyGroupDTO,
   type ProxyRuntimeStatus,
   type ProxyTrafficSample,
-} from '@/lib/bridge';
+} from '@/lib/proxy-types';
 import {
   ensureLocaleLoaded,
   isLocaleLoaded,
