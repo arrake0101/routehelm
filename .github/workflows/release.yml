@@ -699,12 +699,12 @@ jobs:
                 local appimg_tmp
                 appimg_tmp="$(mktemp -d)"
                 head -c "$offset" "$appimg" > "${appimg_tmp}/runtime.hdr"
-                mksquashfs "$appdir" "${appimg_tmp}/app.squashfs" -root-owned -noappend -comp xz -Xbcj x86 -b 1M >/dev/null
+                mksquashfs "$appdir" "${appimg_tmp}/app.squashfs" -root-owned -noappend -comp zstd -Xcompression-level 19 -b 1M -no-xattrs >/dev/null
                 cat "${appimg_tmp}/runtime.hdr" "${appimg_tmp}/app.squashfs" > "${appimg_tmp}/repacked.AppImage"
                 chmod +x "${appimg_tmp}/repacked.AppImage"
                 local new_offset
                 new_offset="$("${appimg_tmp}/repacked.AppImage" --appimage-offset 2>/dev/null || true)"
-                if [ "$new_offset" = "$offset" ] && unsquashfs -l "${appimg_tmp}/app.squashfs" >/dev/null 2>&1; then
+                if [ "$new_offset" = "$offset" ] && (cd "${appimg_tmp}" && "${appimg_tmp}/repacked.AppImage" --appimage-extract "usr/bin/routehelm" >/dev/null 2>&1); then
                   mv -f "${appimg_tmp}/repacked.AppImage" "$appimg"
                 fi
                 rm -rf "$appimg_tmp"
