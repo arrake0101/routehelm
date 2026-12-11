@@ -76,3 +76,17 @@ func TestBetaChannelTagMatchesWorkflow(t *testing.T) {
 		t.Fatalf("client betaChannelTag %q is not the tag the workflow publishes", betaChannelTag)
 	}
 }
+
+func TestReleaseWorkflowPortableArchivesAtRoot(t *testing.T) {
+	wf := readReleaseWorkflow(t)
+	for _, forbidden := range []string{`"$slimStageDir/*"`, `"$fullStageDir/*"`, `"$stageDir/*"`} {
+		if strings.Contains(wf, forbidden) {
+			t.Fatalf("release workflow must pack portable archives via Push-Location, not %s (keeps stage prefix in 7-Zip)", forbidden)
+		}
+	}
+	for _, required := range []string{"Push-Location $slimStageDir", "Push-Location $fullStageDir", `$paths -notcontains "routehelm.exe"`} {
+		if !strings.Contains(wf, required) {
+			t.Fatalf("release workflow missing root-layout portable archive guard %q", required)
+		}
+	}
+}

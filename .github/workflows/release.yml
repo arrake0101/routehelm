@@ -430,14 +430,39 @@ jobs:
           $zipName = "RouteHelm_${env:VERSION}_x64-portable.zip"
           $sevenZipName = "RouteHelm_${env:VERSION}_x64-portable.7z"
           $fullSevenZipName = "RouteHelm_${env:VERSION}_x64-full-portable.7z"
-          Remove-Item -Force -ErrorAction SilentlyContinue $zipName, $sevenZipName, $fullSevenZipName
+          $zipOut = Join-Path $repoRoot $zipName
+          $sevenZipOut = Join-Path $repoRoot $sevenZipName
+          $fullSevenZipOut = Join-Path $repoRoot $fullSevenZipName
+          Remove-Item -Force -ErrorAction SilentlyContinue $zipOut, $sevenZipOut, $fullSevenZipOut
 
-          & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zipName "$slimStageDir/*"
-          if ($LASTEXITCODE -ne 0) { throw "7z slim portable zip creation failed!" }
-          & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $sevenZipName "$slimStageDir/*"
-          if ($LASTEXITCODE -ne 0) { throw "7z slim portable BCJ2 7z creation failed!" }
-          & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $fullSevenZipName "$fullStageDir/*"
-          if ($LASTEXITCODE -ne 0) { throw "7z full portable BCJ2 7z creation failed!" }
+          Push-Location $slimStageDir
+          try {
+            & $sevenZip a -tzip -mx=9 -mfb=258 -mpass=15 $zipOut *
+            if ($LASTEXITCODE -ne 0) { throw "7z slim portable zip creation failed!" }
+            & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $sevenZipOut *
+            if ($LASTEXITCODE -ne 0) { throw "7z slim portable BCJ2 7z creation failed!" }
+          } finally {
+            Pop-Location
+          }
+
+          Push-Location $fullStageDir
+          try {
+            & $sevenZip a -t7z -m0=BCJ2 -m1=LZMA:d=32m -m2=LZMA:d=19 -m3=LZMA:d=19 -mb0:1 -mb0s1:2 -mb0s2:3 -mx=9 -ms=on $fullSevenZipOut *
+            if ($LASTEXITCODE -ne 0) { throw "7z full portable BCJ2 7z creation failed!" }
+          } finally {
+            Pop-Location
+          }
+
+          foreach ($archive in @($zipOut, $sevenZipOut, $fullSevenZipOut)) {
+            $paths = @(& $sevenZip l -slt $archive | Where-Object { $_ -like "Path = *" } | ForEach-Object { $_.Substring(7).Trim() } | Select-Object -Skip 1)
+            if ($LASTEXITCODE -ne 0) { throw "7z list failed for $archive" }
+            if ($paths -notcontains "routehelm.exe") {
+              throw "Archive $archive missing root-level routehelm.exe (entries: $($paths -join ', '))"
+            }
+            if ($paths | Where-Object { $_ -match '^portable-stage' }) {
+              throw "Archive $archive must not wrap files in portable-stage* directory (entries: $($paths -join ', '))"
+            }
+          }
 
           $uploadAssets = @($slimNsisName, $fullNsisName, $zipName, $sevenZipName, $fullSevenZipName)
           gh release upload "$env:TAG" @uploadAssets --clobber --repo "${env:GITHUB_REPOSITORY}"
