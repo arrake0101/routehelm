@@ -236,7 +236,7 @@ jobs:
           UPDATER_PUB_KEY: ${{ secrets.ROUTEHELM_UPDATER_PUBLIC_KEY }}
           UPDATER_PRIV_KEY: ${{ secrets.ROUTEHELM_UPDATER_PRIVATE_KEY }}
         run: |
-          EXTRA="-X routehelm/internal/updater.DefaultAppVersion=${REL_VERSION}"
+          EXTRA="-X routehelm/internal/updater.DefaultAppVersion=${REL_VERSION} -X routehelm/internal/updater.DefaultRepoBase=https://github.com/${GITHUB_REPOSITORY}"
           PUB_HEX="$(node -e '
             const crypto = require("crypto");
             const explicitPub = (process.env.UPDATER_PUB_KEY || "").trim();
@@ -853,8 +853,8 @@ jobs:
             const baseUrl = `https://github.com/${repo}/releases/download/${tag}`;
 
             if (!privRaw) {
-              console.warn("ROUTEHELM_UPDATER_PRIVATE_KEY secret not set; skipping latest.json generation.");
-              process.exit(0);
+              console.error("::error::ROUTEHELM_UPDATER_PRIVATE_KEY secret is not set; a release without a signed latest.json would publish an update channel that every client fails to read. Configure the secret (or delete the updater publish step in forks) before releasing.");
+              process.exit(1);
             }
 
             let privKey;
@@ -930,6 +930,12 @@ jobs:
 
           if [ "$IS_PRE" = "true" ]; then
             gh release edit "$TAG" --draft=false --prerelease --repo "${GITHUB_REPOSITORY}"
+            # Mirror the beta manifest onto a rolling "beta" tag: GitHub's
+            # releases/latest alias never resolves to a prerelease, so beta
+            # clients read https://github.com/<repo>/releases/download/beta/latest.json
+            gh release view beta --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1 \
+              || gh release create beta --repo "${GITHUB_REPOSITORY}" --prerelease --title "RouteHelm Beta Channel" --notes "Rolling beta channel manifest (replaced on every prerelease)."
+            gh release upload beta release-assets/latest.json --clobber --repo "${GITHUB_REPOSITORY}"
           else
             gh release edit "$TAG" --draft=false --latest --repo "${GITHUB_REPOSITORY}"
           fi
