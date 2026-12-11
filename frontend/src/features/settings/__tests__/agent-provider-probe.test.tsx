@@ -5,12 +5,16 @@ import { AgentApi } from '@/lib/bridge';
 import { defaultSettings } from '@/lib/settings-schema';
 
 /**
- * Provider model detection: users should be able to paste an endpoint + API key,
- * click "Detect models", and get the real model list back instead of hand-typing
- * a comma-separated guess. These tests lock in both the happy path (chips render
- * and multi-select writes back to the models field) and the failure diagnostics.
+ * Provider model configuration, modelled on DeepSeek Harness's settings UX:
+ *
+ * - the model list is editable ROWS (order = routing priority), not a
+ *   comma-separated string;
+ * - a probe returns CANDIDATES the user confirms, never configuration written
+ *   behind their back — models the endpoint does not list are preserved;
+ * - confirming an empty selection is refused, because an empty list silently
+ *   changes runtime routing.
  */
-describe('Agent settings: provider model detection', () => {
+describe('Agent settings: provider model configuration', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -20,60 +24,114 @@ describe('Agent settings: provider model detection', () => {
     await screen.findByTestId('agent-provider-form');
   };
 
-  it('detects models from an endpoint + API key and lets the user toggle them into the model list', async () => {
-    const probeSpy = vi.spyOn(AgentApi, 'probeProviderModels').mockResolvedValue({
+  const mockProbe = (models: string[]) =>
+    vi.spyOn(AgentApi, 'probeProviderModels').mockResolvedValue({
       ok: true,
       endpoint: 'https://api.example.com/v1',
       modelsUrl: 'https://api.example.com/v1/models',
-      models: ['gpt-4o', 'gpt-4o-mini', 'o3'],
+      models,
       latencyMs: 87,
       authUsed: 'bearer',
     });
 
+  it('edits models as ordered rows with add / remove / move controls', async () => {
     render(
       <AgentSettingsTab settings={defaultSettings()} locale="zh-CN" onProposeHighRiskPatch={vi.fn()} />,
     );
     await openProviderForm();
 
+    const rows = screen.getByTestId('agent-provider-models');
+    expect(rows).toBeInTheDocument();
+
+    // Seed a second row and give both ids.
+    fireEvent.click(screen.getByTestId('agent-provider-models-add'));
+    fireEvent.change(screen.getByTestId('agent-provider-models-input-0'), {
+      target: { value: 'model-a' },
+    });
+    fireEvent.change(screen.getByTestId('agent-provider-models-input-1'), {
+      target: { value: 'model-b' },
+    });
+    expect(screen.getByTestId('agent-provider-models-count').textContent).toBe('2');
+
+    // Order is routing priority, so move controls must actually reorder.
+    fireEvent.click(screen.getByTestId('agent-provider-models-down-0'));
+    expect((screen.getByTestId('agent-provider-models-input-0') as HTMLInputElement).value).toBe('model-b');
+    expect((screen.getByTestId('agent-provider-models-input-1') as HTMLInputElement).value).toBe('model-a');
+
+    // Up button is disabled on the first row; down is disabled on the last.
+    expect(screen.getByTestId('agent-provider-models-up-0')).toBeDisabled();
+    expect(screen.getByTestId('agent-provider-models-down-1')).toBeDisabled();
+
+    // Removing the second row leaves one.
+    fireEvent.click(screen.getByTestId('agent-provider-models-remove-1'));
+    expect(screen.getByTestId('agent-provider-models-count').textContent).toBe('1');
+  });
+
+  it('treats a probe as candidates: existing models survive and the user confirms the merge', async () => {
+    const probeSpy = mockProbe(['gpt-4o', 'gpt-4o-mini', 'o3']);
+
+    const settings = defaultSettings();
+    settings.agent.providers['saved'] = {
+      kind: 'openai-compat',
+      endpoint: 'https://api.example.com/v1',
+      secretRef: 'vault://providers/abc',
+      enabled: true,
+      priority: 3,
+      // Configured but NOT returned by the endpoint — must not be dropped by a probe.
+      models: ['legacy-model'],
+    };
+
+    render(
+      <AgentSettingsTab settings={settings} locale="zh-CN" onProposeHighRiskPatch={vi.fn()} />,
+    );
+    fireEvent.click(await screen.findByTestId('agent-provider-edit-saved'));
+    await screen.findByTestId('agent-provider-form');
+    fireEvent.click(screen.getByTestId('agent-provider-probe-btn'));
+
+    // Probe runs against the form's endpoint + the stored vault ref.
+    await screen.findByTestId('model-candidate-picker');
+    expect(probeSpy.mock.calls[0][0]).toMatchObject({
+      endpoint: 'https://api.example.com/v1',
+      secretRef: 'vault://providers/abc',
+    });
+    // Detected models are NOT auto-written: the rows still hold the configured value.
+    expect((screen.getByTestId('agent-provider-models-input-0') as HTMLInputElement).value).toBe('legacy-model');
+
+    // The picker lists detected + the unlisted-but-configured model.
+    expect(screen.getByTestId('model-candidate-gpt-4o')).toBeInTheDocument();
+    expect(screen.getByTestId('model-candidate-legacy-model')).toBeInTheDocument();
+    expect(screen.getByTestId('model-candidate-legacy-model').textContent).toContain('未在列表中');
+    // legacy-model is checked because it is already configured.
+    expect(screen.getByTestId('model-candidate-legacy-model')).toHaveAttribute('data-checked', 'true');
+
+    // Check everything, apply, and the rows now hold the merged list.
+    fireEvent.click(screen.getByTestId('model-candidate-select-all'));
+    fireEvent.click(screen.getByTestId('model-candidate-confirm'));
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-provider-models-count').textContent).toBe('4');
+    });
+    expect((screen.getByTestId('agent-provider-models-input-0') as HTMLInputElement).value).toBe('gpt-4o');
+  });
+
+  it('refuses a confirmation that would empty the model list', async () => {
+    mockProbe(['m1']);
+
+    render(
+      <AgentSettingsTab settings={defaultSettings()} locale="zh-CN" onProposeHighRiskPatch={vi.fn()} />,
+    );
+    await openProviderForm();
     fireEvent.change(screen.getByTestId('agent-provider-endpoint-input'), {
       target: { value: 'https://api.example.com/v1' },
     });
-    fireEvent.change(screen.getByTestId('agent-provider-apikey-input'), {
-      target: { value: 'sk-live-abc123' },
-    });
     fireEvent.click(screen.getByTestId('agent-provider-probe-btn'));
+    await screen.findByTestId('model-candidate-picker');
 
-    await screen.findByTestId('agent-probe-result');
-    expect(probeSpy).toHaveBeenCalledTimes(1);
-    // The transient API key is sent to the probe but never echoed into the model field.
-    expect(probeSpy.mock.calls[0][0]).toMatchObject({
-      endpoint: 'https://api.example.com/v1',
-      apiKey: 'sk-live-abc123',
-      kind: 'anthropic-compat',
-    });
+    fireEvent.click(screen.getByTestId('model-candidate-clear'));
+    fireEvent.click(screen.getByTestId('model-candidate-confirm'));
 
-    // Successful probe auto-fills the models input with all detected ids.
-    const modelsInput = screen.getByTestId('agent-provider-models-input') as HTMLInputElement;
-    expect(modelsInput.value).toBe('gpt-4o, gpt-4o-mini, o3');
-    expect(screen.getByTestId('agent-probe-summary').textContent).toContain('3');
-
-    // Deselecting a chip removes it from the comma list.
-    fireEvent.click(screen.getByTestId('agent-probe-model-gpt-4o-mini'));
-    expect(modelsInput.value).toBe('gpt-4o, o3');
-    expect(screen.getByTestId('agent-probe-model-gpt-4o-mini')).toHaveAttribute(
-      'data-selected',
-      'false',
-    );
-
-    // Re-selecting adds it back (appended at the end of the ordered list).
-    fireEvent.click(screen.getByTestId('agent-probe-model-gpt-4o-mini'));
-    expect(modelsInput.value).toBe('gpt-4o, o3, gpt-4o-mini');
-
-    // Clear wipes the field, Select all restores every detected model.
-    fireEvent.click(screen.getByTestId('agent-probe-clear'));
-    expect(modelsInput.value).toBe('');
-    fireEvent.click(screen.getByTestId('agent-probe-select-all'));
-    expect(modelsInput.value).toBe('gpt-4o, gpt-4o-mini, o3');
+    expect((await screen.findByTestId('model-candidate-refusal')).textContent).toContain('至少保留一个模型');
+    // Still open — nothing applied.
+    expect(screen.getByTestId('model-candidate-picker')).toBeInTheDocument();
   });
 
   it('surfaces a localized auth-rejected diagnostic instead of a raw error dump', async () => {
@@ -97,9 +155,8 @@ describe('Agent settings: provider model detection', () => {
     });
     fireEvent.click(screen.getByTestId('agent-provider-probe-btn'));
 
-    const failure = await screen.findByTestId('agent-probe-failure');
+    const failure = await screen.findByTestId('agent-probe-failure-panel');
     expect(failure.textContent).toContain('HTTP 401');
-    // Localized hint, not the machine code.
     expect(failure.textContent).toContain('认证被拒绝');
     expect(failure.textContent).not.toContain('auth_rejected');
   });
@@ -120,46 +177,11 @@ describe('Agent settings: provider model detection', () => {
     expect(probeSpy).not.toHaveBeenCalled();
   });
 
-  it('reuses the stored vault reference when re-probing a saved provider without retyping the key', async () => {
-    const settings = defaultSettings();
-    settings.agent.providers['saved-provider'] = {
-      kind: 'openai-compat',
-      endpoint: 'https://api.saved.example/v1',
-      secretRef: 'vault://providers/stored123',
-      enabled: true,
-      priority: 9,
-      models: ['m1'],
-    };
-    const probeSpy = vi.spyOn(AgentApi, 'probeProviderModels').mockResolvedValue({
-      ok: true,
-      endpoint: 'https://api.saved.example/v1',
-      modelsUrl: 'https://api.saved.example/v1/models',
-      models: ['m1', 'm2'],
-      latencyMs: 30,
-      authUsed: 'x-api-key',
-    });
-
-    render(
-      <AgentSettingsTab settings={settings} locale="en-US" onProposeHighRiskPatch={vi.fn()} />,
-    );
-    fireEvent.click(await screen.findByTestId('agent-provider-edit-saved-provider'));
-    await screen.findByTestId('agent-provider-form');
-    fireEvent.click(screen.getByTestId('agent-provider-probe-btn'));
-
-    await screen.findByTestId('agent-probe-result');
-    expect(probeSpy.mock.calls[0][0]).toEqual({
-      endpoint: 'https://api.saved.example/v1',
-      kind: 'openai-compat',
-      secretRef: 'vault://providers/stored123',
-    });
-  });
-
   it('groups the page into sub-tabs so providers, runtime, catalog and advanced stay scannable', async () => {
     render(
       <AgentSettingsTab settings={defaultSettings()} locale="zh-CN" onProposeHighRiskPatch={vi.fn()} />,
     );
 
-    // Providers pane is visible by default, the other three are hidden.
     expect(await screen.findByTestId('agent-pane-providers')).not.toHaveAttribute('hidden');
     expect(screen.getByTestId('agent-pane-runtime')).toHaveAttribute('hidden');
     expect(screen.getByTestId('agent-pane-catalog')).toHaveAttribute('hidden');
@@ -172,13 +194,9 @@ describe('Agent settings: provider model detection', () => {
     });
 
     fireEvent.click(screen.getByTestId('agent-subtab-catalog'));
-    await waitFor(() => {
-      expect(screen.getByTestId('agent-pane-catalog')).not.toHaveAttribute('hidden');
-    });
+    await waitFor(() => expect(screen.getByTestId('agent-pane-catalog')).not.toHaveAttribute('hidden'));
 
     fireEvent.click(screen.getByTestId('agent-subtab-advanced'));
-    await waitFor(() => {
-      expect(screen.getByTestId('agent-pane-advanced')).not.toHaveAttribute('hidden');
-    });
+    await waitFor(() => expect(screen.getByTestId('agent-pane-advanced')).not.toHaveAttribute('hidden'));
   });
 });

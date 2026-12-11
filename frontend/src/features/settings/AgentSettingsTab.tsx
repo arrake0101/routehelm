@@ -1,5 +1,4 @@
 import {
-  CheckCircle2Icon,
   ChevronDownIcon,
   ChevronUpIcon,
   CpuIcon,
@@ -50,6 +49,8 @@ import {
   type ProviderConfig,
   type Settings,
 } from '@/lib/settings-schema';
+import { ModelCandidatePicker } from './ModelCandidatePicker';
+import { ModelRowsEditor } from './ModelRowsEditor';
 
 function tFallback(locale: string, key: string, zh: string, en: string): string {
   const resolved = translate(locale, key);
@@ -126,7 +127,7 @@ export function AgentSettingsTab({
   const [provId, setProvId] = useState('custom-anth');
   const [provKind, setProvKind] = useState<ProviderConfig['kind']>('anthropic-compat');
   const [provEndpoint, setProvEndpoint] = useState('https://api.anthropic.com/v1');
-  const [provModels, setProvModels] = useState('claude-sonnet-4');
+  const [provModels, setProvModels] = useState<string[]>(['claude-sonnet-4']);
   const [provApiKey, setProvApiKey] = useState('');
   const [provError, setProvError] = useState('');
   const [probingModels, setProbingModels] = useState(false);
@@ -241,7 +242,7 @@ export function AgentSettingsTab({
     setProvId(id);
     setProvKind(p.kind);
     setProvEndpoint(p.endpoint);
-    setProvModels((p.models ?? []).join(', '));
+    setProvModels(p.models && p.models.length > 0 ? [...p.models] : ['']);
     setProvApiKey('');
     setProvError('');
     setShowAddProvider(true);
@@ -339,9 +340,9 @@ export function AgentSettingsTab({
       };
       const res = await AgentApi.probeProviderModels(input);
       setProbeResult(res);
-      if (res.ok && res.models.length > 0) {
-        setProvModels(res.models.join(', '));
-      }
+      // Deliberately does NOT write into the model list here: the result is a
+      // set of candidates the user confirms in ModelCandidatePicker. Overwriting
+      // the draft would lose models this endpoint happens not to list.
     } catch (e) {
       setProbeError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -396,10 +397,7 @@ export function AgentSettingsTab({
         setProvApiKey('');
       }
 
-      const models = provModels
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const models = provModels.map((s) => s.trim()).filter(Boolean);
 
       const existing = settings.agent.providers[id];
       const nextProviders: Record<string, ProviderConfig> = {
@@ -678,7 +676,7 @@ export function AgentSettingsTab({
                   setProvId('custom-anth');
                   setProvKind('anthropic-compat');
                   setProvEndpoint('https://api.anthropic.com/v1');
-                  setProvModels('claude-sonnet-4');
+                  setProvModels(['claude-sonnet-4']);
                   setProvApiKey('');
                   setProvError('');
                   setShowAddProvider(true);
@@ -725,14 +723,15 @@ export function AgentSettingsTab({
                   value={provEndpoint}
                   onChange={(e) => setProvEndpoint(e.target.value)}
                 />
-                <Input
-                  aria-label={t('core.agent.settings.providerModelsLabel')}
-                  data-testid="agent-provider-models-input"
-                  placeholder="claude-sonnet-4, glm-5"
-                  value={provModels}
-                  onChange={(e) => setProvModels(e.target.value)}
-                />
               </div>
+
+              <ModelRowsEditor
+                models={provModels}
+                onChange={setProvModels}
+                locale={locale}
+                disabled={savingProvider}
+                testIdPrefix="agent-provider-models"
+              />
               <div className="flex flex-wrap items-center gap-2">
                 <SecretInput
                   aria-label={t('core.agent.settings.providerApiKeyLabel')}
@@ -792,122 +791,36 @@ export function AgentSettingsTab({
                 </Alert>
               )}
 
-              {probeResult && (
+              {probeResult && !probeResult.ok && (
                 <div
-                  className="flex flex-col gap-2 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2.5"
-                  data-testid="agent-probe-result"
-                  data-ok={probeResult.ok ? 'true' : 'false'}
+                  className="flex flex-col gap-1 rounded-[var(--rh-radius-md)] border border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)]/50 p-2.5 text-[11.5px]"
+                  data-testid="agent-probe-failure-panel"
                 >
-                  {probeResult.ok ? (
-                    <>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--rh-text-secondary)]">
-                        <CheckCircle2Icon className="h-3.5 w-3.5 text-[var(--rh-success)]" />
-                        <span data-testid="agent-probe-summary">
-                          {t('core.agent.settings.probeModelsOk', {
-                            count: String(probeResult.models.length),
-                            latency: String(probeResult.latencyMs),
-                          })}
-                        </span>
-                        <Badge variant="neutral" className="mono text-[10px]">
-                          {probeResult.authUsed}
-                        </Badge>
-                        <span className="mono text-[10.5px] text-[var(--rh-text-muted)]">
-                          {stripCjkInMono(probeResult.modelsUrl)}
-                        </span>
-                      </div>
-                      {probeResult.models.length > 0 ? (
-                        <>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              data-testid="agent-probe-select-all"
-                              onClick={() => setProvModels(probeResult.models.join(', '))}
-                            >
-                              {t('core.agent.settings.probeModelsPickAll')}
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="ghost"
-                              data-testid="agent-probe-clear"
-                              onClick={() => setProvModels('')}
-                            >
-                              {t('core.agent.settings.probeModelsClear')}
-                            </Button>
-                            <span className="text-[10.5px] text-[var(--rh-text-muted)]">
-                              {t('core.agent.settings.probeModelsSelected', {
-                                count: String(
-                                  provModels
-                                    .split(',')
-                                    .map((v) => v.trim())
-                                    .filter(Boolean).length,
-                                ),
-                                total: String(probeResult.models.length),
-                              })}
-                            </span>
-                          </div>
-                          <div
-                            className="flex max-h-[160px] flex-wrap content-start gap-1 overflow-y-auto"
-                            data-testid="agent-probe-model-chips"
-                          >
-                            {probeResult.models.map((m) => {
-                              const selected = provModels
-                                .split(',')
-                                .map((v) => v.trim())
-                                .filter(Boolean)
-                                .includes(m);
-                              return (
-                                <button
-                                  key={m}
-                                  type="button"
-                                  data-testid={`agent-probe-model-${m}`}
-                                  data-selected={selected ? 'true' : 'false'}
-                                  className={`mono cursor-pointer rounded-[var(--rh-radius-sm)] border px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                                    selected
-                                      ? 'border-[var(--rh-primary-border)] bg-[var(--rh-primary-soft)] text-[var(--rh-text-primary)]'
-                                      : 'border-[var(--rh-border-subtle)] bg-[var(--rh-bg-subtle)] text-[var(--rh-text-secondary)] hover:border-[var(--rh-primary-border)]'
-                                  }`}
-                                  onClick={() => {
-                                    const current = provModels
-                                      .split(',')
-                                      .map((v) => v.trim())
-                                      .filter(Boolean);
-                                    const next = selected
-                                      ? current.filter((v) => v !== m)
-                                      : [...current, m];
-                                    setProvModels(next.join(', '));
-                                  }}
-                                >
-                                  {stripCjkInMono(m)}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </>
-                      ) : (
-                        <div
-                          className="text-[11px] text-[var(--rh-text-muted)]"
-                          data-testid="agent-probe-empty"
-                        >
-                          {t('core.agent.settings.probeModelsEmpty')}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="flex flex-col gap-1 text-[11.5px]" data-testid="agent-probe-failure">
-                      <span className="text-[var(--rh-danger)]">
-                        {t('core.agent.settings.probeModelsFailed', {
-                          error: probeResult.error || 'unknown',
-                        })}
-                      </span>
-                      {probeHintText(probeResult.hint) && (
-                        <span className="text-[var(--rh-text-secondary)]">
-                          {probeHintText(probeResult.hint)}
-                        </span>
-                      )}
-                    </div>
+                  <span className="text-[var(--rh-danger)]">
+                    {t('core.agent.settings.probeModelsFailed', {
+                      error: probeResult.error || 'unknown',
+                    })}
+                  </span>
+                  {probeHintText(probeResult.hint) && (
+                    <span className="text-[var(--rh-text-secondary)]">
+                      {probeHintText(probeResult.hint)}
+                    </span>
                   )}
                 </div>
+              )}
+
+              {probeResult && probeResult.ok && (
+                <ModelCandidatePicker
+                  detected={probeResult.models}
+                  configured={provModels}
+                  locale={locale}
+                  busy={savingProvider}
+                  onConfirm={(next) => {
+                    setProvModels(next);
+                    setProbeResult(null);
+                  }}
+                  onCancel={() => setProbeResult(null)}
+                />
               )}
             </div>
           )}
@@ -1281,7 +1194,7 @@ export function AgentSettingsTab({
                                 : 'openai-compat',
                           );
                           setProvEndpoint(cp.api || 'https://api.openai.com/v1');
-                          setProvModels(cp.models.map((m) => m.id).join(', '));
+                          setProvModels(cp.models.map((m) => m.id));
                           setProvApiKey('');
                           setShowAddProvider(true);
                         }}
