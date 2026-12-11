@@ -331,6 +331,29 @@ export interface MagpieStatus {
   pid?: number;
 }
 
+/** Ad-hoc provider endpoint probe: GET {base}/models with optional auth. */
+export interface ProviderModelProbeInput {
+  endpoint: string;
+  kind: string;
+  /** Transient plaintext typed by the user; never persisted by the probe. */
+  apiKey?: string;
+  /** Alternative to apiKey once the provider is saved. */
+  secretRef?: string;
+}
+
+export interface ProviderModelProbeResult {
+  ok: boolean;
+  endpoint: string;
+  modelsUrl: string;
+  models: string[];
+  latencyMs: number;
+  /** 'bearer' | 'x-api-key' | 'none' — never the credential itself. */
+  authUsed: string;
+  error?: string;
+  /** Machine-readable failure category, e.g. 'auth_rejected'. */
+  hint?: string;
+}
+
 export interface CatalogModel {
   id: string;
   providerId: string;

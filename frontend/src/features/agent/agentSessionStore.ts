@@ -52,6 +52,14 @@ export interface SessionScrollSnapshot {
 export const DRAWER_WIDTH_STORAGE_KEY = 'routehelm.agent.drawerWidthPx';
 export const SIDEBAR_COLLAPSED_STORAGE_KEY = 'routehelm.agent.workspaceSidebarCollapsed';
 export const COLLAPSED_DATE_GROUPS_STORAGE_KEY = 'routehelm.agent.collapsedDateGroups';
+/**
+ * Last model the user explicitly picked. Persisted separately from session
+ * state because it must survive an app restart: the composer would otherwise
+ * open on the routing default every launch and silently discard the user's
+ * choice. Only a *manual* selection is stored — falling back to the routing
+ * default must not overwrite it.
+ */
+export const MODEL_SELECTION_STORAGE_KEY = 'routehelm.agent.modelSelection';
 export const DEFAULT_DRAWER_WIDTH_PX = 420;
 export const MIN_DRAWER_WIDTH_PX = 340;
 export const MAX_DRAWER_WIDTH_PX = 680;
@@ -97,6 +105,50 @@ export function writeStoredSidebarCollapsed(collapsed: boolean): void {
     if (typeof window !== 'undefined' && window.localStorage) {
       window.localStorage.setItem(SIDEBAR_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
     }
+  } catch {
+  }
+}
+
+export interface StoredModelSelection {
+  providerId: string;
+  modelId: string;
+}
+
+/**
+ * Read the persisted manual model selection.
+ *
+ * Returns null when nothing was ever stored, or when the stored value is not a
+ * well-formed {providerId, modelId} pair — a malformed entry must not wedge the
+ * composer on a model that cannot resolve.
+ */
+export function readStoredModelSelection(): StoredModelSelection | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(MODEL_SELECTION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const rec = parsed as Record<string, unknown>;
+    const providerId = typeof rec.providerId === 'string' ? rec.providerId.trim() : '';
+    const modelId = typeof rec.modelId === 'string' ? rec.modelId.trim() : '';
+    if (!providerId || !modelId) return null;
+    return { providerId, modelId };
+  } catch {
+    return null;
+  }
+}
+
+export function writeStoredModelSelection(selection: StoredModelSelection | null): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (!selection || !selection.providerId || !selection.modelId) {
+      window.localStorage.removeItem(MODEL_SELECTION_STORAGE_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      MODEL_SELECTION_STORAGE_KEY,
+      JSON.stringify({ providerId: selection.providerId, modelId: selection.modelId }),
+    );
   } catch {
   }
 }
@@ -334,9 +386,15 @@ function createInitialState(): AgentSessionStoreState {
     draft: '',
     contextRefs: [],
     dismissedFocusedHostIds: [],
-    selectedProviderId: '',
-    selectedModelId: '',
-    hasManualModelOverride: false,
+    // Restore the last manual model choice so a restart does not silently fall
+    // back to the routing default. A selection with no manual override is a
+    // derived routing default and is intentionally not restored.
+    ...(() => {
+      const stored = readStoredModelSelection();
+      return stored
+        ? { selectedProviderId: stored.providerId, selectedModelId: stored.modelId, hasManualModelOverride: true }
+        : { selectedProviderId: '', selectedModelId: '', hasManualModelOverride: false };
+    })(),
     truncatedNoticeBySession: {},
     streamErrorBySession: {},
     rescueContext: null,
@@ -677,6 +735,13 @@ export class AgentSessionStore {
     });
   }
 
+  /**
+   * Set the composer's model selection.
+   *
+   * Deliberately does NOT persist: callers include derived routing defaults and
+   * per-session restores, neither of which is a user preference. Use
+   * {@link rememberModelSelection} for an explicit pick.
+   */
   setModelSelection(providerId: string, modelId: string, hasManualModelOverride: boolean): void {
     this.setState((prev) => {
       if (
@@ -693,6 +758,21 @@ export class AgentSessionStore {
         hasManualModelOverride,
       };
     });
+  }
+
+  /**
+   * Record an explicit user pick and make it the value restored on next launch.
+   *
+   * Only this path writes storage. Browsing an old session or falling back to
+   * the routing default must not rewrite the remembered preference, otherwise
+   * the "last choice" would drift every time the user reads history.
+   */
+  rememberModelSelection(providerId: string, modelId: string): void {
+    const pid = providerId.trim();
+    const mid = modelId.trim();
+    if (!pid || !mid) return;
+    this.setModelSelection(pid, mid, true);
+    writeStoredModelSelection({ providerId: pid, modelId: mid });
   }
 
   setTruncatedNotice(sessionId: string, notice: TruncatedNoticeState | null): void {

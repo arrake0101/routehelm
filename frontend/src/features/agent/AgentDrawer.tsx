@@ -65,6 +65,7 @@ import {
   DEFAULT_DRAWER_WIDTH_PX,
   useAgentSessionStore,
   useAgentStoreSelector,
+  writeStoredModelSelection,
   type TruncatedNoticeState,
 } from './agentSessionStore';
 import {
@@ -590,7 +591,17 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
     if (hasManualModelOverride) {
       const curProv = settings.agent.providers[selectedProviderId];
       const isMagpie = selectedProviderId === 'magpie-local' || curProv?.kind === 'magpie';
-      if (!isMagpie && (!curProv || !curProv.enabled)) {
+      // A restored or remembered pick is only honoured while it still resolves:
+      // the provider must exist and be enabled, and (for non-Magpie routes) the
+      // model must still be in that provider's list. Otherwise the composer
+      // would send a model the route no longer serves and fail on every turn.
+      const modelStillServed =
+        isMagpie ||
+        !curProv ||
+        !curProv.models ||
+        curProv.models.length === 0 ||
+        curProv.models.some((m) => m.trim() === selectedModelId.trim());
+      if (!isMagpie && (!curProv || !curProv.enabled || !modelStillServed)) {
         const fallbackPid = settings.agent.routing.primary || 'magpie-local';
         const fallbackFirst = settings.agent.providers[fallbackPid]?.models?.[0] || '';
         const fallbackMid =
@@ -600,6 +611,9 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           (!fallbackFirst || fallbackFirst === 'magpie-default')
             ? magpie.models[0]
             : fallbackFirst || (fallbackPid === 'magpie-local' ? 'magpie-default' : '');
+        // Drop the stale preference too, so the next launch does not restore a
+        // selection that has already been proven unusable.
+        writeStoredModelSelection(null);
         store.setModelSelection(fallbackPid, fallbackMid, false);
       }
       return;
@@ -765,6 +779,18 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
           store.patchSessionMeta(detail.session.id, { unread: false });
           await AgentApi.markSessionRead(sid);
           void refreshUnread();
+        }
+        // Follow the session's own route: a conversation that was held with a
+        // particular provider+model reopens on it, rather than inheriting
+        // whatever the composer happened to show. Sessions that never recorded
+        // a route fall through to the routing default (handled by the effect
+        // above) instead of being pinned to an empty selection.
+        const sessionProvider = (detail.session.providerId || '').trim();
+        const sessionModel = (detail.session.modelId || '').trim();
+        if (sessionProvider && sessionModel) {
+          // Per-session route, not a preference: show it without rewriting the
+          // remembered launch selection.
+          store.setModelSelection(sessionProvider, sessionModel, true);
         }
         return detail;
       } catch {
@@ -1036,7 +1062,9 @@ const AgentDrawerImpl = forwardRef<AgentDrawerHandle, AgentDrawerProps>(function
 
   const handleSelectModel = useCallback(
     (pid: string, mid: string) => {
-      store.setModelSelection(pid, mid, true);
+      // The only path that records a durable preference: the user clicked a
+      // model in the picker.
+      store.rememberModelSelection(pid, mid);
     },
     [store],
   );

@@ -210,6 +210,70 @@ export interface MultiHostHostStatus {
     "error"?: string;
 }
 
+/**
+ * ProviderModelProbeInput describes an ad-hoc "does this endpoint+key work, and
+ * what models does it serve?" check performed before a provider is saved.
+ * 
+ * APIKey is transient plaintext typed by the user in the settings form. It is
+ * never persisted here: the caller stores it in Vault first and passes SecretRef
+ * once the provider is actually saved. Exactly one of APIKey / SecretRef is used.
+ */
+export interface ProviderModelProbeInput {
+    /**
+     * Endpoint accepts either a bare base ("https://api.openai.com") or one that
+     * already ends in /v1, with or without a trailing slash.
+     */
+    "endpoint": string;
+
+    /**
+     * Kind selects the auth header dialect: "anthropic-compat" uses
+     * x-api-key + anthropic-version, everything else uses Authorization: Bearer.
+     */
+    "kind": string;
+
+    /**
+     * APIKey is optional transient plaintext. Probe works without it for
+     * unauthenticated gateways.
+     */
+    "apiKey"?: string;
+
+    /**
+     * SecretRef is an alternative to APIKey, resolved from Vault in-memory.
+     */
+    "secretRef"?: string;
+}
+
+/**
+ * ProviderModelProbeResult is the scrubbed outcome of a probe. It never carries
+ * the API key or any Authorization value back to the caller.
+ */
+export interface ProviderModelProbeResult {
+    "ok": boolean;
+
+    /**
+     * normalized base actually queried
+     */
+    "endpoint": string;
+
+    /**
+     * full URL queried (safe: no credentials)
+     */
+    "modelsUrl": string;
+    "models": string[] | null;
+    "latencyMs": number;
+
+    /**
+     * AuthUsed reports which header dialect was sent, never the value.
+     */
+    "authUsed": string;
+    "error"?: string;
+
+    /**
+     * Hint is a human-readable diagnostic when OK is false.
+     */
+    "hint"?: string;
+}
+
 export interface ResolveSecretInputPayload {
     /**
      * "submit" | "cancel"

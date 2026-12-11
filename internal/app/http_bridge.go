@@ -1290,6 +1290,14 @@ func dispatchRPCOther(deps *Deps, name, trimmed string) (any, int, *rpcError) {
 		return deps.AgentSvc.PreviewPromptSecrets(in.Raw), http.StatusOK, nil
 	case "AgentService.SyncModelsDev":
 		return deps.AgentSvc.SyncModelsDev(), http.StatusOK, nil
+	case "AgentService.ProbeProviderModels":
+		var in agent.ProviderModelProbeInput
+		if trimmed != "" && trimmed != "{}" {
+			if err := json.Unmarshal([]byte(trimmed), &in); err != nil {
+				return nil, http.StatusBadRequest, &rpcError{Code: "bad_json", Message: err.Error()}
+			}
+		}
+		return deps.AgentSvc.ProbeProviderModels(in), http.StatusOK, nil
 	case "AgentService.ListCatalogProviders":
 		return deps.AgentSvc.ListCatalogProviders(), http.StatusOK, nil
 	case "AgentService.ListCapabilities":

@@ -14,6 +14,8 @@ export type {
     MessageDTO,
     ModelsDevCatalog,
     MultiHostHostStatus,
+    ProviderModelProbeInput,
+    ProviderModelProbeResult,
     ResolveSecretInputPayload,
     SecretPromptConnectorDraft,
     SecretPromptHostDraft,

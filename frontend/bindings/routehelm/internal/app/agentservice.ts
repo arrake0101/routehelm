@@ -97,6 +97,15 @@ export function ProbeMagpie(): $CancellablePromise<agent$0.MagpieStatus> {
     return $Call.ByID(3027663231);
 }
 
+/**
+ * ProbeProviderModels checks a provider endpoint + optional API key against
+ * GET {base}/models and returns the live model list. Used by the settings form
+ * so users never have to hand-type a comma-separated model list again.
+ */
+export function ProbeProviderModels($in: agent$0.ProviderModelProbeInput): $CancellablePromise<agent$0.ProviderModelProbeResult> {
+    return $Call.ByID(683462951, $in);
+}
+
 export function RejectHITL(approvalID: string, reason: string): $CancellablePromise<agent$0.HITLState> {
     return $Call.ByID(3402767158, approvalID, reason);
 }
