@@ -4,6 +4,7 @@ import { App } from '@/App';
 import { AgentDrawer } from '@/features/agent/AgentDrawer';
 import {
   COLLAPSED_DATE_GROUPS_STORAGE_KEY,
+  MODEL_SELECTION_STORAGE_KEY,
   formatLocalDateKey,
 } from '@/features/agent/agentSessionStore';
 import { HitlApprovalCard } from '@/features/agent/HitlApprovalCard';
@@ -17,6 +18,9 @@ describe('Wave 3 Agent Drawer, HITL Matrix, Model Picker & History', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     window.localStorage.removeItem(COLLAPSED_DATE_GROUPS_STORAGE_KEY);
+    // The persisted model choice is global state: leaking it between cases makes
+    // later tests start on a previously selected model instead of the default.
+    window.localStorage.removeItem(MODEL_SELECTION_STORAGE_KEY);
   });
 
   it('toggles via Ctrl+J, attaches context, runs HITL editable command & multi-host canary matrix, and checks mono ASCII invariant', { timeout: 15000 }, async () => {
