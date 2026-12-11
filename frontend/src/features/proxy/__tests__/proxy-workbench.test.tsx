@@ -55,6 +55,7 @@ describe('ProxyWorkbench & Local Proxy UI', () => {
     expect(screen.getByTestId('proxy-header-title')).toHaveTextContent('仪表');
     expect(screen.getByTestId('proxy-dashboard-items-btn')).toBeInTheDocument();
     expect(screen.getByTestId('proxy-sysproxy-card')).toBeInTheDocument();
+    expect(screen.queryByTestId('proxy-antiloop-chip')).not.toBeInTheDocument();
     expect(screen.getByTestId('proxy-workbench').className).toContain('[container-type:inline-size]');
     expect(screen.getByTestId('proxy-workbench').className).not.toContain('@[640px]:flex-row');
     expect(screen.getByTestId('proxy-workbench-layout').className).toContain('@[640px]:flex-row');
